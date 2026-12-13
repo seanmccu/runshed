@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
 import webbrowser
 from collections.abc import Callable, Sequence
@@ -70,6 +71,17 @@ def build_parser() -> argparse.ArgumentParser:
     c = cmd("test", f"check the settings, the App, the repos and this computer, then run the probe workflow "
                     f"({PROBE_WORKFLOW})")
     c.add_argument("--no-probe", action="store_true", help="skip the probe workflow")
+    c = cmd("repo", "check a repo is set up to run its jobs here")
+    repo = c.add_subparsers(dest="repo_command", metavar="<repo command>", required=True)
+    r = repo.add_parser("check", help="check a repo is private, served here and able to call the pick workflow, "
+                                      "and (in a local clone) that each job's runs-on comes from the pick job; "
+                                      "it changes nothing",
+                        description="Check a repo is private, served here and able to call the pick workflow, and "
+                                    "(in a local clone) that each job's runs-on comes from the pick job. It changes "
+                                    "nothing.")
+    r.add_argument("repo", type=_repo_name, metavar="OWNER/NAME", help="the repo on GitHub")
+    r.add_argument("--path", type=Path, default=Path("."), metavar="CLONE",
+                   help="a local clone of it, for its workflow files (default: this folder)")
     c = cmd("config", "print the settings this tool reads, checked")
     c.add_argument("--json", action="store_true", help="as JSON")
     c = cmd("pin", "for maintainers: pin each tool's newest release and each base image's newest build, each at "
@@ -81,6 +93,12 @@ def build_parser() -> argparse.ArgumentParser:
     cmd("serve", None)  # the service itself, run by the scheduled task or the LaunchAgent
     sub._choices_actions = [a for a in sub._choices_actions if a.help != argparse.SUPPRESS]
     return p
+
+
+def _repo_name(text: str) -> str:
+    if not re.fullmatch(r"[\w.-]+/[\w.-]+", text):
+        raise argparse.ArgumentTypeError(f"'{text}' is not owner/name")
+    return text
 
 
 class Printer:
@@ -208,6 +226,8 @@ def run(args: argparse.Namespace, out: TextIO, factory: Factory) -> int:
             return 0
         case "test":
             app.test(report, probe=not args.no_probe)
+        case "repo":
+            app.repo_check(report, args.repo, args.path.resolve())
         case "pin":
             target = _config.pin_target(DEFAULTS, PROG)
             # GITHUB_TOKEN: CI's, so its requests to GitHub's API aren't limited by the runner's address

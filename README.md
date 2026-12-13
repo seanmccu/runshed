@@ -14,7 +14,10 @@ Why it works this way, and the decisions behind it, are in [docs/design.md](docs
 ## How it works
 
 1. **The service** (`runshed serve`, started at your sign-in) looks for queued jobs every 15 seconds in the repos it
-   serves: the private repos the App is installed on, listed again every 5 minutes.
+   serves: the private repos the App is installed on, listed again every 5 minutes. Every minute it writes each
+   served repo a heartbeat, one variable per system it serves, which the pick job reads. That's a write a minute
+   per repo, per system, per machine: past about 25 repos it nears the App's limit of 5,000 calls an hour, and
+   jobs fall back to GitHub's runners when it's reached. `[github] repos` narrows the list.
 2. **A single-use runner per job:** for each job whose `runs-on` is `[self-hosted, runshed-<system>]`, it:
    - asks GitHub for a just-in-time runner config, good for one runner and one job;
    - starts a fresh VM;
@@ -203,8 +206,9 @@ while no job runs, on each machine.
 
 1. Install the App on the repo, from its install page (`runshed test` prints the link). The service serves it within
    5 minutes, with no restart.
-2. Allow other private repos of yours to call this repo's workflows: Settings, Actions, General, Access,
-   "Accessible from repositories owned by the user".
+2. Allow other private repos of yours to call runshed's workflows: on `seanmccu/runshed`, Settings, Actions,
+   General, Access, "Accessible from repositories owned by the user". Only while runshed is private: then only its
+   owner's repos can use it.
 3. In the repo's workflows, add the pick job and take each job's `runs-on` from it:
 
 ```yaml
@@ -240,6 +244,10 @@ test` starts it for each system this computer serves and waits for it to pass. I
 - has a secret, or on Linux gets a GitHub credential from sbx;
 - on macOS, isn't in a VM, has an IPv6 address beyond its link, or has SSH or screen sharing on.
 
+**Check a repo** with `runshed repo check <owner/name>`, in a clone of it: it says what's missing of the steps above.
+Jobs that always run on GitHub's runners (a gate job, a release) are listed, not failed. It reads the workflow
+files from the clone, so the App needs no access to your code.
+
 ## Commands
 
 ```powershell
@@ -253,6 +261,8 @@ runshed restart            # after changing a setting (a service that couldn't s
 runshed status             # the service, its heartbeat and its VMs (--json for scripts; "service" says
                               # which kind)
 runshed test               # everything, then the probe workflow (--no-probe to skip it)
+runshed repo check <owner/name>  # one repo: private, served here, can call the pick workflow, and (in a
+                              # clone of it, or --path) each job's runs-on from the pick job; changes nothing
 runshed config             # the settings it reads, checked (--json: "defaults" and "config" are the files)
 runshed pin                # maintainers, in a checkout: newest tools and base images at least 14 days old
                               # (--dry-run; --checksums: the sha256s for the versions pinned)

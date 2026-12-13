@@ -100,3 +100,18 @@ def test_pin_refuses_an_installed_copy_of_the_defaults(tmp_path: Path, monkeypat
 def test_quiet_prints_only_problems(tmp_path: Path) -> None:
     code, out, _ = run(tmp_path, "--quiet", "stop")
     assert code == 0 and "ok not running" not in out
+
+
+def test_repo_check_takes_owner_name_and_a_clone(tmp_path: Path, pem: str) -> None:
+    from runshed import _github
+    _github.store(tmp_path / "data", 5, pem)
+    runner = FakeRunner().on(["git"], done("origin\thttps://github.com/me/one.git (fetch)\n"))
+    code, out, _ = run(tmp_path, "repo", "check", "me/one", "--path", str(tmp_path), runner=runner)
+    assert code == 1 and "no workflow jobs in" in out   # a clone, but no workflows in it
+    assert "ok me/one: private, and served here" in out
+
+
+def test_repo_check_refuses_a_name_that_isnt_owner_name(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit) as stopped:
+        run(tmp_path, "repo", "check", "not-a-repo")
+    assert stopped.value.code == 2 and "'not-a-repo' is not owner/name" in capsys.readouterr().err
