@@ -5,10 +5,27 @@ name = "runshed"
 version = "0.6.0"
 description = "Single-use, isolated self-hosted GitHub Actions runners for private repos"
 readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
 requires-python = ">=3.12"
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "Operating System :: MacOS",
+    "Operating System :: Microsoft :: Windows",
+    "Programming Language :: Python :: 3 :: Only",
+    "Topic :: Software Development :: Build Tools",
+    "Typing :: Typed",
+]
 dependencies = [
     "cryptography==50.0.2",
 ]
+
+[project.urls]
+Homepage = "https://github.com/seanmccu/runshed"
+Issues = "https://github.com/seanmccu/runshed/issues"
+Design = "https://github.com/seanmccu/runshed/blob/main/docs/design.md"
 
 [project.scripts]
 runshed = "runshed.cli:main"

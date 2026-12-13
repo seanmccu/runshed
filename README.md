@@ -316,18 +316,19 @@ apply it. `runshed pin` still takes everything at once, for an update outside Re
 ## Layout
 
 ```
-src/runshed/             the package: cli.py (the commands), _app.py (what they do), _fleet.py (the service's
+src/runshed/                the package: cli.py (the commands), _app.py (what they do), _fleet.py (the service's
                             core), _windows.py (Windows Sandbox), _tools.py (the Windows sandboxes' tools),
                             _linux.py (sbx: the template and each job's sandbox), _macos.py (Tart: the base VM and
                             each job's VM), _github.py (the App and GitHub's API), _service.py (the scheduled task
                             or LaunchAgent, state and log), _power.py (a Mac's sleep), _pin.py, _config.py
                             (reads the TOML layers), _settings.py (checks them), _paths.py (the home folder)
-src/runshed/defaults/    config.toml: the defaults and pins
-src/runshed/payload/     what runs inside a VM: windows/bootstrap.ps1, linux/build.sh (builds the Linux template),
+src/runshed/defaults/       config.toml: the defaults and pins
+src/runshed/payload/        what runs inside a VM: windows/bootstrap.ps1, linux/build.sh (builds the Linux template),
                             macos/build.sh (builds the macOS base VM)
 .github/workflows/          ci.yml (this repo's CI, on GitHub's runners) and pick.yml (the pick job other repos call)
 renovate.json               Renovate's settings: which pins it updates, and how each PR says to apply it
 docs/                       design.md: why it works this way, and the owner's decisions
 examples/                   using-pick.yml and the probe workflow
 tests/                      pytest, with fakes for programs and HTTP; check_repo.py (the rules a script can check)
+LICENSE                     MIT
 ```
