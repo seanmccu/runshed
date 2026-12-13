@@ -68,9 +68,11 @@ def build_parser() -> argparse.ArgumentParser:
                    "couldn't start again keeps running")
     c = cmd("status", "the service, its heartbeat and its VMs")
     c.add_argument("--json", action="store_true", help="as JSON")
-    c = cmd("test", f"check the settings, the App, the repos and this computer, then run the probe workflow "
-                    f"({PROBE_WORKFLOW})")
-    c.add_argument("--no-probe", action="store_true", help="skip the probe workflow")
+    c = cmd("test", "check the settings, the App, the repos and this computer, then boot a fresh VM on each "
+                    "system and check what a job in it can and can't reach")
+    c.add_argument("--no-probe", action="store_true", help="skip the VMs: only the settings, the App and the repos")
+    c.add_argument("--workflow", action="store_true",
+                   help=f"also run the probe workflow ({PROBE_WORKFLOW}) in [github] probe_repo, through GitHub")
     c = cmd("repo", "check a repo is set up to run its jobs here, or print what to change so it is")
     repo = c.add_subparsers(dest="repo_command", metavar="<repo command>", required=True)
     r = repo.add_parser("check", help="check a repo is private, served here and able to call the pick workflow, "
@@ -233,7 +235,7 @@ def run(args: argparse.Namespace, out: TextIO, factory: Factory) -> int:
                 _print_status(status, out)
             return 0
         case "test":
-            app.test(report, probe=not args.no_probe)
+            app.test(report, probe=not args.no_probe, workflow=args.workflow)
         case "repo" if args.repo_command == "check":
             app.repo_check(report, args.repo, args.path.resolve())
         case "repo":

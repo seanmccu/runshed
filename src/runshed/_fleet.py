@@ -19,6 +19,7 @@ from typing import Any, Protocol
 
 from ._errors import RunshedError
 from ._github import GitHub, QueuedJob, served
+from ._runner import Check
 from ._settings import Settings, System
 
 HEARTBEAT_SECONDS = 60       # the pick workflow treats a heartbeat older than 180 seconds as "off"
@@ -46,6 +47,10 @@ class Backend(Protocol):
     def run(self, handle: str, jit_config: str, timeout: float) -> int:
         """Runs the runner in the VM with the JIT config until it exits (after one job); returns non-zero when
         starting it failed (the job's own result is on GitHub)."""
+        ...
+
+    def probe(self, handle: str, timeout: float) -> list[Check]:
+        """runshed test's checks in the VM, as a job's user would run them: what it can and can't reach."""
         ...
 
     def destroy(self, handle: str) -> None:

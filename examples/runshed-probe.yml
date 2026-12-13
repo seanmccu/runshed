@@ -1,5 +1,6 @@
 # The probe workflow: copy it to .github/workflows/runshed-probe.yml in the private repo [github] probe_repo
-# names. runshed test starts it for each system this computer serves and waits for it to pass. It fails when a
+# names. runshed test --workflow starts it for each system this computer serves and waits for it to pass (plain
+# runshed test runs the same checks in a fresh VM, without GitHub: payload/<system>/probe.*). It fails when a
 # job on runshed's runner can reach what it never should: the home network, the tailnet, the host, an
 # administrator's rights, or a secret.
 name: runshed probe

@@ -34,7 +34,7 @@ from pathlib import Path
 from ._errors import CommandFailed, NotRunning, RunshedError
 from ._http import Http
 from ._report import Report
-from ._runner import Completed, Runner
+from ._runner import Check, Completed, Runner, checks
 from ._settings import MacosSettings, System, Tool
 
 BASE_PREFIX = "runshed-macos-base-"
@@ -56,6 +56,11 @@ _DONE = ".complete"
 def build_script() -> str:
     """payload/macos/build.sh, with LF line endings whatever the checkout did."""
     return files("runshed").joinpath("payload/macos/build.sh").read_text(encoding="utf-8").replace("\r\n", "\n")
+
+
+def probe_script() -> str:
+    """payload/macos/probe.sh, runshed test's checks, with LF line endings."""
+    return files("runshed").joinpath("payload/macos/probe.sh").read_text(encoding="utf-8").replace("\r\n", "\n")
 
 
 def base_name(macos: MacosSettings) -> str:
@@ -320,6 +325,15 @@ class TartMacos:
         except CommandFailed as e:  # the timeout
             raise RunshedError(f"VM {handle}: the job ran over {timeout / 60:g} minutes") from e
         return done.returncode
+
+    def probe(self, handle: str, timeout: float) -> list[Check]:
+        """runshed test's checks in the VM, as the image's user, as a job runs."""
+        try:
+            done = self._tart("exec", "-i", handle, *LOGIN_SHELL, "bash", "-s", input=probe_script(), check=False,
+                              timeout=timeout)
+        except CommandFailed as e:  # the timeout
+            raise RunshedError(f"VM {handle}: the checks ran over {timeout / 60:g} minutes") from e
+        return checks(done)
 
     def _stop(self, name: str) -> None:
         self._tart("stop", name, "--timeout", "30", check=False, timeout=120)

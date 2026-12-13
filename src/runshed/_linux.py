@@ -22,7 +22,7 @@ from typing import Any
 
 from ._errors import CommandFailed, NotRunning, RunshedError
 from ._report import Report
-from ._runner import Completed, Runner
+from ._runner import Check, Completed, Runner, checks
 from ._settings import LinuxSettings, System
 
 TEMPLATE_REPO = "runshed-linux"
@@ -35,6 +35,11 @@ _JIT = re.compile(r"[A-Za-z0-9+/=]+")
 def build_script() -> str:
     """payload/linux/build.sh, with LF line endings whatever the checkout did: bash in the sandbox needs them."""
     return files("runshed").joinpath("payload/linux/build.sh").read_text(encoding="utf-8").replace("\r\n", "\n")
+
+
+def probe_script() -> str:
+    """payload/linux/probe.sh, runshed test's checks, with LF line endings."""
+    return files("runshed").joinpath("payload/linux/probe.sh").read_text(encoding="utf-8").replace("\r\n", "\n")
 
 
 def template_tag(linux: LinuxSettings) -> str:
@@ -163,6 +168,14 @@ class SbxLinux:
         except CommandFailed as e:  # the timeout
             raise RunshedError(f"sandbox {handle}: the job ran over {timeout / 60:g} minutes") from e
         return done.returncode
+
+    def probe(self, handle: str, timeout: float) -> list[Check]:
+        """runshed test's checks in the sandbox, as the user a job runs as."""
+        try:
+            done = self._sbx("exec", "-i", handle, "bash", "-s", input=probe_script(), check=False, timeout=timeout)
+        except CommandFailed as e:  # the timeout
+            raise RunshedError(f"sandbox {handle}: the checks ran over {timeout / 60:g} minutes") from e
+        return checks(done)
 
     def destroy(self, handle: str) -> None:
         self._sbx("rm", "-f", handle, check=False, timeout=300)
