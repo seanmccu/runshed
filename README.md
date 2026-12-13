@@ -289,6 +289,7 @@ change them.
 - **The GitHub App** lives on GitHub, made by `runshed github`; its key is in each machine's home folder.
 - **The repo setting** that lets your other private repos call the pick workflow (Using it in a repo, step 2).
 - **Renovate's GitHub App,** installed on this repo; `renovate.json` holds its settings.
+- **PyPI's trusted publisher** for `runshed`: this repo, `publish.yml`, environment `pypi`. No token exists.
 - **Your `config.toml`**, copied into each machine's home folder.
 - **softnet's setuid bit**, set by you with `sudo` (Install, a Mac).
 - **sbx** (Docker Sandboxes): installed and signed in by you, with its global network policy, which Linux jobs share
