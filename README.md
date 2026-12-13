@@ -394,11 +394,12 @@ pins without writing them). It's for maintainers, so `--help` doesn't list it.
 
 ```
 src/runshed/             the package: cli.py (the commands), _app.py (what they do), _fleet.py (the service's
-                            core), _windows.py (Windows Sandbox), _tools.py (the Windows sandboxes' tools),
-                            _linux.py (sbx: the template and each job's sandbox), _macos.py (Tart: the base VM and
-                            each job's VM), _github.py (the App and GitHub's API), _service.py (the scheduled task
-                            or LaunchAgent, state and log), _power.py (a Mac's sleep), _pin.py, _config.py
-                            (reads the TOML layers), _settings.py (checks them), _paths.py (the home folder)
+                            core), _windows.py (Windows Sandbox: setup and each job's sandbox), _tools.py (the
+                            Windows sandboxes' tools), _linux.py (sbx: the template and each job's sandbox),
+                            _macos.py (Tart: setup, the base VM and each job's VM), _repos.py (repo check and add),
+                            _github.py (the App and GitHub's API), _service.py (the scheduled task or LaunchAgent,
+                            state and log), _power.py (a Mac's sleep), _pin.py (runshed pin), _config.py (reads the
+                            TOML layers), _settings.py (checks them), _paths.py (the home folder)
 src/runshed/defaults/    config.toml: the defaults and pins
 src/runshed/payload/     what runs inside a VM: windows/bootstrap.ps1, linux/build.sh (builds the Linux template),
                             macos/build.sh (builds the macOS base VM)

@@ -1,4 +1,4 @@
-"""runshed's settings: the package's defaults/config.toml with the owner's config.toml on top, and environment
+"""runshed's settings: the package's defaults/config.toml with the user's config.toml on top, and environment
 variables (RUNSHED_<TABLE>_<KEY>) over both, typed and checked. Every problem is reported at once, as one
 SettingsError."""
 
@@ -18,7 +18,7 @@ from . import _config
 from ._config import Key
 
 PREFIX = "RUNSHED"
-CONFIG_ENV_VAR = "RUNSHED_CONFIG"     # the owner's config.toml, when it isn't the home folder's
+CONFIG_ENV_VAR = "RUNSHED_CONFIG"     # the user's config.toml, when it isn't the home folder's
 HOME_ENV_VAR = "RUNSHED_HOME"         # the home folder, when it isn't ~/.runshed
 # The defaults and pins, shipped in the package, so an installed tool finds them. pin writes them in a checkout.
 DEFAULTS = Path(__file__).resolve().parent / "defaults" / _config.CONFIG_NAME
@@ -131,7 +131,7 @@ class MacosSettings:
 @dataclass(frozen=True)
 class Settings:
     defaults: Path                # the package's defaults/config.toml
-    config: Path | None           # the owner's config.toml read on top, if any
+    config: Path | None           # the user's config.toml read on top, if any
     repos: tuple[str, ...]
     serve: tuple[System, ...]
     probe_repo: str
@@ -302,7 +302,7 @@ def settings_from_values(values: Mapping[Key, object], defaults: Path = DEFAULTS
 
 def load_settings(config: Path | None, home: Path, platform: str = sys.platform,
                   environ: Mapping[str, str] = os.environ) -> Settings:
-    """Reads and checks the settings. config: the owner's config.toml (default: the file RUNSHED_CONFIG names,
+    """Reads and checks the settings. config: the user's config.toml (default: the file RUNSHED_CONFIG names,
     else home's config.toml, else none). Raises SettingsError."""
     found = _config.find_config(config, CONFIG_ENV_VAR, home, environ)
     loaded = _config.load(DEFAULTS, found)
