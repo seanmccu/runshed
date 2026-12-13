@@ -121,7 +121,7 @@ service's state and log. Secrets are files only you can read there, not in a key
 
 ```powershell
 runshed setup      # elevated the first time: turns on Windows Sandbox; then reboot and run it again
-runshed github     # once: creates the App in your browser; install it on the private repos to serve
+runshed app        # once: creates the App in your browser; install it on the private repos to serve
 runshed start      # the scheduled task "runshed", at your sign-in, started now
 runshed test       # settings, App, repos, this computer, and a fresh VM on each system, checked
 ```
@@ -148,7 +148,7 @@ and while one runs (or `[windows] warm = 1` keeps one started) you can't open Wi
 
 ```sh
 runshed setup      # Tart, softnet, and the base VM (downloads a 27 GB macOS image the first time)
-runshed github --app-id <id> --key <file>      # the App made on the PC, with a key of its own for this Mac
+runshed app --app-id <id> --key <file>         # the App made on the PC, with a key of its own for this Mac
 runshed start      # the LaunchAgent "runshed", at your sign-in, started now
 runshed test
 ```
@@ -186,7 +186,7 @@ file for that command only. A key nothing reads, a string where the defaults hav
 **Another computer** uses the same App with a key of its own: `runshed init --join` opens GitHub's list of your
 Apps, where you open runshed's App and click Generate a private key under Private keys; it picks the `.pem` up from
 your Downloads folder, asks for the App's ID (on the same page), checks the key and deletes the download. By hand:
-generate the key there, then `runshed github --app-id <id> --key <file>`.
+generate the key there, then `runshed app --app-id <id> --key <file>`.
 
 **Updating:** stop the service first: its program is in the folder the install replaces (on Windows, a running
 program can't even be deleted). `stop` deletes the VMs, so a job running in one fails: check `runshed status` first. Then
@@ -241,14 +241,15 @@ jobs:
     permissions:
       pull-requests: write    # for the fallback comment (below); leave it out for none
     with:
-      seen: ${{ toJSON(vars) }}
+      vars: ${{ toJSON(vars) }}
   test:
     needs: pick
     runs-on: ${{ fromJSON(needs.pick.outputs.windows) }}
 ```
 
-`examples/using-pick.yml` has a matrix too. The pick workflow's inputs `linux`, `windows` and `macos` name GitHub's
-runner to fall back to (default `ubuntu-24.04`, `windows-latest`, `macos-latest`).
+`examples/using-pick.yml` has a matrix too. The pick workflow's inputs `linux-hosted`, `windows-hosted` and
+`macos-hosted` name GitHub's runner to fall back to (default `ubuntu-latest`, `windows-latest`, `macos-latest`).
+Its `vars` input is the repo's variables, where runshed keeps its heartbeat, fallback and stale limit.
 
 **When jobs fall back** to GitHub's runners (paid minutes), the pick job says so:
 - **On a pull request** it adds one comment: which systems ran on GitHub runners instead of local runners, and why
@@ -281,30 +282,33 @@ files from the clone, so the App needs no access to your code.
 ## Commands
 
 ```powershell
-runshed init               # setup, github, start and test in order, asking for the rights it needs; again
+runshed init               # setup, app, start and test in order, asking for the rights it needs; again
                               # after the reboot, or to pick up where it stopped (--join: another computer,
                               # with the App one of yours made)
 runshed setup              # what this computer needs (Windows: elevated once to turn on Windows Sandbox;
                               # Linux: builds the sbx template; macOS: Tart, softnet and the base VM)
-runshed github             # create the App in your browser (--app-id and --key: one you have)
+runshed app                # create the App in your browser (--app-id and --key: one you have)
 runshed start              # start the service, and at every sign-in (a scheduled task on Windows, a
                               # LaunchAgent on a Mac)
 runshed stop               # stop it: heartbeat off (jobs go to GitHub's runners), its VMs deleted
 runshed restart            # after changing a setting (a service that couldn't start again keeps running)
-runshed status             # the service, its heartbeat and its VMs (--json for scripts; "service" says
-                              # which kind)
+runshed status             # the service, its heartbeat and its VMs (--json for scripts: below)
 runshed test               # everything, then a fresh VM on each system, checked (--no-probe to skip the
                               # VMs; --workflow to also run the probe workflow through GitHub)
 runshed repo check <owner/name>  # one repo: private, served here, can call the pick workflow, and (in a
                               # clone of it, or --path) each job's runs-on from the pick job; changes nothing
 runshed repo add <owner/name>    # repo check, then the pick job and runs-on changes to paste into each
                               # workflow; edits nothing
-runshed config             # the settings it reads, checked (--json: "defaults" and "config" are the files)
-runshed pin                # maintainers, in a checkout: newest tools and base images at least 14 days old
-                              # (--dry-run; --checksums: the sha256s for the versions pinned)
+runshed config             # the settings it reads, checked, as config.toml names them (--json: the same,
+                              # with "files": the defaults and your config.toml)
 runshed --quiet test       # any command: print only the !! and FAIL lines
 runshed --config F test    # any command: read F instead of ~/.runshed/config.toml
 ```
+
+**`status --json`** has `running`, `task` (the scheduled task's or LaunchAgent's state) and `service` (which of
+the two), `heartbeat_seconds_ago`, `stale_seconds` (older than this, jobs go to GitHub's runners), `systems`,
+`repos` (served now), `repos_filter` (`[github] repos`; empty: all), `fallback` (each system's setting), `ready`
+(each system: `null`, or why it isn't), `slots` (each VM: `name`, `phase`, `repo`) and `log`.
 
 **Logs:** the service writes to `logs/serve.log` in the home folder, and its state (what `status` reads) to
 `state.json` beside it.
@@ -358,7 +362,7 @@ change them.
 
 ## Not captured here (by design)
 
-- **The GitHub App** lives on GitHub, made by `runshed github`; its key is in each machine's home folder.
+- **The GitHub App** lives on GitHub, made by `runshed app`; its key is in each machine's home folder.
 - **The repo setting** that lets your other private repos call the pick workflow (Using it in a repo, step 2).
 - **Renovate's GitHub App,** installed on this repo; `renovate.json` holds its settings.
 - **PyPI's trusted publisher** for `runshed`: this repo, `publish.yml`, environment `pypi`. No token exists.
@@ -383,7 +387,8 @@ AGENTS.md has the rules, and docs/design.md the decisions.
 pull requests. A `# renovate:` comment above a pin in the defaults says where it comes from. For the tools the VMs
 get, it changes the versions only, in one PR labelled `needs-pin`: on that branch run `uv run runshed pin
 --checksums`, then commit and push the defaults (CI fails until the sha256s are the versions'). Each PR says how to
-apply it. `runshed pin` still takes everything at once, for an update outside Renovate.
+apply it. `runshed pin` still takes everything at once, for an update outside Renovate (`--dry-run` prints the
+pins without writing them). It's for maintainers, so `--help` doesn't list it.
 
 ## Layout
 

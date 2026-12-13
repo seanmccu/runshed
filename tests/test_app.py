@@ -243,7 +243,7 @@ def test_the_app_from_a_manifest_and_by_hand(tmp_path: Path, pem: str) -> None:
     key = tmp_path / "other.pem"
     key.write_text(pem, encoding="utf-8")
     assert app.connect_app(6, key) == "runshed"
-    with pytest.raises(SettingsError, match="runshed github"):
+    with pytest.raises(SettingsError, match="runshed app"):
         make(tmp_path / "empty").github()
 
 
@@ -264,7 +264,7 @@ def test_serve_runs_ticks_writes_state_and_stops_cleanly(tmp_path: Path, pem: st
 
 
 def test_start_needs_the_app_and_the_tools(tmp_path: Path, pem: str) -> None:
-    with pytest.raises(SettingsError, match="runshed github"):
+    with pytest.raises(SettingsError, match="runshed app"):
         make(tmp_path).start(Report())
     _github.store(tmp_path, 5, pem)
     with pytest.raises(SettingsError, match="runshed setup"):

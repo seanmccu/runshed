@@ -18,7 +18,7 @@ repos = []
 # A private repo with the probe workflow (.github/workflows/runshed-probe.yml), which runshed test starts to
 # check what a job can and can't reach. "": test skips the probe.
 probe_repo = ""
-# The name runshed github offers the new GitHub App under (names are global on GitHub)
+# The name runshed app offers the new GitHub App under (names are global on GitHub)
 app_name = "runshed"
 
 # ---- How it runs -------------------------------------------------------------------------------------
