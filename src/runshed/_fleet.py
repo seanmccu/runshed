@@ -20,10 +20,8 @@ from typing import Any, Protocol
 from ._errors import RunshedError
 from ._github import GitHub, QueuedJob, served
 from ._runner import Check
-from ._settings import Settings, System
+from ._settings import STALE_BEATS, STALE_DEFAULT, STRANDED_BEATS, Settings, System
 
-HEARTBEAT_SECONDS = 60       # the pick workflow treats a heartbeat older than 180 seconds as "off"
-STRANDED_SECONDS = 300       # a job queued this long, for a system whose heartbeat is this old, is moved
 RERUN_WAIT_SECONDS = 600     # how long a cancelled run may take to finish before it's re-run
 REPOS_SECONDS = 300          # how often the App's repos (and whether each is private) are listed again
 REPOS_RETRY_SECONDS = 60     # after the list failed, when to try again
@@ -112,6 +110,7 @@ class Fleet:
         self.slots: list[Slot] = []
         self.ready: dict[System, str | None] = {}
         self.last_heartbeat = 0.0
+        self._settings_written: set[str] = set()   # repos whose variables say this computer's fallback and stale limit
         self.last_tick = 0.0
         self.stopping = False
         self.repos: tuple[str, ...] = ()       # the repos served now
@@ -147,7 +146,8 @@ class Fleet:
         if self.stopping:
             return
         self._list_repos(now)
-        if now - self.last_heartbeat >= HEARTBEAT_SECONDS:
+        self._write_repo_settings()
+        if now - self.last_heartbeat >= self._settings.heartbeat_seconds:
             self._heartbeat(now)
         for repo in self.repos:
             try:
@@ -210,11 +210,40 @@ class Fleet:
                 for system in self._backends:
                     try:
                         self._github.set_variable(repo, system.seen_variable, "0")
+                        self._github.delete_variable(repo, system.fallback_variable)   # not served: never wait
+                        self._github.delete_variable(repo, system.stale_variable)
                     except RunshedError as e:
                         self._log("error", f"{repo}: heartbeat: {e}")
+            if repo not in chosen.repos:
+                self._settings_written.discard(repo)
         self.repos = chosen.repos
         self._log("info", f"serving {', '.join(self.repos)}" if self.repos else
                   "no repos to serve: install the App on your private repos")
+
+    def _write_repo_settings(self) -> None:
+        """Tells the pick workflow in each served repo, for each system served here, what this computer's settings
+        are: whether a stale heartbeat sends the jobs to GitHub's runners (no variable, the default) or leaves them
+        waiting (RUNSHED_<SYSTEM>_FALLBACK false), and how old a heartbeat may get before it counts as off (no
+        variable: 180 s, the default; else RUNSHED_<SYSTEM>_STALE_SECONDS). Once per repo while the service runs, and
+        again for a repo added later; one that fails is tried again on the next tick."""
+        stale = self._settings.stale_seconds
+        for repo in self.repos:
+            if repo in self._settings_written:
+                continue
+            try:
+                for system in self._backends:
+                    if self._settings.fallback(system):
+                        self._github.delete_variable(repo, system.fallback_variable)
+                    else:
+                        self._github.set_variable(repo, system.fallback_variable, "false")
+                    if stale == STALE_DEFAULT:
+                        self._github.delete_variable(repo, system.stale_variable)
+                    else:
+                        self._github.set_variable(repo, system.stale_variable, str(stale))
+            except RunshedError as e:
+                self._once(f"settings-{repo}-{e}", "error", f"{repo}: writing this computer's settings: {e}")
+                continue
+            self._settings_written.add(repo)
 
     def _systems_up(self) -> list[System]:
         """Systems that can run jobs now: ready, and not waiting after a failure. A long wait stops the heartbeat,
@@ -272,27 +301,47 @@ class Fleet:
 
     def _move_stranded(self, repo: str, jobs: list[QueuedJob], now: float) -> None:
         """A job can't be moved once it's queued: one queued for a machine that went quiet (off, asleep, crashed)
-        would wait for it. When such a job has waited STRANDED_SECONDS and its system's heartbeat is as old, its run
+        would wait for it. When such a job has waited STRANDED_BEATS of its system's heartbeats (5 minutes by
+        default: from the system's stale limit in the repo, as the other machine may beat at another pace) and the
+        heartbeat is as old, its run
         is cancelled, then re-run: the pick job then sends it to GitHub's runner. Any machine's service does this,
-        for any system, so the PC moves the Mac's jobs and the Mac the PC's."""
+        for any system, so the PC moves the Mac's jobs and the Mac the PC's. Not for a system whose fallback is off
+        in the repo (RUNSHED_<SYSTEM>_FALLBACK false): its jobs wait for its machine, and a re-run would too."""
         beats: dict[System, float | None] = {}
+        waits: dict[System, bool] = {}
+        limits: dict[System, float] = {}
         runs: set[int] = set()
         for job in jobs:
-            if not job.queued_at or now - job.queued_at < STRANDED_SECONDS or "self-hosted" not in job.labels:
+            if not job.queued_at or "self-hosted" not in job.labels:
                 continue
             system = next((s for s in System if s.label in job.labels), None)
             if system is None or (repo, job.run_id) in self._cancelled_runs:
                 continue
+            if system not in limits:
+                limits[system] = self._stranded_after(repo, system)
+            if now - job.queued_at < limits[system]:
+                continue
+            if system not in waits:   # the fallback is off for it: the job waits for its machine, as asked
+                waits[system] = self._github.variable(repo, system.fallback_variable) == "false"
+            if waits[system]:
+                continue
             if system not in beats:
                 beats[system] = self._seen(repo, system)
             beat = beats[system]
-            if beat is None or now - beat >= STRANDED_SECONDS:
+            if beat is None or now - beat >= limits[system]:
                 runs.add(job.run_id)
         for run_id in sorted(runs):
             self._github.cancel_run(repo, run_id)
             self._cancelled_runs[(repo, run_id)] = now
             self._log("warn", f"{repo}: run {run_id} has a job waiting for a machine that went quiet: cancelled, "
                               "to run again on GitHub's runners")
+
+    def _stranded_after(self, repo: str, system: System) -> float:
+        """Seconds after which a job left on a quiet machine of this system is moved: STRANDED_BEATS of its
+        heartbeats, from the stale limit its machine wrote to the repo (the default when there's none)."""
+        value = self._github.variable(repo, system.stale_variable)
+        stale = int(value) if value and value.isdigit() and int(value) > 0 else STALE_DEFAULT
+        return stale * STRANDED_BEATS / STALE_BEATS
 
     def _seen(self, repo: str, system: System) -> float | None:
         """When the system's machine last said it runs jobs (its heartbeat), or None: never, or it stopped."""

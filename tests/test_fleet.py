@@ -21,6 +21,7 @@ class FakeGitHub:
         self.jobs: dict[str, list[QueuedJob]] = {}
         self.runner_list: dict[str, list[RunnerInfo]] = {}
         self.variables: list[tuple[str, str, str]] = []
+        self.fallback = []
         self.made: list[tuple[str, str]] = []
         self.deleted: list[tuple[str, int]] = []
         self.next_id = 100
@@ -56,7 +57,18 @@ class FakeGitHub:
         self.deleted.append((repo, runner_id))
 
     def set_variable(self, repo: str, name: str, value: str) -> None:
-        self.variables.append((repo, name, value))
+        if name.endswith(("_FALLBACK", "_STALE_SECONDS")):
+            self.fallback.append((repo, name, value))
+        else:
+            self.variables.append((repo, name, value))
+
+    def delete_variable(self, repo: str, name: str) -> None:
+        if self.fail_delete:
+            raise GitHubError("down")
+        self.fallback.append((repo, name, None))
+
+    fallback: list[tuple[str, str, str | None]] = []
+    fail_delete = False
 
     seen: dict[tuple[str, str], str] = {}
     statuses: dict[int, str] = {}
@@ -513,3 +525,103 @@ def test_a_runner_check_that_fails_is_tried_again_in_10_minutes() -> None:
     h.now[0] += RUNNER_CHECK_SECONDS[1]
     h.fleet.tick()
     assert check.asked == 2
+
+
+def fallback_only(h: Harness) -> list[tuple[str, str, str | None]]:
+    return [v for v in h.github.fallback if v[1].endswith("_FALLBACK")]
+
+
+def test_by_default_the_fallback_variable_is_removed_once_per_repo() -> None:
+    h = Harness()
+    h.fleet.tick()
+    assert fallback_only(h) == [("me/one", "RUNSHED_WINDOWS_FALLBACK", None),
+                                 ("me/two", "RUNSHED_WINDOWS_FALLBACK", None)]
+    h.now[0] += 60
+    h.fleet.tick()
+    assert len(fallback_only(h)) == 2   # once while the service runs, not each tick
+
+
+def test_fallback_off_is_written_to_each_served_repo_and_to_one_added_later() -> None:
+    h = Harness(make_settings(RUNSHED_WINDOWS_FALLBACK="false", RUNSHED_GITHUB_REPOS=""))
+    h.fleet.tick()
+    assert sorted(fallback_only(h)) == [("me/one", "RUNSHED_WINDOWS_FALLBACK", "false"),
+                                         ("me/two", "RUNSHED_WINDOWS_FALLBACK", "false")]
+    h.github.private["me/three"] = True
+    h.now[0] += REPOS_SECONDS
+    h.fleet.tick()
+    assert fallback_only(h)[-1] == ("me/three", "RUNSHED_WINDOWS_FALLBACK", "false") and len(fallback_only(h)) == 3
+
+
+def test_a_failed_fallback_write_is_said_once_and_tried_again() -> None:
+    h = Harness()
+    h.github.fail_delete = True
+    h.fleet.tick()
+    h.fleet.tick()
+    assert fallback_only(h) == [] and [t for _, t in h.logs if "writing this computer's settings" in t] == [
+        "me/one: writing this computer's settings: down", "me/two: writing this computer's settings: down"]
+    h.github.fail_delete = False
+    h.fleet.tick()
+    assert len(fallback_only(h)) == 2
+
+
+def test_a_repo_no_longer_served_gets_its_fallback_variable_removed() -> None:
+    h = Harness(make_settings(RUNSHED_WINDOWS_FALLBACK="false", RUNSHED_GITHUB_REPOS=""))
+    h.fleet.tick()
+    h.github.private["me/two"] = False   # went public: served no more, so its jobs must never wait for this PC
+    h.now[0] += REPOS_SECONDS
+    h.fleet.tick()
+    assert fallback_only(h)[-1] == ("me/two", "RUNSHED_WINDOWS_FALLBACK", None)
+    assert ("me/two", "RUNSHED_WINDOWS_SEEN", "0") in h.github.variables
+
+
+def test_a_job_whose_fallback_is_off_waits_for_its_machine() -> None:
+    h = Harness()
+    h.github.seen = {("me/one", "RUNSHED_MACOS_SEEN"): "9000", ("me/one", "RUNSHED_MACOS_FALLBACK"): "false"}
+    h.github.jobs["me/one"] = [stranded()]
+    h.fleet.tick()
+    assert h.github.calls == []
+
+
+def stale_only(h: Harness) -> list[tuple[str, str, str | None]]:
+    return [v for v in h.github.fallback if v[1].endswith("_STALE_SECONDS")]
+
+
+def test_the_default_heartbeat_removes_the_stale_variable_and_beats_every_minute() -> None:
+    h = Harness()
+    h.fleet.tick()
+    assert stale_only(h) == [("me/one", "RUNSHED_WINDOWS_STALE_SECONDS", None),
+                             ("me/two", "RUNSHED_WINDOWS_STALE_SECONDS", None)]
+    beats = len(h.github.variables)
+    h.now[0] += 59
+    h.fleet.tick()
+    assert len(h.github.variables) == beats
+    h.now[0] += 1
+    h.fleet.tick()
+    assert len(h.github.variables) == beats + 2
+
+
+def test_a_slower_heartbeat_writes_its_stale_limit_and_beats_at_its_pace() -> None:
+    h = Harness(make_settings(RUNSHED_SERVICE_HEARTBEAT_SECONDS="120"))
+    h.fleet.tick()
+    assert stale_only(h) == [("me/one", "RUNSHED_WINDOWS_STALE_SECONDS", "360"),
+                             ("me/two", "RUNSHED_WINDOWS_STALE_SECONDS", "360")]
+    beats = len(h.github.variables)
+    h.now[0] += 60
+    h.fleet.tick()
+    assert len(h.github.variables) == beats   # not yet
+    h.now[0] += 60
+    h.fleet.tick()
+    assert len(h.github.variables) == beats + 2
+
+
+@pytest.mark.parametrize(("stale", "age", "moved"), [(None, 299, False), (None, 300, True), ("360", 400, False),
+                                                       ("360", 600, True), ("x", 300, True)])
+def test_a_stranded_job_is_moved_after_five_of_its_machines_heartbeats(stale: str | None, age: float,
+                                                                        moved: bool) -> None:
+    h = Harness()
+    h.github.seen = {("me/one", "RUNSHED_MACOS_SEEN"): str(10_000 - age)}
+    if stale is not None:
+        h.github.seen[("me/one", "RUNSHED_MACOS_STALE_SECONDS")] = stale
+    h.github.jobs["me/one"] = [stranded(age=age)]
+    h.fleet.tick()
+    assert (h.github.calls == [("cancel", "me/one", 70)]) is moved

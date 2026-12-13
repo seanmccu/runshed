@@ -335,6 +335,10 @@ class GitHub:
         if not answer.ok:
             raise GitHubError(f"GitHub, setting {name} in {repo}: HTTP {answer.status} {answer.text[:300]}")
 
+    def delete_variable(self, repo: str, name: str) -> None:
+        """Deletes a repo's Actions variable; one that isn't there is fine."""
+        self.call("DELETE", f"/repos/{repo}/actions/variables/{name}", ok_statuses=(404,))
+
     def variable(self, repo: str, name: str) -> str | None:
         """A repo's Actions variable, or None when it has none by that name."""
         data = self.call("GET", f"/repos/{repo}/actions/variables/{name}", ok_statuses=(404,))

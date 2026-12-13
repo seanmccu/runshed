@@ -342,6 +342,15 @@ def test_status(tmp_path: Path) -> None:
     assert not make(tmp_path, runner, clock=clock).status()["running"]
 
 
+def test_fallback_words_say_where_each_systems_jobs_go_while_this_computer_is_off(tmp_path: Path) -> None:
+    settings = make_settings(RUNSHED_SERVICE_SYSTEMS="windows linux", RUNSHED_LINUX_FALLBACK="false")
+    assert make(tmp_path, settings=settings).fallback_words() == (
+        "while this computer is off, windows jobs go to GitHub's runners; linux jobs wait for it (fallback = false)")
+    settings = make_settings(RUNSHED_WINDOWS_FALLBACK="false")
+    assert make(tmp_path, settings=settings).fallback_words() == (
+        "while this computer is off, windows jobs wait for it (fallback = false)")
+
+
 def probe_http() -> FakeHttp:
     http = github_http()
     http.on("GET", r"/repos/me/(one|two)$", reply(200, {"private": True}))
@@ -779,3 +788,14 @@ def test_start_needs_the_linux_template(tmp_path: Path, pem: str) -> None:
     assert app._can_start() == {}
     assert list(app.backends()) == [System.LINUX]
 
+
+
+@pytest.mark.parametrize(("repos", "every", "level"), [(4, "60", Level.OK), (25, "60", Level.WARN),
+                                                       (25, "120", Level.OK)])
+def test_test_says_what_the_heartbeat_costs(tmp_path: Path, repos: int, every: str, level: Level) -> None:
+    settings = make_settings(RUNSHED_SERVICE_SYSTEMS="windows linux", RUNSHED_SERVICE_HEARTBEAT_SECONDS=every)
+    report = Report()
+    make(tmp_path, settings=settings)._check_heartbeat_cost(report, repos)
+    writes = round(3600 / int(every) * repos * 2)
+    assert [t for t in texts(report, level) if t.startswith(f"the heartbeat: about {writes} writes an hour")]
+    assert settings.stale_seconds == int(every) * 3

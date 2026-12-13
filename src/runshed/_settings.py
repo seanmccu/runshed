@@ -26,6 +26,12 @@ _VERSION = r"\d+(\.\d+)*[0-9A-Za-z.+-]*"
 _SHA256 = r"[0-9a-f]{64}"
 _IMAGE = r"docker\.io/[a-z0-9._-]+/[a-z0-9._-]+@sha256:[0-9a-f]{64}"
 _OCI_IMAGE = r"[a-z0-9.-]+\.[a-z]{2,}(/[a-z0-9._-]+)+@sha256:[0-9a-f]{64}"
+# The heartbeat: a machine writes it every heartbeat_seconds; the pick job counts one older than STALE_BEATS of them
+# as off, and a job left that long and more (STRANDED_BEATS) on a quiet machine is moved by another machine's service
+HEARTBEAT_DEFAULT = 60
+STALE_BEATS = 3
+STRANDED_BEATS = 5
+STALE_DEFAULT = HEARTBEAT_DEFAULT * STALE_BEATS   # 180, what pick.yml assumes when a repo has no stale variable
 MACOS_MAX = 2  # Apple's licence allows two macOS VMs at once on a Mac, and Virtualization.framework enforces it
 
 
@@ -44,6 +50,17 @@ class System(StrEnum):
     def seen_variable(self) -> str:
         """The repo variable the heartbeat writes: when this computer last ran jobs for this system."""
         return f"RUNSHED_{self.value.upper()}_SEEN"
+
+    @property
+    def stale_variable(self) -> str:
+        """The repo variable with the age, in seconds, past which this system's heartbeat counts as off (when it
+        isn't the default)."""
+        return f"RUNSHED_{self.value.upper()}_STALE_SECONDS"
+
+    @property
+    def fallback_variable(self) -> str:
+        """The repo variable that turns the fallback to GitHub's runners off for this system ("false")."""
+        return f"RUNSHED_{self.value.upper()}_FALLBACK"
 
 
 def can_serve(platform: str = sys.platform) -> tuple[System, ...]:
@@ -68,6 +85,7 @@ class Tool:
 class WindowsSettings:
     max: int
     warm: int
+    fallback: bool      # a stale heartbeat sends jobs to GitHub's runners; false: they wait for this computer
     memory_mb: int
     dns: tuple[str, ...]
     runner: Tool
@@ -86,6 +104,7 @@ class WindowsSettings:
 class LinuxSettings:
     max: int
     warm: int
+    fallback: bool
     memory_mb: int
     cpus: int
     base_image: str     # repo@sha256:..., what each job's sandbox is built from
@@ -98,6 +117,7 @@ class LinuxSettings:
 class MacosSettings:
     max: int
     warm: int
+    fallback: bool
     memory_mb: int
     cpus: int
     dns: tuple[str, ...]
@@ -116,6 +136,7 @@ class Settings:
     probe_repo: str
     app_name: str
     poll_seconds: int
+    heartbeat_seconds: int
     job_timeout_minutes: int
     idle_minutes: int
     windows: WindowsSettings
@@ -124,6 +145,16 @@ class Settings:
 
     def max(self, system: System) -> int:
         return {System.WINDOWS: self.windows.max, System.LINUX: self.linux.max, System.MACOS: self.macos.max}[system]
+
+    @property
+    def stale_seconds(self) -> int:
+        """How old this computer's heartbeat may get before the pick job counts it as off."""
+        return self.heartbeat_seconds * STALE_BEATS
+
+    def fallback(self, system: System) -> bool:
+        """Whether this system's jobs go to GitHub's runners while this computer is off (the default), or wait."""
+        return {System.WINDOWS: self.windows.fallback, System.LINUX: self.linux.fallback,
+                System.MACOS: self.macos.fallback}[system]
 
     def warm(self, system: System) -> int:
         return {System.WINDOWS: self.windows.warm, System.LINUX: self.linux.warm,
@@ -182,6 +213,7 @@ def settings_from_values(values: Mapping[Key, object], defaults: Path = DEFAULTS
         v.problem(f"{v.name('github.probe_repo')}: '{probe}' is not owner/name")
     windows = WindowsSettings(
         max=1,  # Windows Sandbox runs one sandbox at a time (CO_E_APPSINGLEUSE)
+        fallback=v.boolean("windows.fallback"),
         warm=v.optional_integer("windows.warm", minimum=0, maximum=1) or 0,
         memory_mb=v.integer("windows.memory_mb", minimum=2048),
         dns=_dns(v, ("windows", "dns")),
@@ -195,6 +227,7 @@ def settings_from_values(values: Mapping[Key, object], defaults: Path = DEFAULTS
     linux = LinuxSettings(
         max=v.integer("linux.max", minimum=1, maximum=16),
         warm=v.optional_integer("linux.warm", minimum=0, maximum=16) or 0,
+        fallback=v.boolean("linux.fallback"),
         memory_mb=v.integer("linux.memory_mb", minimum=1024),
         cpus=v.integer("linux.cpus", minimum=1, maximum=64),
         base_image=v.match("linux.image", _IMAGE,
@@ -206,6 +239,7 @@ def settings_from_values(values: Mapping[Key, object], defaults: Path = DEFAULTS
     macos = MacosSettings(
         max=v.integer("macos.max", minimum=1, maximum=MACOS_MAX),
         warm=v.optional_integer("macos.warm", minimum=0, maximum=MACOS_MAX) or 0,
+        fallback=v.boolean("macos.fallback"),
         memory_mb=v.integer("macos.memory_mb", minimum=4096),
         cpus=v.integer("macos.cpus", minimum=2, maximum=64),
         dns=_dns(v, ("macos", "dns")),
@@ -221,6 +255,7 @@ def settings_from_values(values: Mapping[Key, object], defaults: Path = DEFAULTS
         defaults=defaults, config=config, repos=repos, serve=tuple(serve) or possible, probe_repo=probe,
         app_name=v.text("github.app_name"),
         poll_seconds=v.integer("service.poll_seconds", minimum=5, maximum=300),
+        heartbeat_seconds=v.integer("service.heartbeat_seconds", minimum=30, maximum=600),
         job_timeout_minutes=v.integer("service.job_timeout_minutes", minimum=5, maximum=6 * 60),
         idle_minutes=v.integer("service.idle_minutes", minimum=2, maximum=120),
         windows=windows,

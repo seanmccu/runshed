@@ -17,14 +17,15 @@ Why it works this way, and the decisions behind it, are in [docs/design.md](docs
    serves: the private repos the App is installed on, listed again every 5 minutes. Every minute it writes each
    served repo a heartbeat, one variable per system it serves, which the pick job reads. That's a write a minute
    per repo, per system, per machine: past about 25 repos it nears the App's limit of 5,000 calls an hour, and
-   jobs fall back to GitHub's runners when it's reached. `[github] repos` narrows the list.
+   jobs fall back to GitHub's runners when it's reached. `[github] repos` narrows the list, and
+   `[service] heartbeat_seconds` slows the heartbeat (Settings); `runshed test` warns past half the limit.
 2. **A single-use runner per job:** for each job whose `runs-on` is `[self-hosted, runshed-<system>]`, it:
    - asks GitHub for a just-in-time runner config, good for one runner and one job;
    - starts a fresh VM;
    - runs the runner in it until the job is done;
    - deletes the VM and the runner.
-3. **The heartbeat:** every minute it sets a variable in each repo it serves, `RUNSHED_<SYSTEM>_SEEN`, to the
-   time.
+3. **The heartbeat:** every minute (`[service] heartbeat_seconds`) it sets a variable in each repo it serves,
+   `RUNSHED_<SYSTEM>_SEEN`, to the time.
    If VMs keep failing, the service waits before the next one (1 minute, doubling up to 10), and the heartbeat
    stops meanwhile, so new jobs go to GitHub's runners.
    The heartbeat also stops when the pinned Actions runner is too old: GitHub stops sending jobs to a runner 63 days
@@ -32,8 +33,9 @@ Why it works this way, and the decisions behind it, are in [docs/design.md](docs
    Update runshed before then: Renovate opens a pull request with the new runner (Working on it).
 4. **The pick job** decides where each job runs. Each workflow starts with this small job on GitHub's `ubuntu-slim`
    runner (`.github/workflows/pick.yml`). It reads the heartbeats:
-   - **under 3 minutes old:** the job goes to your machine;
-   - **older:** it goes to GitHub's runner.
+   - **under 3 minutes old** (3 heartbeats): the job goes to your machine;
+   - **older:** it goes to GitHub's runner, unless you turned the fallback off for that system (Settings): then it
+     goes to your machine anyway, and waits for it.
 
    A job can't be moved once it's queued, so this choice is made first. It costs about one `ubuntu-slim` minute
    ($0.002) per workflow run.
@@ -319,6 +321,7 @@ The main ones:
 | `[github] probe_repo` | empty | where the probe workflow is, for `test --workflow` |
 | `[github] app_name` | runshed | the App's name, for `github` |
 | `[service] systems` | empty: all it can | the systems this computer serves (`windows`, `linux` on Windows, `macos` on a Mac) |
+| `[service] heartbeat_seconds` | 60 | how often the heartbeat is written (below) |
 | `[service] job_timeout_minutes` | 120 | a longer job's VM is deleted |
 | `[service] idle_minutes` | 10 | a runner without a job for this long is deleted |
 | `[linux] max` | 2 | Linux sandboxes at once |
@@ -328,6 +331,27 @@ The main ones:
 | `[macos] max` | 1 | macOS VMs at once (Apple allows 2) |
 | `[macos] memory_mb`, `cpus` | 8192, 4 | memory and CPUs per macOS VM |
 | `[macos] warm` | 0 | macOS VMs kept started before a job comes (about 30 s faster; holds their memory) |
+| `[windows]`, `[linux]`, `[macos] fallback` | true | while this computer is off, the system's jobs go to GitHub's runners; `false`: they wait for it (below) |
+
+**The heartbeat's pace.** Every `heartbeat_seconds` the service writes a heartbeat to each repo it serves, for each
+system: a call the App's limit of 5,000 an hour counts, shared by all your machines. At 60 seconds, 4 repos and the
+PC's 2 systems take about 480 an hour; 20 repos, 2,400. A heartbeat 3 times as old counts as off, so after a crash,
+a power cut or a lost network jobs go to GitHub's runners within 3 heartbeats (3 minutes at 60); `runshed stop` and
+a Mac going to sleep say so at once, whatever the pace. A slower heartbeat means fewer calls and a slower reaction:
+at 120 seconds, the limit fits about 50 repos and a crash takes up to 6 minutes to notice. When it isn't 60,
+the service writes the stale limit to each repo it serves as `RUNSHED_<SYSTEM>_STALE_SECONDS`, which the pick job
+reads, so your workflows don't change. `runshed test` says how many calls an hour the heartbeat takes, and warns
+past half the limit.
+
+**Turning the fallback off.** By default, while a machine is off, asleep or stopped, its systems' jobs go to
+GitHub's runners, which costs paid minutes. `fallback = false` under a system's table makes them wait for the
+machine instead, so CI waits too. The service writes it to every repo it serves as `RUNSHED_<SYSTEM>_FALLBACK`
+(a repo added later gets it within 5 minutes), and the pick job reads it there: your workflows don't change. An
+organization can set the variable once for all its repos instead. A waiting job runs when the machine comes back;
+GitHub cancels one that has waited 24 hours. A repo that has never had a heartbeat for a system still goes to
+GitHub's runners, so a repo no machine serves never waits forever. `runshed status` and `test` say which systems
+wait. To stop using runshed on a machine for good, set `fallback = true` and `runshed restart` first, or delete
+the variables, or that system's jobs keep waiting for it.
 
 The pins (each `version`, `image` and `*sha256`) stay in the defaults: your `config.toml` and the variables can't
 change them.

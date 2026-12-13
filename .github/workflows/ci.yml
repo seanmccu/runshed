@@ -67,7 +67,8 @@ jobs:
   clock:
     # The pick workflow's own test: a heartbeat from now must pick this owner's machine, a missing or old one
     # GitHub's runner. On a pull request it also tests the comment, in three runs one after another: all fresh (no
-    # comment), Linux stale (a comment saying so), then all fresh again (the same comment, saying they are back).
+    # comment), Linux stale (a comment saying so) with macOS stale and its fallback off (waiting for its machine),
+    # then all fresh again (the same comment, saying they are back).
     name: Pick workflow (now)
     runs-on: ubuntu-slim
     outputs:
@@ -116,7 +117,8 @@ jobs:
     permissions:
       pull-requests: write
     with:
-      seen: ${{ format('{{"RUNSHED_WINDOWS_SEEN":"{0}","RUNSHED_LINUX_SEEN":"1000"}}', needs.clock.outputs.now) }}
+      # Windows: a heartbeat from 1970, but a stale limit (RUNSHED_WINDOWS_STALE_SECONDS) that keeps it fresh
+      seen: '{"RUNSHED_WINDOWS_SEEN":"1000","RUNSHED_WINDOWS_STALE_SECONDS":"9999999999","RUNSHED_LINUX_SEEN":"1000","RUNSHED_MACOS_SEEN":"1000","RUNSHED_MACOS_FALLBACK":"false","RUNSHED_LINUX_FALLBACK":"true"}'
 
   pick-check:
     name: Pick workflow (outputs)
@@ -134,9 +136,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           echo "linux=$LINUX windows=$WINDOWS macos=$MACOS"
-          [ "$WINDOWS" = '["self-hosted","runshed-windows"]' ]
+          [ "$WINDOWS" = '["self-hosted","runshed-windows"]' ]    # old, but within its own stale limit
           [ "$LINUX" = '"ubuntu-24.04"' ]
-          [ "$MACOS" = '"macos-latest"' ]
+          [ "$MACOS" = '["self-hosted","runshed-macos"]' ]       # stale, but its fallback is off: it waits
           [ -n "$PR" ] || exit 0
           gh api --paginate "repos/$GITHUB_REPOSITORY/issues/$PR/comments?per_page=100" --jq ".[]
             | select(.user.login == \"github-actions[bot]\" and (.body | startswith(\"<!-- runshed pick:\")))
@@ -145,6 +147,7 @@ jobs:
           [ "$(wc -l < comments)" = 1 ]                          # one comment
           grep -q '^\[true,"<!-- runshed pick: fallback' comments  # written by this run, saying Linux fell back
           grep -q 'linux | GitHub' comments
+          grep -q 'macos | waiting for the local runner' comments
 
   pick-back:
     name: Pick workflow (back)
