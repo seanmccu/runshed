@@ -100,6 +100,52 @@ def test_setup_says_to_elevate(tmp_path: Path) -> None:
         make(tmp_path, runner).setup(Report())
 
 
+def test_setup_elevate_asks_windows_for_permission_to_turn_windows_sandbox_on(tmp_path: Path) -> None:
+    runner = FakeRunner().on(["wsb"], missing("wsb")).on(["powershell.exe"], done("False"))
+    elevated = FakeRunner().on(["wsb"], missing("wsb")).on(["powershell.exe"], lambda args: done(
+        "" if "Start-Process" in args[-1] else "False"))
+    report = Report()
+    assert make(tmp_path, elevated).setup(report, elevate=True) is True
+    command = next(c[-1] for c in elevated.calls if "Start-Process" in c[-1])
+    assert "-Verb RunAs -Wait -PassThru" in command and "Containers-DisposableClientVM" in command
+    assert "turning on Windows Sandbox: Windows asks for your permission" in texts(report)
+    declined = FakeRunner().on(["wsb"], missing("wsb")).on(["powershell.exe"], lambda args: done(
+        "", 1, "The operation was canceled by the user.") if "Start-Process" in args[-1] else done("False"))
+    with pytest.raises(RunshedError, match=r"wasn't turned on \(was the prompt declined\?\): The operation was"):
+        make(tmp_path, declined).setup(Report(), elevate=True)
+    assert not [c for c in runner.calls if "Start-Process" in " ".join(c)]
+
+
+def test_setup_keep_going_sets_up_the_systems_it_can(tmp_path: Path) -> None:
+    settings = make_settings(RUNSHED_SERVICE_SYSTEMS="windows linux")
+    runner = FakeRunner().on(["sbx"], missing("sbx")).on(["wsb"], missing("wsb")).on(["powershell.exe"],
+                                                                                     done("False"))
+    report = Report()
+    assert make(tmp_path, runner, settings=settings).setup(report, keep_going=True) is False
+    failed = texts(report, Level.FAIL)
+    assert failed[0].startswith("windows jobs can't run here yet, so they go to GitHub's runners: Windows Sandbox is")
+    assert failed[1].startswith("linux jobs can't run here yet, so they go to GitHub's runners: sbx isn't installed")
+
+
+def test_setup_elevate_on_a_mac_runs_the_sudo_commands_for_softnet(tmp_path: Path,
+                                                                    monkeypatch: pytest.MonkeyPatch) -> None:
+    vms = Vms(tmp_path, [base_name(make_settings(platform="darwin").macos)])
+    app = macos_app(tmp_path, monkeypatch, vms)
+    owned: list[bool] = [False]
+    monkeypatch.setattr(_macos, "setuid_root", lambda path: owned[0])
+    vms.runner.interactive = lambda args: (vms.runner.calls.append(tuple(args)), owned.__setitem__(0, True), 0)[2]  # type: ignore[method-assign]
+    report = Report()
+    assert app.setup(report, elevate=True) is False
+    softnet = str(app.macos().softnet)
+    assert [c for c in vms.runner.calls if c[0] == "sudo"] == [("sudo", "chown", "root:wheel", softnet),
+                                                                ("sudo", "chmod", "u+s", softnet)]
+    assert "softnet can filter the VMs' network" in texts(report, Level.OK)
+    vms.runner.interactive = lambda args: 1  # type: ignore[method-assign]
+    owned[0] = False
+    with pytest.raises(RunshedError, match="sudo chown root:wheel ... failed"):
+        app.setup(Report(), elevate=True)
+
+
 def test_setup_needs_a_system_to_serve(tmp_path: Path) -> None:
     with pytest.raises(RunshedError, match="serves no system"):
         make(tmp_path, settings=make_settings(platform="linux"), platform="linux").setup(Report())
@@ -239,6 +285,21 @@ def test_start_installs_and_starts_the_task_and_waits_for_serve(tmp_path: Path, 
     app.start(report)
     assert any("serving windows jobs" in t for t in texts(report, Level.OK))
     assert len([c for c in runner_calls.calls if c[0] == "powershell.exe"]) == 2  # install, start
+
+
+def test_start_serves_the_systems_that_are_ready_and_warns_about_the_rest(tmp_path: Path, pem: str) -> None:
+    _github.store(tmp_path, 5, pem)
+    settings, http = with_tools(tmp_path)
+    settings = replace(settings, serve=(System.WINDOWS, System.LINUX))
+    clock = Clock()
+    make(tmp_path, http=http, settings=settings, clock=clock).setup(Report(), keep_going=True)
+    clock.on_sleep.append(lambda: _service.write_state(tmp_path, {"running": True, "updated": clock.now,
+                                                                  "serve": ["windows", "linux"], "repos": []}))
+    report = Report()
+    make(tmp_path, FakeRunner().on(["sbx"], missing("sbx")), http, settings, clock=clock).start(report)
+    assert [t for t in texts(report, Level.WARN) if t.startswith(
+        "not serving linux jobs, which go to GitHub's runners: sbx isn't installed")]
+    assert any("serving windows, linux jobs" in t for t in texts(report, Level.OK))
 
 
 def test_start_reports_a_service_that_doesnt_come_up(tmp_path: Path, pem: str) -> None:
@@ -715,6 +776,6 @@ def test_start_needs_the_linux_template(tmp_path: Path, pem: str) -> None:
     with pytest.raises(SettingsError, match="sbx isn't installed"):
         make(tmp_path, FakeRunner().on(["sbx"], missing("sbx")), settings=settings).start(Report())
     app = make(tmp_path, linux_runner(template_tag(settings.linux)), settings=settings)
-    app._can_start()  # no error: the template is there
+    assert app._can_start() == {}
     assert list(app.backends()) == [System.LINUX]
 

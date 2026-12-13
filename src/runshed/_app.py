@@ -105,26 +105,44 @@ class Runshed:
                                check=False, timeout=60).stdout.strip()
         return out == "True"
 
-    def setup(self, report: Report) -> bool:
+    def setup(self, report: Report, *, elevate: bool = False, keep_going: bool = False) -> bool:
         """What this computer needs for the systems it serves: for Windows, Windows Sandbox turned on (elevated, then
         a reboot) and the tools downloaded; for Linux, the sbx template built; for macOS, Tart and softnet downloaded
-        and the base VM built. Returns True when a reboot is needed before the rest."""
+        and the base VM built. Returns True when a reboot is needed before the rest.
+        elevate: ask for the rights a step needs (Windows' permission prompt; sudo on a Mac, which asks for the
+        password) instead of saying what to run. keep_going: a system that can't be set up is reported and the
+        others are set up all the same (its jobs go to GitHub's runners)."""
         if not self.settings.serve:
             raise RunshedError("this computer serves no system: runshed runs Windows and Linux jobs on Windows, "
                                  "macOS jobs on a Mac")
-        if System.WINDOWS in self.settings.serve and self._setup_windows(report):
-            return True
-        if System.LINUX in self.settings.serve:
-            self._setup_linux(report)
-        if System.MACOS in self.settings.serve:
-            self._setup_macos(report)
+        steps: list[tuple[System, Callable[[Report, bool], bool]]] = [
+            (System.WINDOWS, self._setup_windows), (System.LINUX, self._setup_linux),
+            (System.MACOS, self._setup_macos)]
+        for system, step in steps:
+            if system not in self.settings.serve:
+                continue
+            try:
+                if step(report, elevate):
+                    return True
+            except RunshedError as e:
+                if not keep_going:
+                    raise
+                report.bad(f"{system} jobs can't run here yet, so they go to GitHub's runners: {e}")
         return False
 
-    def _setup_macos(self, report: Report) -> None:
+    def _setup_macos(self, report: Report, elevate: bool) -> bool:
         report.section("Tart and softnet")
         _macos.prepare(self._http, self.data_dir, self.settings.macos, report)
         report.section("macOS base VM (Tart)")
         macos = self.macos()
+        if elevate and not _macos.setuid_root(macos.softnet):
+            report.say("softnet must be owned by root with the setuid bit to filter the VMs' network: sudo asks for "
+                       "your password")
+            for command in (["sudo", "chown", "root:wheel", str(macos.softnet)],
+                            ["sudo", "chmod", "u+s", str(macos.softnet)]):
+                if self._runner.interactive(command) != 0:
+                    raise RunshedError(f"{' '.join(command[:3])} ... failed")
+            report.good("softnet can filter the VMs' network")
         if macos.base not in macos.vms():
             home = _macos.tart_home(self.data_dir)
             home.mkdir(parents=True, exist_ok=True)
@@ -135,16 +153,18 @@ class Runshed:
             if self.settings.macos.base_image not in macos.vms("oci"):
                 report.say("downloading the macOS image (about 27 GB) for the base VM")
         macos.build(report)
+        return False
 
-    def _setup_linux(self, report: Report) -> None:
+    def _setup_linux(self, report: Report, elevate: bool) -> bool:
         report.section("Linux template (sbx)")
         try:
             self.linux().build(report)
         except NotRunning:
             raise RunshedError("sbx isn't installed: install Docker Sandboxes and run sbx login, or serve Windows "
                                  "only ([service] systems = [\"windows\"] in your config.toml)") from None
+        return False
 
-    def _setup_windows(self, report: Report) -> bool:
+    def _setup_windows(self, report: Report, elevate: bool) -> bool:
         report.section("Windows Sandbox")
         try:
             self._runner.run(["wsb", "list"], timeout=60)
@@ -154,13 +174,25 @@ class Runshed:
                 raise RunshedError("Windows Sandbox is on, but not the version with the wsb command. Open Windows "
                                      "Sandbox once from the Start menu: it updates itself from the Microsoft Store "
                                      "(a minute or two). Close it, then run runshed setup again") from None
-            if not self._is_admin():
+            enable = ("Enable-WindowsOptionalFeature -Online -FeatureName Containers-DisposableClientVM -All "
+                      "-NoRestart | Out-Null")
+            if self._is_admin():
+                self._runner.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", enable],
+                                 timeout=900)
+            elif elevate:
+                report.say("turning on Windows Sandbox: Windows asks for your permission")
+                done = self._runner.run(
+                    ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+                     "$p = Start-Process powershell.exe -Verb RunAs -Wait -PassThru -WindowStyle Hidden "
+                     f"-ArgumentList '-NoProfile','-NonInteractive','-Command','{enable}'; exit $p.ExitCode"],
+                    check=False, timeout=900)
+                if not done.ok:
+                    raise RunshedError(f"Windows Sandbox wasn't turned on (was the prompt declined?): "
+                                         f"{(done.stderr or done.stdout).strip()[:300]}") from None
+            else:
                 raise RunshedError("Windows Sandbox is off. Turning it on needs an elevated terminal (Run as "
                                      "administrator): run runshed setup there, then reboot") from None
-            self._runner.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
-                              "Enable-WindowsOptionalFeature -Online -FeatureName Containers-DisposableClientVM "
-                              "-All -NoRestart | Out-Null"], timeout=900)
-            report.warn("Windows Sandbox turned on: reboot, then run runshed setup again (it needn't be elevated)")
+            report.warn("Windows Sandbox turned on: reboot, then run this again (it needn't be elevated)")
             return True
         report.section("Tools for the sandboxes")
         _tools.prepare(self._http, self.data_dir, self.settings.windows, report)
@@ -235,23 +267,33 @@ class Runshed:
             return "the private repos the App is installed on"
         return f"the private repos the App is installed on, of {', '.join(self.settings.repos)} ([github] repos)"
 
-    def _can_start(self) -> None:
-        """Raises what start would stop on: no App, no tools or template."""
+    def _can_start(self) -> dict[System, str]:
+        """What start would stop on: no App, or no system ready. Returns why each system that isn't ready isn't: the
+        service runs the others, and the pick job sends its jobs to GitHub's runners until it is."""
         self.github()  # the App is there
+        why: dict[System, str] = {}
         if System.WINDOWS in self.settings.serve and self.tools() is None:
-            raise SettingsError(["the Windows tools aren't downloaded for the current pins: run runshed setup"])
+            why[System.WINDOWS] = "the Windows tools aren't downloaded for the current pins: run runshed setup"
         if System.LINUX in self.settings.serve:
             try:
                 built = self.linux().template in self.linux().templates()
             except NotRunning:
-                raise SettingsError(["sbx isn't installed: install it, or serve Windows only "
-                                     "([service] systems = [\"windows\"])"]) from None
-            if not built:
-                raise SettingsError(["the Linux template isn't built for the current pins: run runshed setup"])
+                why[System.LINUX] = ("sbx isn't installed: install it (then runshed setup), or serve Windows only "
+                                     "([service] systems = [\"windows\"])")
+            else:
+                if not built:
+                    why[System.LINUX] = "the Linux template isn't built for the current pins: run runshed setup"
         if System.MACOS in self.settings.serve:
-            why = self.macos().ready()
-            if why is not None:
-                raise SettingsError([f"macOS: {why}"])
+            reason = self.macos().ready()
+            if reason is not None:
+                why[System.MACOS] = f"macOS: {reason}"
+        if len(why) == len(self.settings.serve):
+            raise SettingsError(list(why.values()))
+        return why
+
+    def running(self) -> bool:
+        """Whether the service runs now."""
+        return self._running(self.data_dir)
 
     def _running(self, folder: Path) -> bool:
         """Whether a service writes its state in folder now."""
@@ -262,7 +304,8 @@ class Runshed:
     def start(self, report: Report) -> None:
         task = self._service()
         report.section("Service")
-        self._can_start()
+        for system, why in self._can_start().items():
+            report.warn(f"not serving {system} jobs, which go to GitHub's runners: {why}")
         if (Path(sys.prefix) / "pyvenv.cfg").is_file() and (Path(sys.prefix).parent / "pyproject.toml").is_file():
             report.warn("running from a checkout: the task runs this checkout's environment (uv tool install the "
                         "package for a service that doesn't change with the checkout)")

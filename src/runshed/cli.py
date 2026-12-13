@@ -56,6 +56,8 @@ def build_parser() -> argparse.ArgumentParser:
             kwargs["description"] = help[0].upper() + help[1:] + "."
         return sub.add_parser(name, **kwargs)
 
+    cmd("init", "set this computer up, start to end: setup (asking for the rights it needs), the GitHub App in your "
+              "browser, start and test; run it again after the reboot it asks for, or to pick up where it stopped")
     cmd("setup", "install what this computer needs: for Windows jobs, Windows Sandbox (elevated, once; then reboot) "
                "and the tools; for Linux jobs, the sbx template; for macOS jobs, Tart and its base VM")
     c = cmd("github", "create runshed's GitHub App in your browser, or store one you have")
@@ -194,6 +196,30 @@ one on the App's settings page, then run there: runshed github --app-id {created
     return 0
 
 
+def _init(app: Runshed, out: TextIO, report: Report) -> int:
+    """setup, github, start and test, in order. Each step skips what's done, so it picks up where it stopped."""
+    if app.setup(report, elevate=True, keep_going=True):
+        print("\nReboot, then run runshed init again: it picks up from here.", file=out)
+        return 0
+    report.section("GitHub App")
+    if _github_store.stored(app.data_dir) is None:
+        _github(app, argparse.Namespace(app_id=None, key=None, name=None), out)
+    else:
+        report.good(f"App {app.github().slug()}, stored in {app.data_dir}")
+    if app.running():
+        report.section("Service")
+        report.good("running (runshed restart after changing a setting)")
+    else:
+        app.start(report)
+    app.test(report)
+    slug = app.github().slug()
+    print(f"""
+Next, for each private repo whose jobs should run here:
+  1. Install the App on it: {_github_store.install_url(slug)}
+  2. In a clone of it: runshed repo add <owner/name>, and paste in what it prints.""", file=out)
+    return 0 if report.ok else 1
+
+
 Factory = Callable[[Settings, Path], Runshed]   # the settings and the home folder
 
 
@@ -214,6 +240,8 @@ def run(args: argparse.Namespace, out: TextIO, factory: Factory) -> int:
     show = Printer(out, args.quiet)
     report = Report(show)
     match args.command:
+        case "init":
+            return _init(app, out, report)
         case "setup":
             if app.setup(report):
                 return 0

@@ -9,6 +9,7 @@ from fakes import FakeHttp, FakeRunner, done, github_http, missing, reply
 
 from runshed import _app, _service, cli
 from runshed._app import Runshed
+from runshed._report import Report
 from runshed._settings import Settings
 
 
@@ -131,3 +132,61 @@ def test_repo_add_prints_the_changes_after_the_check(tmp_path: Path, pem: str) -
     flows.joinpath("ci.yml").write_text("jobs:\n  t:\n    runs-on: [self-hosted, runshed-linux]\n", encoding="utf-8")
     code, out, _ = run(tmp_path, "repo", "add", "me/one", "--path", str(tmp_path), runner=runner)
     assert out.endswith("Nothing to change: no job is left on GitHub's runners.\n")
+
+
+class InitApp:
+    """Records the steps init takes."""
+
+    def __init__(self, tmp_path: Path, *, reboot: bool = False, running: bool = False) -> None:
+        self.data_dir = tmp_path
+        self.steps: list[str] = []
+        self._reboot = reboot
+        self._running = running
+
+    def setup(self, report: Report, *, elevate: bool = False, keep_going: bool = False) -> bool:
+        self.steps.append(f"setup elevate={elevate} keep_going={keep_going}")
+        return self._reboot
+
+    def github(self) -> object:
+        return type("G", (), {"slug": lambda self: "runshed"})()
+
+    def running(self) -> bool:
+        return self._running
+
+    def start(self, report: Report) -> None:
+        self.steps.append("start")
+
+    def test(self, report: Report) -> None:
+        self.steps.append("test")
+        report.good("all good")
+
+
+def test_init_stops_for_the_reboot_and_says_to_run_it_again(tmp_path: Path) -> None:
+    app = InitApp(tmp_path, reboot=True)
+    out = io.StringIO()
+    assert cli._init(app, out, Report()) == 0   # type: ignore[arg-type]
+    assert app.steps == ["setup elevate=True keep_going=True"]
+    assert "Reboot, then run runshed init again" in out.getvalue()
+
+
+def test_init_makes_the_app_starts_and_tests_then_says_what_next(tmp_path: Path,
+                                                                  monkeypatch: pytest.MonkeyPatch) -> None:
+    app = InitApp(tmp_path)
+    made: list[str] = []
+    monkeypatch.setattr(cli, "_github", lambda a, args, out: made.append("app") or 0)
+    out = io.StringIO()
+    assert cli._init(app, out, Report()) == 0   # type: ignore[arg-type]
+    assert made == ["app"] and app.steps == ["setup elevate=True keep_going=True", "start", "test"]
+    assert "1. Install the App on it: https://github.com/apps/runshed/installations/new" in out.getvalue()
+    assert "runshed repo add <owner/name>" in out.getvalue()
+
+
+def test_init_run_again_skips_what_is_done(tmp_path: Path, pem: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    from runshed import _github
+    _github.store(tmp_path, 5, pem)
+    app = InitApp(tmp_path, running=True)
+    monkeypatch.setattr(cli, "_github", lambda *_: pytest.fail("the App is there"))
+    report = Report()
+    assert cli._init(app, io.StringIO(), report) == 0   # type: ignore[arg-type]
+    assert app.steps == ["setup elevate=True keep_going=True", "test"]
+    assert "running (runshed restart after changing a setting)" in [line.text for line in report.lines]
