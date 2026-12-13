@@ -98,7 +98,7 @@ service's state and log. Secrets are files only you can read there, not in a key
 **The PC** (Windows 11 Pro). Use a real terminal, not one inside an app that keeps its own copy of your profile:
 
 ```powershell
-uv tool install git+https://github.com/seanmccu/runshed@v0.6.0
+uv tool install git+https://github.com/seanmccu/runshed@v0.1.0
 runshed setup      # elevated the first time: turns on Windows Sandbox; then reboot and run it again
 runshed github     # once: creates the App in your browser; install it on the repos to serve
 runshed start      # the scheduled task "runshed", at your sign-in, started now
@@ -123,7 +123,7 @@ and while one runs (or `[windows] warm = 1` keeps one started) you can't open Wi
 **A Mac** with Apple silicon, at least as new as the image's macOS 26 (tested on macOS 27), and about 80 GB free:
 
 ```sh
-uv tool install git+https://github.com/seanmccu/runshed@v0.6.0
+uv tool install git+https://github.com/seanmccu/runshed@v0.1.0
 runshed setup      # Tart, softnet, and the base VM (downloads a 27 GB macOS image the first time)
 runshed github --app-id <id> --key <file>      # the App made on the PC, with a key of its own for this Mac
 runshed start      # the LaunchAgent "runshed", at your sign-in, started now
