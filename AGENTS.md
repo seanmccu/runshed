@@ -75,16 +75,18 @@ and put the result in the PR.
 
 ## Commits and branches
 
-Work on a branch; the owner merges pull requests into `main`. One logical change per commit: the subject says what
-changed, the body says why, what was verified, and what the owner has to run to apply it (`runshed setup`,
-`runshed restart`). Plain, direct language, without em dashes.
+Work on a branch; the owner approves and merges pull requests into `main`, as squash merges only. Each becomes one
+commit on `main`, whose message is the pull request's title and description: so the title says what changed, and the
+description says why, what was verified, and what the owner has to run to apply it (`runshed setup`,
+`runshed restart`). On the branch, one logical change per commit, written the same way. Plain, direct language,
+without em dashes.
 
 Every commit carries the owner's GitHub noreply address (`git config user.email`), never a personal one. No AI
-attribution anywhere: no `Co-Authored-By` trailer on a commit and no "Generated with" line in a pull request, in the
-branch's commits too, since a squash merge copies them. `.claude/settings.json` turns Claude Code's attribution off.
+attribution anywhere: no `Co-Authored-By` trailer on a commit and no "Generated with" line in a pull request, whose
+description becomes `main`'s commit message. `.claude/settings.json` turns Claude Code's attribution off.
 
-A release bumps the version in its own commit, whose subject starts with the version (`pyproject.toml`, `uv.lock`
-and the README's install lines). Bump the patch (0.1.0 to 0.1.1) by default, and the minor (0.1.0 to 0.2.0) only for
-a change to the public interface: a command, a switch or `--json` output. The owner tags it `v<version>` on `main`.
-Publishing it to PyPI is a separate step, since it makes the code public there: the owner runs `publish.yml` by hand
-on that tag (Trusted Publishing, no token).
+A release bumps the version in a pull request whose title starts with the version (`pyproject.toml`, `uv.lock` and the
+README's install lines). Bump the patch (0.1.0 to 0.1.1) by default, and the minor (0.1.0 to 0.2.0) only for a change to
+the public interface: a command, a switch or `--json` output. The owner tags it `v<version>` on `main` (only an admin
+may create a `v*` tag). Publishing it to PyPI is a separate step, since it makes the code public there: the owner runs
+`publish.yml` by hand on that tag (Trusted Publishing, no token).
