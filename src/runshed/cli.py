@@ -71,7 +71,7 @@ def build_parser() -> argparse.ArgumentParser:
     c = cmd("test", f"check the settings, the App, the repos and this computer, then run the probe workflow "
                     f"({PROBE_WORKFLOW})")
     c.add_argument("--no-probe", action="store_true", help="skip the probe workflow")
-    c = cmd("repo", "check a repo is set up to run its jobs here")
+    c = cmd("repo", "check a repo is set up to run its jobs here, or print what to change so it is")
     repo = c.add_subparsers(dest="repo_command", metavar="<repo command>", required=True)
     r = repo.add_parser("check", help="check a repo is private, served here and able to call the pick workflow, "
                                       "and (in a local clone) that each job's runs-on comes from the pick job; "
@@ -82,6 +82,14 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("repo", type=_repo_name, metavar="OWNER/NAME", help="the repo on GitHub")
     r.add_argument("--path", type=Path, default=Path("."), metavar="CLONE",
                    help="a local clone of it, for its workflow files (default: this folder)")
+    r = repo.add_parser("add", help="repo check, then print what to change in each workflow for its jobs to run "
+                                    "here: the pick job and each job's runs-on; it edits nothing",
+                        description="Run repo check, then print what to change in each workflow for its jobs to "
+                                    "run here: the pick job to add and each job's needs and runs-on. It edits "
+                                    "nothing: paste the changes in yourself.")
+    r.add_argument("repo", type=_repo_name, metavar="OWNER/NAME", help="the repo on GitHub")
+    r.add_argument("--path", type=Path, default=Path("."), metavar="CLONE",
+                   help="a local clone of it, whose workflow files to read (default: this folder)")
     c = cmd("config", "print the settings this tool reads, checked")
     c.add_argument("--json", action="store_true", help="as JSON")
     c = cmd("pin", "for maintainers: pin each tool's newest release and each base image's newest build, each at "
@@ -226,8 +234,14 @@ def run(args: argparse.Namespace, out: TextIO, factory: Factory) -> int:
             return 0
         case "test":
             app.test(report, probe=not args.no_probe)
-        case "repo":
+        case "repo" if args.repo_command == "check":
             app.repo_check(report, args.repo, args.path.resolve())
+        case "repo":
+            text = app.repo_add(report, args.repo, args.path.resolve())
+            if text:
+                print(f"\n{text}", end="", file=out)
+            elif report.ok:
+                print("\nNothing to change: no job is left on GitHub's runners.", file=out)
         case "pin":
             target = _config.pin_target(DEFAULTS, PROG)
             # GITHUB_TOKEN: CI's, so its requests to GitHub's API aren't limited by the runner's address

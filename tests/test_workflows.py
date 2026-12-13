@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from runshed._workflows import Job, Runs, clone_of, jobs, read
+from runshed._workflows import PICK_JOB, Job, Runs, changes, clone_of, jobs, read
 
 PICK = "seanmccu/runshed/.github/workflows/pick.yml@0123456789abcdef0123456789abcdef01234567"
 
@@ -88,3 +88,68 @@ def test_clone_of_matches_https_and_ssh_remotes_ignoring_case() -> None:
     assert clone_of("origin\tgit@github.com:me/repo (push)\n", "me/repo")
     assert not clone_of("origin\thttps://github.com/me/repo-two.git (fetch)\n", "me/repo")
     assert not clone_of("", "me/repo")
+
+
+def test_needs_and_uses_are_read_in_each_form() -> None:
+    text = (f"jobs:\n  pick:\n    uses: {PICK}  # main\n  a:\n    needs: pick\n    runs-on: x\n"
+            "  b:\n    needs: [a, 'pick']\n    runs-on: x\n  c:\n    needs:\n      - a\n      - b  # last\n"
+            "    runs-on: x\n")
+    found = {j.name: j for j in jobs("ci.yml", text)}
+    assert found["pick"].uses == PICK
+    assert (found["a"].needs, found["b"].needs, found["c"].needs) == (("pick",), ("a", "pick"), ("a", "b"))
+
+
+def test_a_jobs_system_comes_from_a_plain_runs_on() -> None:
+    def system(runs_on: str) -> str | None:
+        return Job("ci.yml", "x", Runs.GITHUB, runs_on).system
+    assert [system(r) for r in ("ubuntu-24.04", "windows-2022", "macos-15", "[self-hosted, linux]",
+                                "${{ matrix.os }}", "my-runner", "")] == [
+        "linux", "windows", "macos", "linux", None, None, None]
+
+
+def test_changes_add_the_pick_job_where_a_workflow_has_none() -> None:
+    text = ("jobs:\n  build:\n    runs-on: ubuntu-latest\n  win:\n    needs: [build]\n    runs-on: windows-2022\n"
+            "  matrix:\n    needs: build\n    runs-on: ${{ matrix.os }}\n  odd:\n    runs-on: my-runner\n")
+    printed = changes(jobs("ci.yml", text), "o/runshed/.github/workflows/pick.yml@abc # main")
+    leave = "Leave alone any job that should stay on GitHub's runners: a gate job, a release, a job with secrets."
+    assert printed == f"""{leave}
+
+.github/workflows/ci.yml:
+  Add the pick job under jobs:
+
+{PICK_JOB.format(uses="o/runshed/.github/workflows/pick.yml@abc # main")}
+
+  Then, in each job that should run here:
+
+  build:   # now runs-on: ubuntu-latest
+    needs: pick
+    runs-on: ${{{{ fromJSON(needs.pick.outputs.linux) }}}}
+
+  win:   # now runs-on: windows-2022
+    needs: [build, pick]
+    runs-on: ${{{{ fromJSON(needs.pick.outputs.windows) }}}}
+
+  matrix:   # now runs-on: ${{{{ matrix.os }}}}
+    needs: [build, pick]
+    runs-on: ${{{{ fromJSON(needs.pick.outputs[matrix.system]) }}}}
+    # with the matrix naming each entry's system: system: [linux, windows] (as in runshed's examples/using-pick.yml)
+
+  odd:   # now runs-on: my-runner
+    needs: pick
+    runs-on: ${{{{ fromJSON(needs.pick.outputs.<linux, windows or macos>) }}}}
+    # runshed can't tell this job's system from its runs-on: name it
+"""
+
+
+def test_changes_use_the_pick_job_a_workflow_has_and_skip_the_rest() -> None:
+    text = (f"jobs:\n  choose:\n    uses: {PICK}\n  done:\n    needs: choose\n"
+            "    runs-on: ${{ fromJSON(needs.choose.outputs.linux) }}\n  gate:\n    needs: [done, choose]\n"
+            "    runs-on: ubuntu-latest\n  local:\n    runs-on: [self-hosted, runshed-linux]\n")
+    other = "jobs:\n  pick:\n    runs-on: ubuntu-latest\n"   # a job of its own named pick: the new one is renamed
+    found = jobs("ci.yml", text) + jobs("other.yml", other)
+    printed = changes(found, "u")
+    assert "  gate:   # now runs-on: ubuntu-latest\n    needs: [done, choose]\n" \
+           "    runs-on: ${{ fromJSON(needs.choose.outputs.linux) }}" in printed
+    assert "local:" not in printed and printed.count("Add the pick job") == 1
+    assert "  runshed-pick:\n    uses: u\n" in printed and "needs: runshed-pick" in printed
+    assert changes(jobs("ci.yml", text)[:2], "u") == ""
