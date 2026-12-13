@@ -33,6 +33,7 @@ CLASSIC_SANDBOX = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32"
 PROBE_WORKFLOW = "runshed-probe.yml"
 PICK_REPO = "seanmccu/runshed"   # where the pick workflow is, which a served repo's workflows call
 ACCESS_SETTING = ("Settings, Actions, General, Access: \"Accessible from repositories owned by the user\"")
+APP_CALLS_AN_HOUR = 5000   # a GitHub App installation's rate limit, which every machine's service shares
 RUNNER_WARN_DAYS = 40   # GitHub stops sending jobs to a runner 63 days after a newer release (_pin.RUNNER_LIFE)
 UPDATE_RUNNER = ("update runshed, then run runshed setup and runshed restart; Renovate's pull request has "
                  "the new runner")
@@ -268,6 +269,21 @@ class Runshed:
         repos = ", ".join(self.settings.repos)
         return f"the private repos the App is installed on, narrowed to {repos} ([github] repos)"
 
+    def _check_heartbeat_cost(self, report: Report, repos: int) -> None:
+        """The heartbeat writes to every served repo, for each system, every heartbeat_seconds: past half the App's
+        limit (which the other machines share) say to slow it down."""
+        if not repos:
+            return
+        every = self.settings.heartbeat_seconds
+        writes = round(3600 / every * repos * len(self.settings.serve))
+        said = (f"the heartbeat: about {writes} writes an hour ({repos} repos, {len(self.settings.serve)} systems, "
+                f"every {every} s), of the App's {APP_CALLS_AN_HOUR} calls an hour")
+        if writes > APP_CALLS_AN_HOUR / 2:
+            report.warn(f"{said}, which your other machines share: raise [service] heartbeat_seconds (jobs then "
+                        f"take longer to go to GitHub's runners after a crash)")
+        else:
+            report.good(said)
+
     def fallback_words(self) -> str:
         """Where the served systems' jobs go while this computer is off, in words."""
         go = [s.value for s in self.settings.serve if self.settings.fallback(s)]
@@ -385,6 +401,7 @@ class Runshed:
             "repos_from": self.repos_from(),
             "ready": state.get("ready", {}),
             "fallback": self.fallback_words(),
+            "stale_seconds": self.settings.stale_seconds,
             "slots": state.get("slots", []),
             "log": str(_service.log_file(folder)),
         }
@@ -426,6 +443,7 @@ class Runshed:
             report.bad(f"no repos to serve: install the App on your private repos: {_github.install_url(slug)}")
         for owner in sorted({r.split("/")[0].lower() for r in chosen.repos}):
             self._check_pick_access(report, github, owner)
+        self._check_heartbeat_cost(report, len(chosen.repos))
         self._test_runner_age(report)
         report.section("This computer")
         for system, backend in self.backends().items():

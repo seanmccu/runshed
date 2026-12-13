@@ -117,7 +117,8 @@ jobs:
     permissions:
       pull-requests: write
     with:
-      seen: ${{ format('{{"RUNSHED_WINDOWS_SEEN":"{0}","RUNSHED_LINUX_SEEN":"1000","RUNSHED_MACOS_SEEN":"1000","RUNSHED_MACOS_FALLBACK":"false","RUNSHED_LINUX_FALLBACK":"true"}}', needs.clock.outputs.now) }}
+      # Windows: a heartbeat from 1970, but a stale limit (RUNSHED_WINDOWS_STALE_SECONDS) that keeps it fresh
+      seen: '{"RUNSHED_WINDOWS_SEEN":"1000","RUNSHED_WINDOWS_STALE_SECONDS":"9999999999","RUNSHED_LINUX_SEEN":"1000","RUNSHED_MACOS_SEEN":"1000","RUNSHED_MACOS_FALLBACK":"false","RUNSHED_LINUX_FALLBACK":"true"}'
 
   pick-check:
     name: Pick workflow (outputs)
@@ -135,7 +136,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           echo "linux=$LINUX windows=$WINDOWS macos=$MACOS"
-          [ "$WINDOWS" = '["self-hosted","runshed-windows"]' ]
+          [ "$WINDOWS" = '["self-hosted","runshed-windows"]' ]    # old, but within its own stale limit
           [ "$LINUX" = '"ubuntu-24.04"' ]
           [ "$MACOS" = '["self-hosted","runshed-macos"]' ]       # stale, but its fallback is off: it waits
           [ -n "$PR" ] || exit 0

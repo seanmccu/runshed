@@ -788,3 +788,14 @@ def test_start_needs_the_linux_template(tmp_path: Path, pem: str) -> None:
     assert app._can_start() == {}
     assert list(app.backends()) == [System.LINUX]
 
+
+
+@pytest.mark.parametrize(("repos", "every", "level"), [(4, "60", Level.OK), (25, "60", Level.WARN),
+                                                       (25, "120", Level.OK)])
+def test_test_says_what_the_heartbeat_costs(tmp_path: Path, repos: int, every: str, level: Level) -> None:
+    settings = make_settings(RUNSHED_SERVICE_SYSTEMS="windows linux", RUNSHED_SERVICE_HEARTBEAT_SECONDS=every)
+    report = Report()
+    make(tmp_path, settings=settings)._check_heartbeat_cost(report, repos)
+    writes = round(3600 / int(every) * repos * 2)
+    assert [t for t in texts(report, level) if t.startswith(f"the heartbeat: about {writes} writes an hour")]
+    assert settings.stale_seconds == int(every) * 3

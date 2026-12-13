@@ -26,6 +26,12 @@ _VERSION = r"\d+(\.\d+)*[0-9A-Za-z.+-]*"
 _SHA256 = r"[0-9a-f]{64}"
 _IMAGE = r"docker\.io/[a-z0-9._-]+/[a-z0-9._-]+@sha256:[0-9a-f]{64}"
 _OCI_IMAGE = r"[a-z0-9.-]+\.[a-z]{2,}(/[a-z0-9._-]+)+@sha256:[0-9a-f]{64}"
+# The heartbeat: a machine writes it every heartbeat_seconds; the pick job counts one older than STALE_BEATS of them
+# as off, and a job left that long and more (STRANDED_BEATS) on a quiet machine is moved by another machine's service
+HEARTBEAT_DEFAULT = 60
+STALE_BEATS = 3
+STRANDED_BEATS = 5
+STALE_DEFAULT = HEARTBEAT_DEFAULT * STALE_BEATS   # 180, what pick.yml assumes when a repo has no stale variable
 MACOS_MAX = 2  # Apple's licence allows two macOS VMs at once on a Mac, and Virtualization.framework enforces it
 
 
@@ -44,6 +50,12 @@ class System(StrEnum):
     def seen_variable(self) -> str:
         """The repo variable the heartbeat writes: when this computer last ran jobs for this system."""
         return f"RUNSHED_{self.value.upper()}_SEEN"
+
+    @property
+    def stale_variable(self) -> str:
+        """The repo variable with the age, in seconds, past which this system's heartbeat counts as off (when it
+        isn't the default)."""
+        return f"RUNSHED_{self.value.upper()}_STALE_SECONDS"
 
     @property
     def fallback_variable(self) -> str:
@@ -124,6 +136,7 @@ class Settings:
     probe_repo: str
     app_name: str
     poll_seconds: int
+    heartbeat_seconds: int
     job_timeout_minutes: int
     idle_minutes: int
     windows: WindowsSettings
@@ -132,6 +145,11 @@ class Settings:
 
     def max(self, system: System) -> int:
         return {System.WINDOWS: self.windows.max, System.LINUX: self.linux.max, System.MACOS: self.macos.max}[system]
+
+    @property
+    def stale_seconds(self) -> int:
+        """How old this computer's heartbeat may get before the pick job counts it as off."""
+        return self.heartbeat_seconds * STALE_BEATS
 
     def fallback(self, system: System) -> bool:
         """Whether this system's jobs go to GitHub's runners while this computer is off (the default), or wait."""
@@ -237,6 +255,7 @@ def settings_from_values(values: Mapping[Key, object], defaults: Path = DEFAULTS
         defaults=defaults, config=config, repos=repos, serve=tuple(serve) or possible, probe_repo=probe,
         app_name=v.text("github.app_name"),
         poll_seconds=v.integer("service.poll_seconds", minimum=5, maximum=300),
+        heartbeat_seconds=v.integer("service.heartbeat_seconds", minimum=30, maximum=600),
         job_timeout_minutes=v.integer("service.job_timeout_minutes", minimum=5, maximum=6 * 60),
         idle_minutes=v.integer("service.idle_minutes", minimum=2, maximum=120),
         windows=windows,
