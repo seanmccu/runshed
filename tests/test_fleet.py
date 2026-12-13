@@ -8,7 +8,7 @@ import pytest
 from conftest import make_settings
 
 from runshed._errors import GitHubError
-from runshed._fleet import RUNNER_CHECK_SECONDS, Fleet, RunnerCheck
+from runshed._fleet import REPOS_RETRY_SECONDS, REPOS_SECONDS, RUNNER_CHECK_SECONDS, Fleet, RunnerCheck
 from runshed._github import GitHub, Jit, QueuedJob, RunnerInfo
 from runshed._settings import Settings, System
 
@@ -29,8 +29,12 @@ class FakeGitHub:
         self.statuses = {}
         self.calls: list[tuple[str, str, int]] = []
 
-    def is_private(self, repo: str) -> bool:
-        return self.private[repo]
+    def installed_repos(self) -> dict[str, bool]:
+        if self.fail_list:
+            raise GitHubError("down")
+        return dict(self.private)
+
+    fail_list = False
 
     def queued_jobs(self, repo: str) -> list[QueuedJob]:
         if self.fail_jobs:
@@ -170,6 +174,73 @@ def test_public_repos_are_skipped_with_a_warning() -> None:
     assert h.github.made == []
     assert [t for _, t in h.logs if "public" in t] == ["me/one is public: its jobs don't run here (anyone can open "
                                                        "a pull request there)"]
+
+
+def test_with_no_repos_set_it_serves_every_private_repo_the_app_is_installed_on() -> None:
+    h = Harness(make_settings(RUNSHED_GITHUB_REPOS=""))
+    h.github.private = {"me/b": True, "me/A": True, "me/open": False}
+    h.fleet.tick()
+    assert h.fleet.repos == ("me/A", "me/b")
+    assert h.said("serving me/A, me/b") and h.said("me/open is public")
+
+
+def test_repos_narrows_the_installed_ones_ignoring_case() -> None:
+    h = Harness(make_settings(RUNSHED_GITHUB_REPOS="ME/ONE me/gone"))
+    h.github.private = {"me/one": True, "me/two": True}
+    h.fleet.tick()
+    assert h.fleet.repos == ("me/one",)
+    assert h.said("me/gone is in [github] repos, but the App isn't installed on it")
+
+
+def test_a_repo_added_on_github_is_served_within_minutes_without_a_restart() -> None:
+    h = Harness(make_settings(RUNSHED_GITHUB_REPOS=""))
+    h.github.private = {"me/one": True}
+    h.fleet.tick()
+    h.github.private["me/new"] = True
+    h.github.jobs["me/new"] = [job("me/new")]
+    h.now[0] += REPOS_SECONDS - 1
+    h.fleet.tick()
+    assert h.fleet.repos == ("me/one",) and h.github.made == []
+    h.now[0] += 1
+    h.fleet.tick()
+    assert h.fleet.repos == ("me/new", "me/one") and [r for r, _ in h.github.made] == ["me/new"]
+
+
+def test_a_repo_that_goes_public_gets_its_heartbeat_turned_off_at_once() -> None:
+    h = Harness()
+    h.fleet.tick()
+    h.github.variables.clear()
+    h.github.private["me/one"] = False
+    h.now[0] += REPOS_SECONDS
+    h.fleet.tick()
+    assert h.fleet.repos == ("me/two",)
+    assert ("me/one", WIN.seen_variable, "0") in h.github.variables
+    assert not [v for v in h.github.variables if v[0] == "me/one" and v[2] != "0"]
+
+
+def test_a_repo_removed_from_the_app_stops_being_served() -> None:
+    h = Harness()
+    h.fleet.tick()
+    del h.github.private["me/two"]
+    h.now[0] += REPOS_SECONDS
+    h.fleet.tick()
+    assert h.fleet.repos == ("me/one",)
+    assert not [v for v in h.github.variables if v[0] == "me/two" and v[2] == "0"]  # it can't be reached now
+
+
+def test_when_the_list_fails_the_last_one_is_served_and_it_tries_again_soon() -> None:
+    h = Harness()
+    h.fleet.tick()
+    h.github.fail_list = True
+    h.now[0] += REPOS_SECONDS
+    h.fleet.tick()
+    assert h.fleet.repos == ("me/one", "me/two") and h.said("can't list the App's repos (down): serving the last list")
+    h.github.fail_list = False
+    h.github.private["me/three"] = True
+    h.now[0] += REPOS_RETRY_SECONDS
+    h.fleet.tick()
+    assert h.fleet.repos == ("me/one", "me/two")   # narrowed by the default settings' repos
+    assert not h.said("me/three")
 
 
 def test_the_limit_holds_and_the_rest_wait() -> None:

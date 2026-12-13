@@ -122,7 +122,8 @@ def _print_status(status: dict[str, Any], out: TextIO) -> None:
     beat = status["heartbeat_seconds_ago"]
     print(f"heartbeat     {f'{beat} s ago' if beat is not None else 'none'} "
           f"(older than 180 s: jobs go to GitHub's runners)", file=out)
-    print(f"serves        {', '.join(status['serve'])} jobs of {', '.join(status['repos']) or 'no repos'}", file=out)
+    print(f"serves        {', '.join(status['serve'])} jobs of {status['repos_from']}", file=out)
+    print(f"repos         {', '.join(status['repos']) or 'none now'}", file=out)
     for system, why in status["ready"].items():
         print(f"{system:<13} {'ready' if why is None else why}", file=out)
     for slot in status["slots"]:
@@ -159,9 +160,9 @@ name ({name}; names are global, so change it there if it's taken) and click Crea
         webbrowser.open(page.url)
         page.wait(timeout=30 * 60)
     print(f"""    ok created the App (ID {created[0]}) and stored its key in {app.data_dir}
-Your browser is on its install page now: install it on your account with Only select repositories, and pick the
-repos in [github] repos (and probe_repo). Another computer gets its own key: generate one on the App's
-settings page, then run there: runshed github --app-id {created[0]} --key <file>""", file=out)
+Your browser is on its install page now: install it on your account, on the private repos whose jobs should run
+here (and probe_repo); come back to that page to add or remove one. Another computer gets its own key: generate
+one on the App's settings page, then run there: runshed github --app-id {created[0]} --key <file>""", file=out)
     return 0
 
 

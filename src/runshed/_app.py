@@ -195,8 +195,7 @@ class Runshed:
             log.warning(f"can't hear when this computer sleeps ({e}): jobs queued as it sleeps wait for it")
         old = (_service.read_state(self.data_dir) or {}).get("handles", {})
         fleet.clean_up({System(k): list(v) for k, v in old.items() if k in System._value2member_map_})
-        log.info(f"serving {', '.join(s.value for s in self.settings.serve)} jobs of "
-                 f"{', '.join(self.settings.repos) or 'no repos'}")
+        log.info(f"serving {', '.join(s.value for s in self.settings.serve)} jobs of {self.repos_from()}")
         count = 0
         try:
             while not stop.exists() and (ticks is None or count < ticks):
@@ -223,13 +222,17 @@ class Runshed:
     def _write_state(self, fleet: Fleet, *, running: bool) -> None:
         _service.write_state(self.data_dir, {
             "pid": os.getpid(), "running": running, "updated": self._clock(),
-            "serve": [s.value for s in self.settings.serve], "repos": list(self.settings.repos),
+            "serve": [s.value for s in self.settings.serve], "repos": list(fleet.repos),
             "handles": fleet.handles(), **fleet.view()})
 
-    def _can_start(self) -> None:
-        """Raises what start would stop on: no repos, no App, no tools or template."""
+    def repos_from(self) -> str:
+        """Where the served repos come from, in words."""
         if not self.settings.repos:
-            raise SettingsError(["[github] repos is empty: set the repos to serve in your config.toml"])
+            return "the private repos the App is installed on"
+        return f"the private repos the App is installed on, of {', '.join(self.settings.repos)} ([github] repos)"
+
+    def _can_start(self) -> None:
+        """Raises what start would stop on: no App, no tools or template."""
         self.github()  # the App is there
         if System.WINDOWS in self.settings.serve and self.tools() is None:
             raise SettingsError(["the Windows tools aren't downloaded for the current pins: run runshed setup"])
@@ -265,8 +268,12 @@ class Runshed:
         for _ in range(30):
             state = _service.read_state(self.data_dir)
             if state and state.get("running") and float(state.get("updated", 0)) >= since:
-                report.good(f"serving {', '.join(state.get('serve', []))} jobs of {len(self.settings.repos)} repos "
+                repos = state.get("repos", [])
+                report.good(f"serving {', '.join(state.get('serve', []))} jobs of {len(repos)} repos "
                             f"({task.kind} {_service.TASK}, at your sign-in)")
+                if not repos:
+                    report.warn("no repos to serve yet: install the App on your private repos (runshed test says "
+                                "where)")
                 return
             self._sleep(1)
         report.bad(f"the service didn't start within 30 seconds: see {_service.log_file(self.data_dir)}")
@@ -318,7 +325,8 @@ class Runshed:
             "heartbeat_seconds_ago": round(now - float(state["last_heartbeat"])) if state.get("last_heartbeat")
             else None,
             "serve": state.get("serve", [s.value for s in self.settings.serve]),
-            "repos": list(self.settings.repos),
+            "repos": state.get("repos", []) if fresh else [],
+            "repos_from": self.repos_from(),
             "ready": state.get("ready", {}),
             "slots": state.get("slots", []),
             "log": str(_service.log_file(folder)),
@@ -326,25 +334,34 @@ class Runshed:
 
     def test(self, report: Report, *, probe: bool = True, probe_timeout: float = 900) -> None:
         report.section("Settings")
-        report.good(f"{len(self.settings.repos)} repos; serves {', '.join(s.value for s in self.settings.serve)}")
+        report.good(f"serves {', '.join(s.value for s in self.settings.serve)} jobs of {self.repos_from()}")
         report.section("GitHub App")
         github = self.github()
-        report.good(f"App {github.slug()}")
+        slug = github.slug()
+        report.good(f"App {slug}; pick its repos at {_github.install_url(slug)}")
         granted = github.granted()
         for name, level in _github.PERMISSIONS.items():
             if granted.get(name) != level and not (level == "read" and granted.get(name) == "write"):
                 report.bad(f"the App needs {name}: {level} (it has {granted.get(name, 'none')}); change it in the "
                            "App's settings, then accept the new permissions on its installation")
         report.section("Repos")
-        for repo in self.settings.repos:
+        chosen = _github.served(github.installed_repos(), self.settings.repos)
+        for repo in chosen.repos:
             try:
-                if not github.is_private(repo):
-                    report.bad(f"{repo} is public: runshed never serves it")
-                    continue
                 github.runners(repo)
                 report.good(f"{repo}: private, and the App can manage its runners")
             except GitHubError as e:
-                report.bad(f"{repo}: {e} (is the App installed on it?)")
+                report.bad(f"{repo}: {e}")
+        for repo in chosen.public:
+            # One you named is a mistake to fix; one the App merely reaches (All repositories) is only skipped
+            if self.settings.repos:
+                report.bad(f"{repo} is public: runshed never serves it")
+            else:
+                report.warn(f"{repo} is public: runshed never serves it")
+        for repo in chosen.missing:
+            report.bad(f"{repo} is in [github] repos, but the App isn't installed on it: {_github.install_url(slug)}")
+        if not chosen.repos:
+            report.bad(f"no repos to serve: install the App on your private repos: {_github.install_url(slug)}")
         self._test_runner_age(report)
         report.section("This computer")
         for system, backend in self.backends().items():
