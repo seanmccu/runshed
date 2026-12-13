@@ -7,7 +7,7 @@ from conftest import make_settings
 from fakes import FakeRunner, done, missing
 
 from runshed._errors import CommandFailed, RunshedError
-from runshed._linux import REGISTRY, SbxLinux, build_script, template_tag
+from runshed._linux import REGISTRY, SbxLinux, build_script, probe_script, template_tag
 from runshed._report import Report
 
 LINUX = make_settings(RUNSHED_SERVICE_SYSTEMS="windows linux").linux
@@ -127,3 +127,14 @@ def test_run_refuses_an_odd_jit_config_and_reports_a_timeout() -> None:
     with pytest.raises(RunshedError, match="ran over 10 minutes"):
         SbxLinux(fake, LINUX).run("x", "abc", 600)
     assert SbxLinux(FakeRunner().on(["sbx", "exec"], done("", 3)), LINUX).run("x", "abc", 600) == 3
+
+
+def test_probe_pipes_the_checks_into_the_sandbox() -> None:
+    fake = FakeRunner().on(["sbx", "exec"], done("ok: no host folders\nfail: reached http://10.0.0.1/ (direct)\n", 1))
+    found = SbxLinux(fake, LINUX).probe("runshed-pc-test-abc", 600)
+    assert fake.calls[-1] == ("sbx", "exec", "-i", "runshed-pc-test-abc", "bash", "-s")
+    assert found == [(True, "no host folders"), (False, "reached http://10.0.0.1/ (direct)")]
+    assert "\r" not in probe_script() and "fail=0" in probe_script()
+    timed_out = FakeRunner().on(["sbx", "exec"], CommandFailed(["sbx"], -1, "timed out"))
+    with pytest.raises(RunshedError, match="ran over 10 minutes"):
+        SbxLinux(timed_out, LINUX).probe("x", 600)

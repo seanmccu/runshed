@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import platform as platform_module
 import re
+import secrets
 import shutil
 import signal
 import sys
@@ -35,6 +36,7 @@ ACCESS_SETTING = ("Settings, Actions, General, Access: \"Accessible from reposit
 RUNNER_WARN_DAYS = 40   # GitHub stops sending jobs to a runner 63 days after a newer release (_pin.RUNNER_LIFE)
 UPDATE_RUNNER = ("update runshed, then run runshed setup and runshed restart; Renovate's pull request has "
                  "the new runner")
+VM_CHECK_SECONDS = 600   # the checks in a fresh VM (booting it has its own limit)
 MACOS_FREE_GB = 80     # the base image is about 27 GB to download and 50 GB on disk
 _LEVELS = {"info": 20, "warn": 30, "error": 40}
 
@@ -334,7 +336,11 @@ class Runshed:
             "log": str(_service.log_file(folder)),
         }
 
-    def test(self, report: Report, *, probe: bool = True, probe_timeout: float = 900) -> None:
+    def test(self, report: Report, *, probe: bool = True, workflow: bool = False, probe_timeout: float = 900
+             ) -> None:
+        """Checks the settings, the App, the repos and this computer; then (probe) boots a fresh VM on each system
+        served and runs the checks a job would in it; and (workflow) runs the probe workflow in [github]
+        probe_repo through GitHub, on the running service."""
         report.section("Settings")
         report.good(f"serves {', '.join(s.value for s in self.settings.serve)} jobs of {self.repos_from()}")
         report.section("GitHub App")
@@ -380,7 +386,35 @@ class Runshed:
         else:
             report.bad("the service isn't running: runshed start")
         if probe:
+            self._check_vms(report)
+        if workflow:
             self._probe(report, github, probe_timeout)
+
+    def _check_vms(self, report: Report) -> None:
+        """A fresh VM on each system this computer serves, with the checks a job would run in it, then deleted:
+        no repo, no runner, no workflow. A system that isn't ready was already reported."""
+        report.section("A fresh VM on each system")
+        for system, backend in self.backends().items():
+            if backend.ready() is not None:
+                continue
+            started = self._clock()
+            try:
+                handle = backend.boot(f"runshed-{host_name()}-test-{secrets.token_hex(3)}")
+            except RunshedError as e:
+                report.bad(f"{system}: a VM didn't boot: {e}")
+                continue
+            try:
+                found = backend.probe(handle, VM_CHECK_SECONDS)
+            except RunshedError as e:
+                found = [(False, str(e))]
+            finally:
+                backend.destroy(handle)
+            report.say(f"{system}: booted, checked and deleted a VM in {self._clock() - started:.0f} s")
+            for ok, text in found:
+                if ok:
+                    report.good(f"{system}: {text}")
+                else:
+                    report.bad(f"{system}: {text}")
 
     # ---- one repo ----
 
@@ -518,7 +552,7 @@ class Runshed:
         report.section("Probe workflow")
         repo = self.settings.probe_repo
         if not repo:
-            report.warn("[github] probe_repo is empty: no job was run")
+            report.bad("--workflow needs [github] probe_repo: a private repo with the probe workflow")
             return
         status = self.status()
         if not status["running"]:

@@ -299,6 +299,43 @@ def probe_http() -> FakeHttp:
     return http
 
 
+def windows_ready(tmp_path: Path, settings: Settings) -> None:
+    from runshed import _tools
+    folder = _tools.tools_dir(tmp_path, settings.windows)
+    folder.mkdir(parents=True)
+    (folder / _tools.DONE).write_text("ok", encoding="utf-8")
+
+
+def test_test_boots_a_fresh_vm_on_each_system_checks_it_and_deletes_it(tmp_path: Path, pem: str) -> None:
+    _github.store(tmp_path, 5, pem)
+    settings = replace(make_settings(), windows=pinned(b"x"))
+    windows_ready(tmp_path, settings)
+    sid = "0b7f6c2e-1111-2222-3333-444455556666"
+    runner = FakeRunner().on(["wsb", "start"], done(f'{{"Id": "{sid}"}}'))
+    runner.on(["wsb", "exec"], lambda args: done('{"ExitCode": 68}' if "-Probe" in " ".join(args)
+                                                 else '{"ExitCode": 0}'))
+    report = Report()
+    make(tmp_path, runner, probe_http(), settings).test(report)
+    assert [t for t in texts(report, Level.FAIL) if t.startswith("windows:")] == [
+        "windows: no private address: not the host, the home network, the tailnet or 169.254.169.254"]
+    assert "windows: a standard user, not an administrator" in texts(report, Level.OK)
+    assert [t for t in texts(report) if t.startswith("windows: booted, checked and deleted a VM in")]
+    assert ("wsb", "stop", "--id", sid) in runner.calls
+
+
+def test_a_vm_that_doesnt_boot_fails_the_test_and_no_probe_skips_the_vms(tmp_path: Path, pem: str) -> None:
+    _github.store(tmp_path, 5, pem)
+    settings = replace(make_settings(), windows=pinned(b"x"))
+    windows_ready(tmp_path, settings)
+    runner = FakeRunner().on(["wsb", "start"], done("nothing"))
+    report = Report()
+    make(tmp_path, runner, probe_http(), settings).test(report)
+    assert [t for t in texts(report, Level.FAIL) if t.startswith("windows: a VM didn't boot: wsb start didn't say")]
+    report = Report()
+    make(tmp_path, runner, probe_http(), settings).test(report, probe=False)
+    assert not [t for t in texts(report) if t.startswith("windows:") and "VM" in t]
+
+
 def test_test_checks_everything_and_runs_the_probe(tmp_path: Path, pem: str) -> None:
     _github.store(tmp_path, 5, pem)
     clock = Clock()
@@ -310,7 +347,7 @@ def test_test_checks_everything_and_runs_the_probe(tmp_path: Path, pem: str) -> 
     folder.mkdir(parents=True)
     (folder / _tools.DONE).write_text("ok", encoding="utf-8")
     report = Report()
-    make(tmp_path, FakeRunner(), probe_http(), settings, clock=clock).test(report)
+    make(tmp_path, FakeRunner(), probe_http(), settings, clock=clock).test(report, probe=False, workflow=True)
     assert report.ok, [line.render() for line in report.failures]
     assert "windows: probe passed on r1 (u)" in texts(report, Level.OK)
     assert "Actions runner 2.338.2 is the newest" in texts(report, Level.OK)
@@ -405,14 +442,14 @@ def test_test_reports_what_is_wrong(tmp_path: Path, pem: str) -> None:
     clock = Clock()
     clock.now = 1_797_000_000.0  # 2026-12
     report = Report()
-    make(tmp_path, FakeRunner().on(["wsb"], missing("wsb")), http, clock=clock).test(report)
+    make(tmp_path, FakeRunner().on(["wsb"], missing("wsb")), http, clock=clock).test(report, workflow=True)
     failed = " | ".join(texts(report, Level.FAIL))
     for expected in ("needs administration: write", "me/one is public",
                      "me/two is in [github] repos, but the App isn't installed on it: "
                      "https://github.com/apps/x/installations/new",
                      "no repos to serve", "after 63 days", "isn't turned on", "isn't running"):
         assert expected in failed
-    assert "[github] probe_repo is empty: no job was run" in texts(report, Level.WARN)
+    assert "--workflow needs [github] probe_repo: a private repo with the probe workflow" in texts(report, Level.FAIL)
 
 
 def test_test_serves_every_private_repo_the_app_is_installed_on(tmp_path: Path, pem: str) -> None:

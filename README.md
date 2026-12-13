@@ -106,7 +106,7 @@ uv tool install git+https://github.com/seanmccu/runshed@v0.6.0
 runshed setup      # elevated the first time: turns on Windows Sandbox; then reboot and run it again
 runshed github     # once: creates the App in your browser; install it on the private repos to serve
 runshed start      # the scheduled task "runshed", at your sign-in, started now
-runshed test       # settings, App, repos, this computer, and the probe workflow
+runshed test       # settings, App, repos, this computer, and a fresh VM on each system, checked
 ```
 
 The second `setup` downloads the tools for the sandboxes, each checked against its pinned sha256: the Actions runner,
@@ -151,8 +151,8 @@ allowed, and each release becomes Apache 2.0 two years on. softnet is under the 
 where you like (the owner keeps it in a settings repo) and copy it in. For example:
 
 ```toml
-[github]
-probe_repo = "you/runshed-probe"
+[linux]
+max = 3
 ```
 
 Which repos it serves is where the App is installed, not a setting: each private repo it's installed on. `[github]
@@ -238,13 +238,20 @@ runner to fall back to (default `ubuntu-24.04`, `windows-latest`, `macos-latest`
 - **Only for the systems the repo is set up for**: a system with no heartbeat variable in the repo (no machine has
   served it) gets neither.
 
-The probe workflow (`examples/runshed-probe.yml`) goes in the repo `[github] probe_repo` names. `runshed
-test` starts it for each system this computer serves and waits for it to pass. It fails when a job:
+**`runshed test` checks a fresh VM** on each system this computer serves: it boots one, runs in it the checks a
+job would (on Windows, as the job's standard user behind the job's network rules), and deletes it. No repo, no
+runner, no workflow; it takes about a minute. It fails when a job there:
 - on Windows, is an administrator;
 - can reach a private address (on Linux also a site outside the allowlist, through sbx's proxy or around it);
 - sees a host folder (on Windows, other than the read-only tools, or the tools folder is writable);
-- has a secret, or on Linux gets a GitHub credential from sbx;
-- on macOS, isn't in a VM, has an IPv6 address beyond its link, or has SSH or screen sharing on.
+- on Linux gets a GitHub credential from sbx;
+- on macOS, isn't in a VM, has an IPv6 address beyond its link, or has SSH or screen sharing on;
+- doesn't reach the internet, or misses the tools (git, and the others each system has).
+
+The same checks run in a real job with `runshed test --workflow`: copy the probe workflow
+(`examples/runshed-probe.yml`) to a private repo, set `[github] probe_repo` to it, and start the service. That also
+checks a job sees no secret. Windows Sandbox gives back only an exit code, so on Windows `runshed test` says which
+check failed but not what it saw; the workflow's log has that.
 
 **Check a repo** with `runshed repo check <owner/name>`, in a clone of it: it says what's missing of the steps above.
 Jobs that always run on GitHub's runners (a gate job, a release) are listed, not failed. It reads the workflow
@@ -262,7 +269,8 @@ runshed stop               # stop it: heartbeat off (jobs go to GitHub's runners
 runshed restart            # after changing a setting (a service that couldn't start again keeps running)
 runshed status             # the service, its heartbeat and its VMs (--json for scripts; "service" says
                               # which kind)
-runshed test               # everything, then the probe workflow (--no-probe to skip it)
+runshed test               # everything, then a fresh VM on each system, checked (--no-probe to skip the
+                              # VMs; --workflow to also run the probe workflow through GitHub)
 runshed repo check <owner/name>  # one repo: private, served here, can call the pick workflow, and (in a
                               # clone of it, or --path) each job's runs-on from the pick job; changes nothing
 runshed repo add <owner/name>    # repo check, then the pick job and runs-on changes to paste into each
@@ -286,7 +294,7 @@ The main ones:
 | Setting | Default | What |
 |---|---|---|
 | `[github] repos` | empty: all | narrows the private repos the App is installed on to these |
-| `[github] probe_repo` | empty | where the probe workflow is |
+| `[github] probe_repo` | empty | where the probe workflow is, for `test --workflow` |
 | `[github] app_name` | runshed | the App's name, for `github` |
 | `[service] systems` | empty: all it can | the systems this computer serves (`windows`, `linux` on Windows, `macos` on a Mac) |
 | `[service] job_timeout_minutes` | 120 | a longer job's VM is deleted |

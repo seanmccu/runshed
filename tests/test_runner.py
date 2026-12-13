@@ -32,3 +32,13 @@ def test_a_real_program_its_output_and_failures() -> None:
         runner.run([sys.executable, "-c", "raise SystemExit(3)"])
     with pytest.raises(NotRunning, match="not installed"):
         runner.run(["no-such-program-runshed"])
+
+
+def test_checks_reads_ok_and_fail_lines_and_a_silent_failure() -> None:
+    from runshed._runner import Completed, checks
+    out = "noise\nok: a VM\nfail: reached 10.0.0.1\nok:no space\n"
+    assert checks(Completed(("x",), 1, out, "")) == [(True, "a VM"), (False, "reached 10.0.0.1")]
+    assert checks(Completed(("x",), 0, "ok: fine\n", "")) == [(True, "fine")]
+    assert checks(Completed(("x",), 127, "ok: fine\n", "bash: nc: not found")) == [
+        (True, "fine"), (False, "the checks exited 127: bash: nc: not found")]
+    assert checks(Completed(("x",), 2, "", "")) == [(False, "the checks exited 2: no output")]
