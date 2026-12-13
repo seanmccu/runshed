@@ -1,0 +1,56 @@
+# runshed as a Python package. Install for use: uv tool install git+https://github.com/seanmccu/runshed@<tag>
+# Work on it: uv sync, then uv run pytest, uv run ruff check, uv run mypy (README.md).
+[project]
+name = "runshed"
+version = "0.6.0"
+description = "Single-use, isolated self-hosted GitHub Actions runners for private repos"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "cryptography==50.0.2",
+]
+
+[project.scripts]
+runshed = "runshed.cli:main"
+
+[dependency-groups]
+dev = [
+    "pytest>=9",
+    "ruff>=0.17",
+    "mypy>=2",
+    "pytest-cov>=7.1.0",
+]
+
+[build-system]
+requires = ["uv_build==0.13.9"]
+build-backend = "uv_build"
+
+[tool.uv]
+# Only versions at least 14 days old (AGENTS.md, Keep it reproducible). uv.lock pins the exact ones.
+exclude-newer = "14 days"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+
+# CI measures coverage on Linux (uv run pytest --cov) and fails below this floor
+[tool.coverage.run]
+source = ["src"]
+
+[tool.coverage.report]
+fail_under = 85
+show_missing = true
+skip_covered = true
+
+[tool.ruff]
+line-length = 120
+target-version = "py312"
+src = ["src"]
+include = ["src/**/*.py", "tests/**/*.py"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP"]
+
+[tool.mypy]
+strict = true
+files = ["src"]

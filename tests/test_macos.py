@@ -1,0 +1,268 @@
+from __future__ import annotations
+
+import hashlib
+import io
+import os
+import tarfile
+from collections.abc import Callable, Sequence
+from dataclasses import replace
+from pathlib import Path
+
+import pytest
+from conftest import make_settings
+from fakes import FakeHttp, FakeRunner, done, reply
+
+from runshed import _macos
+from runshed._errors import CommandFailed, RunshedError
+from runshed._macos import BASE_PREFIX, BLOCKED, BUILD_PREFIX, TartMacos, base_name, build_script
+from runshed._report import Report
+from runshed._runner import Completed
+from runshed._settings import MacosSettings, Tool
+
+MACOS = make_settings(platform="darwin").macos
+BASE = base_name(MACOS)
+
+
+def texts(report: Report) -> list[str]:
+    return [line.text for line in report.lines]
+
+
+def tarred(files: dict[str, str]) -> bytes:
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w:gz") as archive:
+        for name, text in files.items():
+            data = text.encode()
+            info = tarfile.TarInfo(name)
+            info.size, info.mode = len(data), 0o755
+            archive.addfile(info, io.BytesIO(data))
+    return buffer.getvalue()
+
+
+def pinned(data: bytes) -> MacosSettings:
+    sha = hashlib.sha256(data).hexdigest()
+    return replace(MACOS, tart=Tool("tart", MACOS.tart.version, sha),
+                   softnet=Tool("softnet", MACOS.softnet.version, sha))
+
+
+def installed(tmp_path: Path, *, setuid: bool = True, monkeypatch: pytest.MonkeyPatch | None = None) -> None:
+    """Tart and softnet in place, as setup leaves them; softnet counted as setuid root when asked."""
+    for path in (_macos.tart_path(tmp_path, MACOS.tart), _macos.softnet_path(tmp_path, MACOS.softnet)):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("#!/bin/sh\n", encoding="utf-8")
+    if monkeypatch is not None:
+        monkeypatch.setattr(_macos, "setuid_root", lambda path: setuid)
+
+
+def tart(tmp_path: Path) -> str:
+    return str(_macos.tart_path(tmp_path, MACOS.tart))
+
+
+class Vms:
+    """A fake tart: keeps a list of local VMs and OCI images that clone, rename and delete change."""
+
+    def __init__(self, tmp_path: Path, local: Sequence[str] = (), oci: Sequence[str] = ()) -> None:
+        self.local = list(local)
+        self.oci = list(oci)
+        self.tart = tart(tmp_path)
+        self.runner = FakeRunner()
+        self.on("list", self._list)
+        self.on("clone", lambda a: self.local.append(a[3]) or done())
+        self.on("rename", lambda a: self.local.__setitem__(self.local.index(a[2]), a[3]) or done())
+        self.on("delete", self._delete)
+        self.on("run", done(""))
+        self.on("stop", self._stop)
+        self.threads: list[Callable[[], None]] = []
+
+    def spawn(self, work: Callable[[], None]) -> None:
+        """Holds tart run's thread, as if the VM kept running until tart stop."""
+        self.threads.append(work)
+
+    def _stop(self, args: Sequence[str]) -> Completed:
+        while self.threads:
+            self.threads.pop()()
+        return done()
+
+    def on(self, word: str, script: Completed | Callable[[Sequence[str]], Completed] | Exception,
+           *more: str) -> Vms:
+        self.runner.on([self.tart, word, *more], script)
+        return self
+
+    def _list(self, args: Sequence[str]) -> Completed:
+        return done("\n".join(self.oci if "oci" in args else self.local) + "\n")
+
+    def _delete(self, args: Sequence[str]) -> Completed:
+        for vms in (self.local, self.oci):
+            if args[2] in vms:
+                vms.remove(args[2])
+        return done()
+
+    def calls(self, word: str) -> list[tuple[str, ...]]:
+        return [c[1:] for c in self.runner.calls if c[:2] == (self.tart, word)]
+
+
+def test_the_base_vm_follows_the_pins_and_the_script() -> None:
+    assert BASE.startswith(BASE_PREFIX) and len(BASE) == len(BASE_PREFIX) + 12
+    assert base_name(replace(MACOS, dns=("9.9.9.9",))) != BASE
+    assert "\r" not in build_script() and build_script().startswith("#!/usr/bin/env bash\n")
+
+
+def test_softnet_blocks_every_private_shared_and_link_local_range() -> None:
+    for cidr in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "169.254.0.0/16", "127.0.0.0/8"):
+        assert cidr in BLOCKED
+
+
+def test_setuid_commands_quote_the_path() -> None:
+    path = Path("/Users/me/Library/Application Support/runshed/macos/softnet-1/softnet")
+    assert _macos.setuid_commands(path) == [f"sudo chown root:wheel '{path}'", f"sudo chmod u+s '{path}'"]
+    assert not _macos.setuid_root(path)
+
+
+def test_prepare_checks_and_unpacks_tart_and_softnet_once(tmp_path: Path) -> None:
+    data = tarred({"tart.app/Contents/MacOS/tart": "#!/bin/sh\n", "softnet": "#!/bin/sh\n", "LICENSE": "FSL"})
+    macos = pinned(data)
+    http = FakeHttp().on("GET", r"github\.com/openai/(tart|softnet)/releases/download/", reply(200, data))
+    stale = _macos.tools_dir(tmp_path) / "tart-1.0.0"
+    stale.mkdir(parents=True)
+    report = Report()
+    _macos.prepare(http, tmp_path, macos, report)
+    assert _macos.tart_path(tmp_path, macos.tart).is_file() and _macos.softnet_path(tmp_path, macos.softnet).is_file()
+    assert os.access(_macos.tart_path(tmp_path, macos.tart), os.X_OK)
+    assert not stale.exists()
+    assert [u for _, u, _, _ in http.requests] == [
+        f"https://github.com/openai/tart/releases/download/{MACOS.tart.version}/tart.tar.gz",
+        f"https://github.com/openai/softnet/releases/download/{MACOS.softnet.version}/softnet.tar.gz"]
+    _macos.prepare(http, tmp_path, macos, report)
+    assert len(http.requests) == 2
+    assert texts(report)[-2:] == [f"tart {MACOS.tart.version}", f"softnet {MACOS.softnet.version}"]
+
+
+def test_prepare_refuses_a_download_with_another_sha256(tmp_path: Path) -> None:
+    http = FakeHttp().on("GET", r"github\.com", reply(200, b"not it"))
+    with pytest.raises(RunshedError, match="not the pinned"):
+        _macos.prepare(http, tmp_path, MACOS, Report())
+    http = FakeHttp()
+    with pytest.raises(RunshedError, match="HTTP 404"):
+        _macos.prepare(http, tmp_path, MACOS, Report())
+
+
+def test_ready(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    assert "aren't downloaded" in str(TartMacos(FakeRunner(), tmp_path, MACOS).ready())
+    installed(tmp_path, setuid=False, monkeypatch=monkeypatch)
+    why = str(TartMacos(FakeRunner(), tmp_path, MACOS).ready())
+    assert "setuid" in why and "sudo chmod u+s" in why
+    installed(tmp_path, monkeypatch=monkeypatch)
+    assert "isn't built" in str(TartMacos(Vms(tmp_path).runner, tmp_path, MACOS).ready())
+    assert TartMacos(Vms(tmp_path, [BASE]).runner, tmp_path, MACOS).ready() is None
+    failing = Vms(tmp_path).on("list", done("", 1, "broken"))
+    assert "tart list failed" in str(TartMacos(failing.runner, tmp_path, MACOS).ready())
+
+
+def test_tart_gets_its_own_folder_and_finds_softnet_on_path(tmp_path: Path) -> None:
+    seen: list[dict[str, str]] = []
+
+    class Recording(FakeRunner):
+        def run(self, args: Sequence[str], **kwargs: object) -> Completed:  # type: ignore[override]
+            seen.append(dict(kwargs.get("env") or {}))  # type: ignore[call-overload]
+            return super().run(args)
+
+    TartMacos(Recording(), tmp_path, MACOS, path="/usr/bin:/bin").vms()
+    assert seen == [{"TART_HOME": str(tmp_path / "tart"),
+                     "PATH": f"{_macos.softnet_path(tmp_path, MACOS.softnet).parent}:/usr/bin:/bin"}]
+
+
+def test_build_needs_softnet_setuid(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    installed(tmp_path, setuid=False, monkeypatch=monkeypatch)
+    with pytest.raises(RunshedError, match="sudo chown root:wheel"):
+        TartMacos(Vms(tmp_path).runner, tmp_path, MACOS).build(Report())
+
+
+def test_build_makes_the_base_vm_in_a_throwaway_clone_and_removes_old_ones(tmp_path: Path,
+                                                                          monkeypatch: pytest.MonkeyPatch) -> None:
+    installed(tmp_path, monkeypatch=monkeypatch)
+    old_image = "ghcr.io/cirruslabs/macos-tahoe-base@sha256:" + "0" * 64
+    vms = Vms(tmp_path, [BASE_PREFIX + "old", "mine"], [old_image]).on("exec", done("... base ready\n"))
+    report = Report()
+    TartMacos(vms.runner, tmp_path, MACOS, spawn=vms.spawn, sleep=lambda _: None).build(report)
+    build = BUILD_PREFIX + BASE.removeprefix(BASE_PREFIX)
+    assert vms.calls("pull") == [("pull", MACOS.base_image, "--concurrency", "4")]
+    assert vms.calls("clone") == [("clone", MACOS.base_image, build)]
+    script = [c for c in vms.calls("exec") if "bash" in c]
+    assert script == [("exec", "-i", build, "sudo", "bash", "-s", "--", MACOS.runner.version, MACOS.runner.sha256,
+                       ",".join(MACOS.dns))]
+    assert vms.calls("rename") == [("rename", build, BASE)]
+    assert sorted(vms.local) == sorted([BASE, "mine"]) and vms.oci == []
+    assert texts(report) == [f"base VM {BASE} built from ghcr.io/cirruslabs/macos-tahoe-base",
+                             f"removed {BASE_PREFIX}old", f"removed {old_image}"]
+
+
+def test_build_skips_a_base_vm_that_is_there(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    installed(tmp_path, monkeypatch=monkeypatch)
+    vms = Vms(tmp_path, [BASE], [MACOS.base_image])
+    report = Report()
+    TartMacos(vms.runner, tmp_path, MACOS).build(report)
+    assert vms.calls("pull") == [] and vms.calls("clone") == [] and vms.oci == [MACOS.base_image]
+    assert texts(report) == [f"base VM {BASE} ready"]
+
+
+def test_a_failed_build_deletes_its_vm_and_says_why(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    installed(tmp_path, monkeypatch=monkeypatch)
+    vms = Vms(tmp_path).on("exec", done("", 1, "shasum: WARNING: 1 computed checksum did NOT match"), "-i")
+    with pytest.raises(RunshedError, match="did NOT match"):
+        TartMacos(vms.runner, tmp_path, MACOS, spawn=vms.spawn, sleep=lambda _: None).build(Report())
+    assert vms.local == [] and vms.calls("rename") == []
+
+
+def test_an_old_vm_that_cant_be_removed_is_a_warning(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    installed(tmp_path, monkeypatch=monkeypatch)
+    vms = Vms(tmp_path, [BASE, BASE_PREFIX + "old"]).on("delete", done("", 1, "in use"))
+    report = Report()
+    TartMacos(vms.runner, tmp_path, MACOS).build(report)
+    assert f"couldn't remove {BASE_PREFIX}old: in use" in texts(report)
+
+
+def test_each_job_gets_a_clone_of_the_base_vm_and_the_runner_runs_attached(tmp_path: Path) -> None:
+    vms = Vms(tmp_path, [BASE])
+    macos = TartMacos(vms.runner, tmp_path, MACOS, spawn=vms.spawn, sleep=lambda _: None)
+    name = "runshed-air-macos-abc"
+    assert macos.boot(name) == name
+    assert vms.calls("clone") == [("clone", BASE, name)]
+    assert vms.calls("set") == [("set", name, "--cpu", "4", "--memory", "8192", "--random-mac", "--random-serial")]
+    assert vms.calls("exec") == [("exec", name, "true")]
+    assert macos.run(name, "abc+/=", 600) == 0
+    assert vms.calls("exec")[-1] == ("exec", name, *_macos.LOGIN_SHELL, _macos.RUNNER, "--jitconfig", "abc+/=")
+    macos.destroy(name)
+    assert vms.calls("stop")[-1] == ("stop", name, "--timeout", "30")
+    assert vms.local == [BASE]
+
+
+def test_the_vm_runs_without_graphics_audio_clipboard_or_private_networks(tmp_path: Path) -> None:
+    vms = Vms(tmp_path, [BASE])
+    macos = TartMacos(vms.runner, tmp_path, MACOS, spawn=vms.spawn, sleep=lambda _: None)
+    macos.boot("vm")
+    macos.destroy("vm")
+    assert vms.calls("run") == [("run", "vm", "--no-graphics", "--no-audio", "--no-clipboard",
+                                 f"--net-softnet-block={','.join(BLOCKED)}")]
+
+
+def test_a_vm_that_stops_while_starting_or_doesnt_answer_is_deleted(tmp_path: Path) -> None:
+    vms = Vms(tmp_path, [BASE]).on("run", done("", 1, "softnet: not setuid")).on("exec", done("", 1))
+    macos = TartMacos(vms.runner, tmp_path, MACOS, sleep=lambda _: None, spawn=lambda work: work())
+    with pytest.raises(RunshedError, match="stopped while starting: softnet: not setuid"):
+        macos.boot("vm")
+    assert vms.local == [BASE]
+    clock = iter(range(0, 10_000, 100))
+    macos = TartMacos(vms.runner, tmp_path, MACOS, sleep=lambda _: None, spawn=vms.spawn,
+                      clock=lambda: float(next(clock)))
+    with pytest.raises(RunshedError, match="didn't answer within 300 s"):
+        macos.boot("vm")
+    assert vms.local == [BASE]
+
+
+def test_run_refuses_an_odd_jit_config_and_reports_a_timeout(tmp_path: Path) -> None:
+    with pytest.raises(RunshedError, match="characters"):
+        TartMacos(FakeRunner(), tmp_path, MACOS).run("x", "abc; rm -rf /", 600)
+    vms = Vms(tmp_path).on("exec", CommandFailed(["tart"], -1, "timed out"))
+    with pytest.raises(RunshedError, match="ran over 10 minutes"):
+        TartMacos(vms.runner, tmp_path, MACOS).run("x", "abc", 600)
+    vms = Vms(tmp_path).on("exec", done("", 3))
+    assert TartMacos(vms.runner, tmp_path, MACOS).run("x", "abc", 600) == 3

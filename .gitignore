@@ -1,0 +1,13 @@
+__pycache__/
+*.pyc
+.venv/
+dist/
+.coverage
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+# Keys never go in the repo: the App's key lives in the data folder
+*.pem
+# Claude Code's own: worktrees and personal settings
+.claude/worktrees/
+.claude/settings.local.json

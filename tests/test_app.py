@@ -1,0 +1,524 @@
+from __future__ import annotations
+
+import json
+import shutil
+import tomllib
+from dataclasses import replace
+from datetime import UTC, datetime
+from pathlib import Path
+
+import pytest
+from conftest import make_settings
+from fakes import FakeHttp, FakeRunner, done, github_http, missing, reply
+from test_macos import MACOS, Vms, installed, tarred
+from test_macos import pinned as macos_pinned
+from test_tools import pinned, zipped
+
+from runshed import _app, _github, _macos, _pin, _service
+from runshed._app import Runshed, host_name
+from runshed._errors import RunshedError, SettingsError
+from runshed._linux import template_tag
+from runshed._macos import TartMacos, base_name
+from runshed._power import NoPower
+from runshed._report import Level, Report
+from runshed._settings import DEFAULTS, Settings, System
+
+
+class Clock:
+    def __init__(self) -> None:
+        self.now = 1_000_000.0
+        self.on_sleep: list[object] = []
+
+    def __call__(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.now += seconds
+        for hook in self.on_sleep:
+            hook()  # type: ignore[operator]
+
+
+def make(tmp_path: Path, runner: FakeRunner | None = None, http: FakeHttp | None = None,
+         settings: Settings | None = None, platform: str = "win32", clock: Clock | None = None) -> Runshed:
+    c = clock or Clock()
+    return Runshed(settings or make_settings(), runner or FakeRunner(), http or github_http(), tmp_path,
+                     platform=platform, clock=c, sleep=c.sleep, power=NoPower(), home=tmp_path / "home")
+
+
+def texts(report: Report, level: Level | None = None) -> list[str]:
+    return [line.text for line in report.lines if level is None or line.level is level]
+
+
+def with_tools(tmp_path: Path) -> tuple[Settings, FakeHttp]:
+    data = zipped({"run.cmd": "x"})
+    settings = replace(make_settings(), windows=pinned(data))
+    http = github_http().on("GET", r"github\.com/[^/]+/[^/]+/releases/download|cdn\.oneget\.org", reply(200, data))
+    return settings, http
+
+
+def test_host_name() -> None:
+    assert host_name("My-PC") == "my-pc"
+    assert host_name("My-MacBook-Air.local") == "my-macbook-air"
+    assert host_name("a" * 19 + ".b") == "a" * 19
+    assert host_name("***") == "host"
+    assert len(host_name("x" * 40)) == 20
+
+
+def test_setup_downloads_the_tools_when_windows_sandbox_is_on(tmp_path: Path) -> None:
+    settings, http = with_tools(tmp_path)
+    report = Report()
+    assert make(tmp_path, http=http, settings=settings).setup(report) is False
+    assert "Windows Sandbox is on" in texts(report) and any("Windows tools ready" in t for t in texts(report))
+
+
+@pytest.fixture(autouse=True)
+def no_classic_sandbox(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(_app, "CLASSIC_SANDBOX", tmp_path / "no-such" / "WindowsSandbox.exe")
+
+
+def test_setup_says_to_update_a_classic_windows_sandbox(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    classic = tmp_path / "WindowsSandbox.exe"
+    classic.write_text("", encoding="utf-8")
+    monkeypatch.setattr(_app, "CLASSIC_SANDBOX", classic)
+    runner = FakeRunner().on(["wsb"], missing("wsb"))
+    with pytest.raises(RunshedError, match="from the Start menu"):
+        make(tmp_path, runner).setup(Report())
+    assert runner.calls == [("wsb", "list")]  # nothing turned on
+
+
+def test_setup_turns_windows_sandbox_on_when_elevated(tmp_path: Path) -> None:
+    runner = FakeRunner().on(["wsb"], missing("wsb")).on(["powershell.exe"], done("True"))
+    report = Report()
+    assert make(tmp_path, runner).setup(report) is True
+    assert any("Containers-DisposableClientVM" in " ".join(c) for c in runner.calls)
+    assert "reboot" in texts(report, Level.WARN)[0]
+
+
+def test_setup_says_to_elevate(tmp_path: Path) -> None:
+    runner = FakeRunner().on(["wsb"], missing("wsb")).on(["powershell.exe"], done("False"))
+    with pytest.raises(RunshedError, match="elevated"):
+        make(tmp_path, runner).setup(Report())
+
+
+def test_setup_needs_a_system_to_serve(tmp_path: Path) -> None:
+    with pytest.raises(RunshedError, match="serves no system"):
+        make(tmp_path, settings=make_settings(platform="linux"), platform="linux").setup(Report())
+
+
+def test_no_service_where_runshed_runs_no_jobs(tmp_path: Path) -> None:
+    with pytest.raises(RunshedError, match="on Windows and macOS only"):
+        make(tmp_path, settings=make_settings(platform="linux"), platform="linux").start(Report())
+
+
+def test_start_on_a_mac_loads_the_launch_agent(tmp_path: Path, pem: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    _github.store(tmp_path, 5, pem)
+    vms = Vms(tmp_path, [base_name(make_settings(platform="darwin").macos)])
+    installed(tmp_path, monkeypatch=monkeypatch)
+    vms.runner.on(["launchctl", "print"], done("", 113, "Could not find service"))
+    clock = Clock()
+    app = make(tmp_path, vms.runner, settings=make_settings(platform="darwin"), platform="darwin", clock=clock)
+    clock.on_sleep.append(lambda: _service.write_state(tmp_path, {"running": True, "updated": clock.now,
+                                                                  "serve": ["macos"]}))
+    report = Report()
+    app.start(report)
+    plist = tmp_path / "home" / "Library" / "LaunchAgents" / "runshed.plist"
+    assert plist.is_file()
+    assert ("launchctl", "bootstrap", f"gui/{_uid()}", str(plist)) in vms.runner.calls
+    assert texts(report, Level.OK) == ["serving macos jobs of 2 repos (LaunchAgent runshed, at your sign-in)"]
+    assert app.status()["service"] == "LaunchAgent"
+
+
+def _uid() -> int:
+    import os
+    import sys
+    return os.getuid() if sys.platform != "win32" else 0
+
+
+def test_sigterm_stops_serve_cleanly(tmp_path: Path, pem: str) -> None:
+    import signal
+    _github.store(tmp_path, 5, pem)
+    http = github_http().on("GET", r"/repos/me/\w+$", reply(200, {"private": True}))
+    clock = Clock()
+    app = make(tmp_path, http=http, settings=make_settings(RUNSHED_SERVICE_SYSTEMS="linux"), clock=clock)
+    app.backends = lambda: {}  # type: ignore[method-assign]
+    before = signal.getsignal(signal.SIGTERM)
+    clock.on_sleep.append(lambda: signal.getsignal(signal.SIGTERM)(signal.SIGTERM, None))  # type: ignore[operator]
+    start = clock.now
+    app.serve(ticks=50)
+    state = _service.read_state(tmp_path)
+    assert state is not None and state["running"] is False
+    assert clock.now - start < 5  # stopped at the first look, not after 50 ticks
+    assert signal.getsignal(signal.SIGTERM) == before
+
+
+def macos_app(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, vms: Vms, *, free_gb: int = 500) -> Runshed:
+    data = tarred({"tart.app/Contents/MacOS/tart": "#!/bin/sh\n", "softnet": "#!/bin/sh\n"})
+    settings = make_settings(platform="darwin")
+    settings = replace(settings, macos=replace(macos_pinned(data), base_image=settings.macos.base_image))
+    http = github_http().on("GET", r"github\.com/openai/(tart|softnet)/releases/download/", reply(200, data))
+    monkeypatch.setattr(_macos, "setuid_root", lambda path: True)
+    monkeypatch.setattr(_app.shutil, "disk_usage", lambda path: shutil._ntuple_diskusage(1, 1, free_gb * 10**9))
+    return make(tmp_path, vms.runner, http, settings, platform="darwin")
+
+
+def test_setup_downloads_tart_and_builds_the_macos_base_vm(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    vms = Vms(tmp_path).on("exec", done("base ready\n"))
+    app = macos_app(tmp_path, monkeypatch, vms)
+    app.macos = lambda: TartMacos(vms.runner, tmp_path, app.settings.macos, spawn=vms.spawn,  # type: ignore[method-assign]
+                                  sleep=lambda _: None)
+    report = Report()
+    assert app.setup(report) is False
+    base = base_name(app.settings.macos)
+    assert vms.local == [base]
+    assert texts(report, Level.OK)[:2] == [f"tart {MACOS.tart.version} downloaded, sha256 checked",
+                                           f"softnet {MACOS.softnet.version} downloaded, sha256 checked"]
+    assert f"base VM {base} built from ghcr.io/cirruslabs/macos-tahoe-base" in texts(report)
+    assert list(app.backends()) == [System.MACOS]
+
+
+def test_setup_checks_the_space_for_the_macos_image(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    app = macos_app(tmp_path, monkeypatch, Vms(tmp_path), free_gb=40)
+    with pytest.raises(RunshedError, match="needs about 80 GB free"):
+        app.setup(Report())
+
+
+def test_start_needs_the_macos_base_vm(tmp_path: Path, pem: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    _github.store(tmp_path, 5, pem)
+    app = macos_app(tmp_path, monkeypatch, Vms(tmp_path))
+    with pytest.raises(SettingsError, match="macOS: Tart and softnet aren't downloaded"):
+        app._can_start()
+
+
+def test_the_app_from_a_manifest_and_by_hand(tmp_path: Path, pem: str) -> None:
+    http = github_http().on("POST", r"conversions$", reply(201, {"id": 5, "slug": "runshed-x", "pem": pem}))
+    app = make(tmp_path, http=http)
+    assert app.app_from_manifest("code") == (5, "https://github.com/apps/runshed-x/installations/new")
+    assert _github.stored(tmp_path) is not None
+    key = tmp_path / "other.pem"
+    key.write_text(pem, encoding="utf-8")
+    assert app.connect_app(6, key) == "runshed"
+    with pytest.raises(SettingsError, match="runshed github"):
+        make(tmp_path / "empty").github()
+
+
+def test_serve_runs_ticks_writes_state_and_stops_cleanly(tmp_path: Path, pem: str) -> None:
+    _github.store(tmp_path, 5, pem)
+    http = github_http().on("GET", r"/repos/me/\w+$", reply(200, {"private": True}))
+    http.on("GET", r"/actions/runs\?", reply(200, {"workflow_runs": []}))
+    http.on("GET", r"/actions/runners\?", reply(200, {"runners": []}))
+    _service.write_state(tmp_path, {"handles": {"windows": ["old"], "bsd": ["x"]}})
+    runner = FakeRunner()
+    make(tmp_path, runner, http).serve(ticks=2)
+    state = _service.read_state(tmp_path)
+    assert state is not None and state["running"] is False and state["serve"] == ["windows"]
+    assert ("wsb", "stop", "--id", "old") in runner.calls
+    assert "aren't downloaded" in str(state["ready"]["windows"])  # no tools yet: no heartbeat
+    assert {c[2]["value"] for c in http.calls("PATCH", "variables")} == {"0"}  # only the stop's "off"
+    assert "serving windows jobs" in _service.log_file(tmp_path).read_text(encoding="utf-8")
+
+
+def test_start_needs_repos_the_app_and_the_tools(tmp_path: Path, pem: str) -> None:
+    with pytest.raises(SettingsError, match=r"\[github\] repos is empty"):
+        make(tmp_path, settings=make_settings(RUNSHED_GITHUB_REPOS="")).start(Report())
+    with pytest.raises(SettingsError, match="runshed github"):
+        make(tmp_path).start(Report())
+    _github.store(tmp_path, 5, pem)
+    with pytest.raises(SettingsError, match="runshed setup"):
+        make(tmp_path).start(Report())
+
+
+def test_start_installs_and_starts_the_task_and_waits_for_serve(tmp_path: Path, pem: str) -> None:
+    _github.store(tmp_path, 5, pem)
+    settings, http = with_tools(tmp_path)
+    clock = Clock()
+    app = make(tmp_path, http=http, settings=settings, clock=clock)
+    app.setup(Report())
+    runner_calls = FakeRunner()
+    app = make(tmp_path, runner_calls, http, settings, clock=clock)
+    clock.on_sleep.append(lambda: _service.write_state(tmp_path, {"running": True, "updated": clock.now,
+                                                                  "serve": ["windows"]}))
+    report = Report()
+    app.start(report)
+    assert any("serving windows jobs" in t for t in texts(report, Level.OK))
+    assert len([c for c in runner_calls.calls if c[0] == "powershell.exe"]) == 2  # install, start
+
+
+def test_start_reports_a_service_that_doesnt_come_up(tmp_path: Path, pem: str) -> None:
+    _github.store(tmp_path, 5, pem)
+    settings, http = with_tools(tmp_path)
+    app = make(tmp_path, http=http, settings=settings)
+    app.setup(Report())
+    report = Report()
+    app.start(report)
+    assert "didn't start within 30 seconds" in texts(report, Level.FAIL)[0]
+
+
+def test_stop(tmp_path: Path) -> None:
+    clock = Clock()
+    report = Report()
+    make(tmp_path, clock=clock).stop(report)
+    assert texts(report, Level.OK) == ["not running"]
+    _service.write_state(tmp_path, {"running": True})
+    clock.on_sleep.append(lambda: _service.write_state(tmp_path, {"running": False}))
+    report = Report()
+    make(tmp_path, clock=clock).stop(report)
+    assert "heartbeat off" in texts(report, Level.OK)[0] and _service.stop_file(tmp_path).is_file()
+
+
+def test_stop_ends_a_service_that_doesnt_answer(tmp_path: Path) -> None:
+    _service.write_state(tmp_path, {"running": True})
+    report = Report()
+    make(tmp_path).stop(report)
+    assert "task was ended" in texts(report, Level.WARN)[0]
+
+
+def test_status(tmp_path: Path) -> None:
+    clock = Clock()
+    runner = FakeRunner().on(["powershell.exe"], done("Running"))
+    _service.write_state(tmp_path, {"running": True, "updated": clock.now - 10, "last_heartbeat": clock.now - 20,
+                                    "slots": [{"name": "x"}], "ready": {"windows": None}})
+    status = make(tmp_path, runner, clock=clock).status()
+    assert status["running"] and status["task"] == "Running" and status["heartbeat_seconds_ago"] == 20
+    clock.now += 600
+    assert not make(tmp_path, runner, clock=clock).status()["running"]
+
+
+def probe_http() -> FakeHttp:
+    http = github_http()
+    http.on("GET", r"/repos/me/(one|two)$", reply(200, {"private": True}))
+    http.on("GET", r"/repos/me/probe$", reply(200, {"private": True, "default_branch": "main"}))
+    http.on("GET", r"/repos/me/\w+/actions/runners\?", reply(200, {"runners": []}))
+    http.on("GET", r"api\.github\.com/repos/actions/runner/releases", reply(200, [
+        {"tag_name": "v2.338.2", "published_at": "2026-10-26T00:00:00Z"}]))
+    runs = [{"workflow_runs": [{"id": 1, "status": "completed"}]},
+            {"workflow_runs": [{"id": 2, "status": "completed", "conclusion": "success", "html_url": "u"},
+                               {"id": 1, "status": "completed"}]}]
+    http.on("GET", r"/workflows/runshed-probe\.yml/runs", lambda *_: reply(200, runs.pop(0) if len(runs) > 1
+                                                                              else runs[0]))
+    http.on("POST", r"/dispatches$", reply(204))
+    http.on("GET", r"/actions/runs/2/jobs", reply(200, {"jobs": [
+        {"name": "windows", "conclusion": "success", "runner_name": "r1"}]}))
+    return http
+
+
+def test_test_checks_everything_and_runs_the_probe(tmp_path: Path, pem: str) -> None:
+    _github.store(tmp_path, 5, pem)
+    clock = Clock()
+    _service.write_state(tmp_path, {"running": True, "updated": clock.now, "last_heartbeat": clock.now})
+    settings = replace(make_settings(RUNSHED_GITHUB_PROBE_REPO="me/probe"), windows=pinned(b"x"))
+    (tmp_path / "windows-tools").mkdir()
+    from runshed import _tools
+    folder = _tools.tools_dir(tmp_path, settings.windows)
+    folder.mkdir(parents=True)
+    (folder / _tools.DONE).write_text("ok", encoding="utf-8")
+    report = Report()
+    make(tmp_path, FakeRunner(), probe_http(), settings, clock=clock).test(report)
+    assert report.ok, [line.render() for line in report.failures]
+    assert "windows: probe passed on r1 (u)" in texts(report, Level.OK)
+    assert "Actions runner 2.338.2 is the newest" in texts(report, Level.OK)
+
+
+def test_pin_checksums_keeps_the_versions_and_writes_their_sha256s(tmp_path: Path) -> None:
+    config = tmp_path / "config.toml"
+    config.write_text(DEFAULTS.read_text(encoding="utf-8").replace('version = "2.338.2"', 'version = "2.339.0"'),
+                      encoding="utf-8")   # what Renovate's pull request changes
+    pinned = tomllib.loads(config.read_text(encoding="utf-8"))
+    keys = _pin.read(config)
+    http = FakeHttp()
+    for tool in _pin.TOOLS[1:]:   # each with the sha256 it has, so only the runner's are wrong
+        version = str(keys[tool.version_key])
+        tag = version if tool.repo in ("astral-sh/uv", "openai/tart", "openai/softnet") else f"v{version}"
+        http.on("GET", rf"repos/{tool.repo}/releases", reply(200, [{
+            "tag_name": tag, "published_at": "2026-12-01T00:00:00Z",
+            "assets": [{"name": tool.asset(version), "digest": f"sha256:{keys[tool.sha_key]}"}]}]))
+    # the runner's three files come from one release
+    http.on("GET", r"repos/actions/runner/releases", reply(200, [{
+        "tag_name": "v2.339.0", "published_at": "2026-12-01T00:00:00Z",
+        "assets": [{"name": f"actions-runner-{os}-2.339.0.{ext}", "digest": "sha256:" + "e" * 64}
+                   for os, ext in (("win-x64", "zip"), ("linux-x64", "tar.gz"), ("osx-arm64", "tar.gz"))]}]))
+    report = Report()
+    make(tmp_path, http=http).pin(config, dry_run=True, report=report, checksums=True)
+    assert texts(report, Level.FAIL) == [
+        f"runner.{s} isn't actions/runner 2.339.0's: run runshed pin --checksums and commit the defaults"
+        for s in ("win_x64_sha256", "linux_x64_sha256", "osx_arm64_sha256")]
+    make(tmp_path, http=http).pin(config, dry_run=False, report=Report(), checksums=True)
+    after = tomllib.loads(config.read_text(encoding="utf-8"))
+    assert after["runner"] == {"version": "2.339.0", "win_x64_sha256": "e" * 64, "linux_x64_sha256": "e" * 64,
+                               "osx_arm64_sha256": "e" * 64}
+    assert {k: v for k, v in after.items() if k != "runner"} == {k: v for k, v in pinned.items() if k != "runner"}
+    report = Report()
+    make(tmp_path, http=http).pin(config, dry_run=True, report=report, checksums=True)
+    assert report.ok and texts(report, Level.OK) == ["each of the 9 sha256s is its version's"]
+
+
+@pytest.mark.parametrize(("published", "level"), [
+    ("2026-11-01T00:00:00Z", Level.OK), ("2026-10-01T00:00:00Z", Level.WARN), ("2026-09-15T00:00:00Z", Level.FAIL)])
+def test_test_warns_from_40_days_and_fails_when_the_service_stops(published: str, level: Level) -> None:
+    http = FakeHttp().on("GET", r"api\.github\.com/repos/actions/runner/releases", reply(200, [
+        {"tag_name": "v2.400.0", "published_at": "2026-12-10T00:00:00Z"},
+        {"tag_name": "v2.339.0", "published_at": published},
+        {"tag_name": "v2.338.2", "published_at": "2026-08-01T00:00:00Z"}]))
+    clock = Clock()
+    clock.now = datetime(2026, 11, 16, tzinfo=UTC).timestamp()   # 15, 46 or 62 days after 2.339.0
+    report = Report()
+    make(Path("unused"), http=http, clock=clock)._test_runner_age(report)
+    assert [line.level for line in report.lines] == [level]
+    assert "2.339.0 came out" in report.lines[0].text
+
+
+def test_the_services_runner_check(tmp_path: Path) -> None:
+    http = FakeHttp().on("GET", r"api\.github\.com/repos/actions/runner/releases", reply(200, [
+        {"tag_name": "v2.339.0", "published_at": "2026-12-01T00:00:00Z"}]))
+    found = make(tmp_path, http=http).runner_check()
+    assert found is not None and found[0] == datetime(2027, 1, 31, tzinfo=UTC).timestamp()
+    assert found[1].startswith("Actions runner 2.338.2 is too old: 2.339.0 came out on 2026-12-01, and GitHub stops")
+    http.on("GET", r"releases", reply(200, [{"tag_name": "v2.338.2", "published_at": "2026-10-26T00:00:00Z"}]))
+    assert make(tmp_path, http=http).runner_check() is None
+
+
+def run_probe(tmp_path: Path, pem: str, jobs: list[dict[str, str]]) -> Report:
+    _github.store(tmp_path, 5, pem)
+    clock = Clock()
+    _service.write_state(tmp_path, {"running": True, "updated": clock.now, "last_heartbeat": clock.now})
+    settings = make_settings(RUNSHED_GITHUB_PROBE_REPO="me/probe")
+    http = probe_http().on("GET", r"/actions/runs/2/jobs", reply(200, {"jobs": jobs}))
+    report = Report()
+    make(tmp_path, FakeRunner(), http, settings, clock=clock)._probe(report, make(tmp_path, http=http).github(), 900)
+    return report
+
+
+def test_the_probe_fails_without_a_job_for_the_system(tmp_path: Path, pem: str) -> None:
+    skipped = run_probe(tmp_path, pem, [{"name": "windows", "conclusion": "skipped"}])
+    assert any("has no windows job that ran" in t for t in texts(skipped, Level.FAIL))
+    missing_job = run_probe(tmp_path, pem, [{"name": "linux", "conclusion": "success"}])
+    assert any("has no windows job that ran" in t for t in texts(missing_job, Level.FAIL))
+    failed = run_probe(tmp_path, pem, [{"name": "windows", "conclusion": "failure"}])
+    assert "windows: probe failure (u)" in texts(failed, Level.FAIL)
+
+
+def test_test_reports_what_is_wrong(tmp_path: Path, pem: str) -> None:
+    _github.store(tmp_path, 5, pem)
+    http = probe_http()
+    http.on("GET", r"/app$", reply(200, {"slug": "x", "permissions": {"administration": "read"}}))
+    http.on("GET", r"/repos/me/one$", reply(200, {"private": False}))
+    http.on("GET", r"/repos/me/two$", reply(404))
+    http.on("GET", r"api\.github\.com/repos/actions/runner/releases", reply(200, [
+        {"tag_name": "v2.400.0", "published_at": "2026-09-01T00:00:00Z"}]))
+    clock = Clock()
+    clock.now = 1_797_000_000.0  # 2026-12
+    report = Report()
+    make(tmp_path, FakeRunner().on(["wsb"], missing("wsb")), http, clock=clock).test(report)
+    failed = " | ".join(texts(report, Level.FAIL))
+    for expected in ("needs administration: write", "me/one is public", "me/two:", "after 63 days",
+                     "isn't turned on", "isn't running"):
+        assert expected in failed
+    assert "[github] probe_repo is empty: no job was run" in texts(report, Level.WARN)
+
+
+def test_pin_writes_the_newest_pins(tmp_path: Path) -> None:
+    sha = "c" * 64
+    http = FakeHttp()
+    for repo, tag, assets in (("actions/runner", "v2.400.0", ("actions-runner-win-x64-2.400.0.zip",
+                                                              "actions-runner-linux-x64-2.400.0.tar.gz",
+                                                              "actions-runner-osx-arm64-2.400.0.tar.gz")),
+                              ("openai/tart", "2.50.0", ("tart.tar.gz",)),
+                              ("openai/softnet", "0.30.0", ("softnet.tar.gz",)),
+                              ("git-for-windows/git", "v2.60.0.windows.1", ("Git-2.60.0-64-bit.tar.bz2",)),
+                              ("PowerShell/PowerShell", "v7.8.0", ("PowerShell-7.8.0-win-x64.zip",)),
+                              ("koalaman/shellcheck", "v0.12.0", ("shellcheck-v0.12.0.linux.x86_64.tar.xz",)),
+                              ("astral-sh/uv", "0.14.0", ("uv-x86_64-pc-windows-msvc.zip",))):
+        listed = [{"tag_name": tag, "published_at": "2026-01-01T00:00:00Z",
+                   "assets": [{"name": a, "digest": f"sha256:{sha}"} for a in assets]}]
+        http.on("GET", rf"repos/{repo}/releases", reply(200, listed))
+    image = "sha256:" + "d" * 64
+    http.on("GET", r"hub\.docker\.com/v2/namespaces/sbx/repositories/shell-docker-image/tags", reply(200, {"results": [
+        {"name": "latest", "digest": "sha256:" + "e" * 64, "tag_last_pushed": "2026-01-01T00:00:00Z"},
+        {"name": "20251231-" + "a" * 40, "digest": image, "tag_last_pushed": "2025-12-31T05:00:00Z"}]}))
+    http.on("GET", r"ghcr\.io/token", reply(200, {"token": "t"}))
+    mac_image = "sha256:" + "f" * 64
+    http.on("GET", r"ghcr\.io/v2/cirruslabs/macos-tahoe-base/manifests/latest$",
+            reply(200, {"annotations": {"org.cirruslabs.tart.upload-time": "2025-12-01T00:00:00Z"}},
+                  {"Docker-Content-Digest": mac_image}))
+    config = tmp_path / "config.toml"
+    config.write_text(DEFAULTS.read_text(encoding="utf-8"), encoding="utf-8")
+    report = Report()
+    make(tmp_path, http=http).pin(config, dry_run=True, report=report)
+    assert "windows.uv.version = 0.14.0 (2026-01-01)" in texts(report)
+    assert "2.338.2" in config.read_text(encoding="utf-8")  # a dry run writes nothing
+    report = Report()
+    http.requests.clear()
+    make(tmp_path, http=http).pin(config, dry_run=False, report=report, github_token="tok")
+    assert "changed runner.version = 2.400.0" in texts(report)  # what the pin workflow's commit lists
+    github_calls = [c for c in http.requests if "api.github.com" in c[1]]
+    assert github_calls and all(c[3]["Authorization"] == "Bearer tok" for c in github_calls)
+    assert all("Authorization" not in c[3] for c in http.requests if "hub.docker.com" in c[1])
+    text = config.read_text(encoding="utf-8")
+    pins = tomllib.loads(text)
+    assert pins["runner"]["version"] == "2.400.0" and pins["windows"]["pwsh"]["sha256"] == sha
+    assert pins["runner"]["linux_x64_sha256"] == sha and pins["linux"]["shellcheck"]["version"] == "0.12.0"
+    assert pins["linux"]["image"] == f"docker.io/sbx/shell-docker-image@{image}"
+    assert f"# renovate: datasource=docker tag=20251231-{'a' * 40}\n" in text
+    assert pins["runner"]["osx_arm64_sha256"] == sha and pins["macos"]["tart"]["version"] == "2.50.0"
+    assert pins["macos"]["softnet"]["version"] == "0.30.0"
+    assert pins["macos"]["image"] == f"ghcr.io/cirruslabs/macos-tahoe-base@{mac_image}"
+
+
+def test_restart_leaves_a_running_service_alone_when_it_couldnt_start_again(tmp_path: Path, pem: str) -> None:
+    _github.store(tmp_path, 5, pem)
+    _service.write_state(tmp_path, {"running": True})
+    runner = FakeRunner()
+    with pytest.raises(SettingsError, match="runshed setup\nthe service was left as it was"):
+        make(tmp_path, runner).restart(Report())
+    assert not _service.stop_file(tmp_path).exists() and runner.calls == []  # not stopped, task untouched
+
+
+def test_restart_stops_then_starts(tmp_path: Path, pem: str) -> None:
+    _github.store(tmp_path, 5, pem)
+    settings, http = with_tools(tmp_path)
+    clock = Clock()
+    make(tmp_path, http=http, settings=settings, clock=clock).setup(Report())
+    _service.write_state(tmp_path, {"running": True})
+
+    def service() -> None:  # the old one stops when asked; once it has, the new one is up a second later
+        if _service.stop_file(tmp_path).exists():
+            _service.stop_file(tmp_path).unlink()
+            _service.write_state(tmp_path, {"running": False})
+        else:
+            _service.write_state(tmp_path, {"running": True, "updated": clock.now, "serve": ["windows"]})
+    clock.on_sleep.append(service)
+    report = Report()
+    make(tmp_path, FakeRunner(), http, settings, clock=clock).restart(report)
+    assert texts(report, Level.OK) == ["stopped: heartbeat off (jobs go to GitHub's runners), VMs deleted",
+                                       "serving windows jobs of 2 repos (scheduled task runshed, at your sign-in)"]
+
+
+# ---- Linux ----
+
+def linux_runner(*tags: str) -> FakeRunner:
+    listed = json.dumps([{"repository": "docker.io/library/" + t.split(":")[0], "tag": t.split(":")[1]} for t in tags])
+    return (FakeRunner().on(["sbx", "version"], done("sbx version v0.55.0"))
+            .on(["sbx", "template", "ls"], done(listed))
+            .on(["sbx", "secret", "ls"], done(json.dumps({"secrets": [], "custom_secrets": []}))))
+
+
+def test_setup_builds_the_linux_template_when_linux_is_served(tmp_path: Path) -> None:
+    settings = make_settings(RUNSHED_SERVICE_SYSTEMS="linux")
+    tag = template_tag(settings.linux)
+    report = Report()
+    assert make(tmp_path, linux_runner(tag), settings=settings).setup(report) is False
+    assert texts(report, Level.OK) == [f"template {tag} ready"]
+    with pytest.raises(RunshedError, match=r"\[service\] systems = \[\"windows\"\]"):
+        make(tmp_path, FakeRunner().on(["sbx"], missing("sbx")), settings=settings).setup(Report())
+
+
+def test_start_needs_the_linux_template(tmp_path: Path, pem: str) -> None:
+    _github.store(tmp_path, 5, pem)
+    settings = make_settings(RUNSHED_SERVICE_SYSTEMS="linux")
+    with pytest.raises(SettingsError, match="Linux template isn't built"):
+        make(tmp_path, linux_runner("runshed-linux:old"), settings=settings).start(Report())
+    with pytest.raises(SettingsError, match="sbx isn't installed"):
+        make(tmp_path, FakeRunner().on(["sbx"], missing("sbx")), settings=settings).start(Report())
+    app = make(tmp_path, linux_runner(template_tag(settings.linux)), settings=settings)
+    app._can_start()  # no error: the template is there
+    assert list(app.backends()) == [System.LINUX]
+

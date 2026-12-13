@@ -1,0 +1,152 @@
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+from fakes import FakeHttp, github_http, reply
+
+from runshed import _github
+from runshed._errors import GitHubError, SettingsError
+from runshed._github import GitHub
+
+
+def gh(http: FakeHttp, app: _github.StoredApp, now: list[float] | None = None) -> GitHub:
+    clock = now or [1_000_000.0]
+    return GitHub(http, app, clock=lambda: clock[0])
+
+
+def test_manifest_asks_only_for_what_the_service_needs() -> None:
+    m = _github.manifest("runshed", "http://127.0.0.1:1/created")
+    assert m["default_permissions"] == {"administration": "write", "actions": "write",
+                                        "actions_variables": "write", "metadata": "read"}
+    assert m["public"] is False and m["default_events"] == [] and m["hook_attributes"]["active"] is False
+
+
+def test_convert_manifest(pem: str) -> None:
+    http = FakeHttp().on("POST", r"/app-manifests/abc/conversions$", reply(201, {"id": 5, "slug": "x", "pem": pem}))
+    assert _github.convert_manifest(http, "abc") == (5, "x", pem)
+    with pytest.raises(GitHubError, match="isn't a code"):
+        _github.convert_manifest(http, "a b")
+    with pytest.raises(GitHubError, match="works once"):
+        _github.convert_manifest(FakeHttp(), "zzz")
+    bad = FakeHttp().on("POST", r"conversions", reply(201, {"id": "5"}))
+    with pytest.raises(GitHubError, match="no App ID"):
+        _github.convert_manifest(bad, "abc")
+
+
+def test_store_and_read_back(tmp_path: Path, pem: str) -> None:
+    assert _github.stored(tmp_path) is None
+    app = _github.store(tmp_path, 9, pem.replace("\n", "\r\n"))
+    assert _github.stored(tmp_path) == app and "\r" not in app.key_file.read_text(encoding="utf-8")
+    with pytest.raises(SettingsError, match="not a private key"):
+        _github.store(tmp_path, 9, "hello")
+    with pytest.raises(SettingsError, match="a number"):
+        _github.store(tmp_path, 0, pem)
+    with pytest.raises(SettingsError, match="can't be read"):
+        _github.store(tmp_path, 9, "\n".join(f"-----{edge} PRIVATE KEY-----" for edge in ("BEGIN", "END")))
+
+
+def test_the_token_is_reused_until_near_its_end(app: _github.StoredApp) -> None:
+    http = github_http().on("GET", r"/repos/me/one$", reply(200, {"private": True}))
+    now = [1_000_000.0]
+    client = gh(http, app, now)
+    assert client.is_private("me/one") and client.is_private("me/one")
+    assert len(http.calls("POST", "access_tokens")) == 1
+    assert http.calls("GET", "/repos/me/one$")[0][3]["Authorization"] == "Bearer tok"
+    now[0] += 3400
+    client.is_private("me/one")
+    assert len(http.calls("POST", "access_tokens")) == 2
+
+
+def test_the_app_must_have_one_installation(app: _github.StoredApp) -> None:
+    http = github_http().on("GET", r"/app/installations$", reply(200, []))
+    with pytest.raises(GitHubError, match="0 installations"):
+        gh(http, app).repo("me/one")
+
+
+def test_a_get_is_cached_by_etag(app: _github.StoredApp) -> None:
+    answers = [reply(200, {"private": True}, {"ETag": '"v1"'}), reply(304)]
+    http = github_http().on("GET", r"/repos/me/one$", lambda *_: answers.pop(0))
+    client = gh(http, app)
+    assert client.repo("me/one") == {"private": True}
+    assert client.repo("me/one") == {"private": True}
+    assert http.calls("GET", "/repos/me/one$")[1][3]["If-None-Match"] == '"v1"'
+
+
+def test_errors_say_what_failed(app: _github.StoredApp) -> None:
+    http = github_http().on("GET", r"/repos/me/one$", reply(403, {"message": "no"}))
+    with pytest.raises(GitHubError, match="HTTP 403"):
+        gh(http, app).repo("me/one")
+
+
+def test_queued_jobs_come_from_queued_and_running_runs(app: _github.StoredApp) -> None:
+    http = github_http()
+    http.on("GET", r"runs\?status=queued", reply(200, {"workflow_runs": [{"id": 1}]}))
+    http.on("GET", r"runs\?status=in_progress", reply(200, {"workflow_runs": [{"id": 2}]}))
+    http.on("GET", r"runs/1/jobs", reply(200, {"jobs": [{"id": 10, "status": "queued", "name": "a",
+                                                         "labels": ["self-hosted", "Runshed-Windows"]}]}))
+    http.on("GET", r"runs/2/jobs", reply(200, {"jobs": [{"id": 20, "status": "completed", "labels": []},
+                                                        {"id": 21, "status": "queued", "labels": ["ubuntu-24.04"]}]}))
+    jobs = gh(http, app).queued_jobs("me/one")
+    assert [(j.job_id, j.run_id, j.labels) for j in jobs] == [
+        (10, 1, ("self-hosted", "runshed-windows")), (21, 2, ("ubuntu-24.04",))]
+
+
+def test_runners_jit_and_delete(app: _github.StoredApp) -> None:
+    http = github_http()
+    http.on("GET", r"/actions/runners\?", reply(200, {"runners": [
+        {"id": 3, "name": "r", "status": "online", "busy": True}]}))
+    http.on("POST", r"generate-jitconfig$", reply(201, {"runner": {"id": 4}, "encoded_jit_config": "abc="}))
+    http.on("DELETE", r"/actions/runners/4$", reply(404))
+    client = gh(http, app)
+    assert client.runners("me/one")[0].busy
+    jit = client.jit_runner("me/one", "runshed-pc-windows-1", ["runshed-windows"])
+    assert (jit.runner_id, jit.config) == (4, "abc=")
+    assert http.calls("POST", "generate-jitconfig")[0][2]["labels"] == ["runshed-windows"]
+    client.delete_runner("me/one", 4)  # already gone: fine
+    http.on("POST", r"generate-jitconfig$", reply(201, {"runner": {"id": 4}}))
+    with pytest.raises(GitHubError, match="no runner or config"):
+        client.jit_runner("me/one", "x", ["y"])
+
+
+def test_set_variable_updates_or_creates(app: _github.StoredApp) -> None:
+    http = github_http().on("PATCH", r"/variables/X$", reply(204))
+    gh(http, app).set_variable("me/one", "X", "1")
+    assert not http.calls("POST", "/variables$")
+    http.on("PATCH", r"/variables/X$", reply(404)).on("POST", r"/variables$", reply(201))
+    gh(http, app).set_variable("me/one", "X", "2")
+    assert http.calls("POST", "/variables$")[0][2] == {"name": "X", "value": "2"}
+    http.on("POST", r"/variables$", reply(403))
+    with pytest.raises(GitHubError, match="setting X"):
+        gh(http, app).set_variable("me/one", "X", "3")
+
+
+def test_slug_granted_dispatch_and_runs(app: _github.StoredApp) -> None:
+    http = github_http()
+    http.on("POST", r"/dispatches$", reply(204))
+    http.on("GET", r"/workflows/p.yml/runs", reply(200, {"workflow_runs": [{"id": 1}, "junk"]}))
+    client = gh(http, app)
+    assert client.slug() == "runshed" and client.granted()["administration"] == "write"
+    client.dispatch("me/one", "p.yml", "main", {"system": "windows"})
+    assert client.workflow_runs("me/one", "p.yml") == [{"id": 1}]
+
+
+def test_variables_runs_cancel_and_rerun(app: _github.StoredApp) -> None:
+    http = github_http()
+    http.on("GET", r"/actions/variables/RUNSHED_MACOS_SEEN$", reply(200, {"name": "x", "value": "123"}))
+    http.on("GET", r"/actions/runs/5$", reply(200, {"status": "completed"}))
+    http.on("POST", r"/actions/runs/5/cancel$", reply(409, {"message": "Cannot cancel a completed run"}))
+    http.on("POST", r"/actions/runs/5/rerun$", reply(201, {}))
+    gh = _github.GitHub(http, app)
+    assert gh.variable("me/one", "RUNSHED_MACOS_SEEN") == "123"
+    assert gh.variable("me/one", "RUNSHED_OTHER") is None
+    assert gh.run_status("me/one", 5) == "completed"
+    gh.cancel_run("me/one", 5)
+    gh.rerun("me/one", 5)
+    assert [r[1].rsplit("/", 1)[-1] for r in http.requests if r[0] == "POST" and "/runs/" in r[1]] == [
+        "cancel", "rerun"]
+
+
+def test_queued_at_is_read_from_the_job() -> None:
+    assert _github._timestamp("2026-12-12T21:00:00Z") == 1797109200.0
+    assert _github._timestamp(None) == 0.0 and _github._timestamp("soon") == 0.0

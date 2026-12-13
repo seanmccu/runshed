@@ -1,0 +1,243 @@
+"""runshed's settings: the package's defaults/config.toml with the owner's config.toml on top, and environment
+variables (RUNSHED_<TABLE>_<KEY>) over both, typed and checked. Every problem is reported at once, as one
+SettingsError."""
+
+from __future__ import annotations
+
+import ipaddress
+import os
+import re
+import sys
+from collections.abc import Mapping
+from dataclasses import dataclass
+from enum import StrEnum
+from pathlib import Path
+
+from . import _config
+from ._config import Key
+
+PREFIX = "RUNSHED"
+CONFIG_ENV_VAR = "RUNSHED_CONFIG"     # the owner's config.toml, when it isn't the home folder's
+HOME_ENV_VAR = "RUNSHED_HOME"         # the home folder, when it isn't ~/.runshed
+# The defaults and pins, shipped in the package, so an installed tool finds them. pin writes them in a checkout.
+DEFAULTS = Path(__file__).resolve().parent / "defaults" / _config.CONFIG_NAME
+_REPO = r"[A-Za-z0-9-]+/[A-Za-z0-9._-]+"
+_VERSION = r"\d+(\.\d+)*[0-9A-Za-z.+-]*"
+_SHA256 = r"[0-9a-f]{64}"
+_IMAGE = r"docker\.io/[a-z0-9._-]+/[a-z0-9._-]+@sha256:[0-9a-f]{64}"
+_OCI_IMAGE = r"[a-z0-9.-]+\.[a-z]{2,}(/[a-z0-9._-]+)+@sha256:[0-9a-f]{64}"
+MACOS_MAX = 2  # Apple's licence allows two macOS VMs at once on a Mac, and Virtualization.framework enforces it
+
+
+class System(StrEnum):
+    """The systems jobs can ask for. Each runner has the label runshed-<system>."""
+
+    WINDOWS = "windows"
+    LINUX = "linux"
+    MACOS = "macos"
+
+    @property
+    def label(self) -> str:
+        return f"runshed-{self.value}"
+
+    @property
+    def seen_variable(self) -> str:
+        """The repo variable the heartbeat writes: when this computer last ran jobs for this system."""
+        return f"RUNSHED_{self.value.upper()}_SEEN"
+
+
+def can_serve(platform: str = sys.platform) -> tuple[System, ...]:
+    """The systems this computer can run jobs for: Windows and Linux (in sbx) on Windows, macOS (in Tart) on a Mac."""
+    if platform == "win32":
+        return (System.WINDOWS, System.LINUX)
+    if platform == "darwin":
+        return (System.MACOS,)
+    return ()
+
+
+@dataclass(frozen=True)
+class Tool:
+    """A download, pinned by version and checked against its sha256."""
+
+    name: str
+    version: str
+    sha256: str
+
+
+@dataclass(frozen=True)
+class WindowsSettings:
+    max: int
+    warm: int
+    memory_mb: int
+    dns: tuple[str, ...]
+    runner: Tool
+    git: Tool
+    pwsh: Tool
+    uv: Tool
+    nuget: Tool
+    node: Tool
+
+    @property
+    def tools(self) -> tuple[Tool, ...]:
+        return (self.runner, self.git, self.pwsh, self.uv, self.nuget, self.node)
+
+
+@dataclass(frozen=True)
+class LinuxSettings:
+    max: int
+    warm: int
+    memory_mb: int
+    cpus: int
+    base_image: str     # repo@sha256:..., what each job's sandbox is built from
+    sbx_version: str    # the sbx it's tested with: setup and test warn when another one is installed
+    runner: Tool
+    shellcheck: Tool
+
+
+@dataclass(frozen=True)
+class MacosSettings:
+    max: int
+    warm: int
+    memory_mb: int
+    cpus: int
+    dns: tuple[str, ...]
+    base_image: str     # registry/name@sha256:..., the Tart image the base VM is cloned from
+    tart: Tool
+    softnet: Tool
+    runner: Tool
+
+
+@dataclass(frozen=True)
+class Settings:
+    defaults: Path                # the package's defaults/config.toml
+    config: Path | None           # the owner's config.toml read on top, if any
+    repos: tuple[str, ...]
+    serve: tuple[System, ...]
+    probe_repo: str
+    app_name: str
+    poll_seconds: int
+    job_timeout_minutes: int
+    idle_minutes: int
+    windows: WindowsSettings
+    linux: LinuxSettings
+    macos: MacosSettings
+
+    def max(self, system: System) -> int:
+        return {System.WINDOWS: self.windows.max, System.LINUX: self.linux.max, System.MACOS: self.macos.max}[system]
+
+    def warm(self, system: System) -> int:
+        return {System.WINDOWS: self.windows.warm, System.LINUX: self.linux.warm,
+                System.MACOS: self.macos.warm}[system]
+
+
+def _tool(v: _config.Values, name: str, table: str, sha: str = "sha256") -> Tool:
+    """A pinned download: [table] version, and its sha256 (sha: the key, for the runner's per-system builds)."""
+    return Tool(name, v.match((*table.split("."), "version"), _VERSION, "a version"),
+                v.match((*table.split("."), sha), _SHA256, "a sha256 (64 hex digits)"))
+
+
+def _runner(v: _config.Values, sha: str) -> Tool:
+    return Tool("runner", v.match(("runner", "version"), _VERSION, "a version"),
+                v.match(("runner", sha), _SHA256, "a sha256 (64 hex digits)"))
+
+
+def _dns(v: _config.Values, key: Key) -> tuple[str, ...]:
+    """Public DNS servers: a VM's private addresses are blocked, its own gateway's too."""
+    servers = v.words(key, required=True)
+    for server in servers:
+        try:
+            address = ipaddress.ip_address(server)
+        except ValueError:
+            v.problem(f"{v.name(key)}: '{server}' is not an IP address")
+            continue
+        if not address.is_global:
+            v.problem(f"{v.name(key)}: {server} is a private address, which the VM can't reach")
+    return servers
+
+
+def settings_from_values(values: Mapping[Key, object], defaults: Path = DEFAULTS, config: Path | None = None,
+                         personal: frozenset[Key] = frozenset(), platform: str = sys.platform,
+                         environ: Mapping[str, str] | None = None) -> Settings:
+    v = _config.Values(values, defaults, PREFIX, environ if environ is not None else {})
+    repos = v.words("github.repos")
+    for repo in repos:
+        if not re.fullmatch(_REPO, repo):
+            v.problem(f"{v.name('github.repos')}: '{repo}' is not owner/name")
+    if len(set(r.lower() for r in repos)) != len(repos):
+        v.problem(f"{v.name('github.repos')} names a repo twice")
+    possible = can_serve(platform)
+    serve: list[System] = []
+    for word in v.words("service.systems"):
+        try:
+            system = System(word)
+        except ValueError:
+            v.problem(f"{v.name('service.systems')}: '{word}' is not one of {', '.join(s.value for s in System)}")
+            continue
+        if system not in possible:
+            v.problem(f"{v.name('service.systems')}: this computer can't run {word} jobs (it can: "
+                      f"{', '.join(s.value for s in possible) or 'none yet'})")
+        serve.append(system)
+    probe = v.text("github.probe_repo", required=False)
+    if probe and not re.fullmatch(_REPO, probe):
+        v.problem(f"{v.name('github.probe_repo')}: '{probe}' is not owner/name")
+    windows = WindowsSettings(
+        max=1,  # Windows Sandbox runs one sandbox at a time (CO_E_APPSINGLEUSE)
+        warm=v.optional_integer("windows.warm", minimum=0, maximum=1) or 0,
+        memory_mb=v.integer("windows.memory_mb", minimum=2048),
+        dns=_dns(v, ("windows", "dns")),
+        runner=_runner(v, "win_x64_sha256"),
+        git=_tool(v, "git", "windows.git"),
+        pwsh=_tool(v, "pwsh", "windows.pwsh"),
+        uv=_tool(v, "uv", "windows.uv"),
+        nuget=_tool(v, "nuget", "windows.nuget_provider"),
+        node=_tool(v, "node", "windows.node"),
+    )
+    linux = LinuxSettings(
+        max=v.integer("linux.max", minimum=1, maximum=16),
+        warm=v.optional_integer("linux.warm", minimum=0, maximum=16) or 0,
+        memory_mb=v.integer("linux.memory_mb", minimum=1024),
+        cpus=v.integer("linux.cpus", minimum=1, maximum=64),
+        base_image=v.match("linux.image", _IMAGE,
+                           "a Docker Hub image pinned by digest (docker.io/<namespace>/<name>@sha256:...)"),
+        sbx_version=v.match("linux.sbx.version", _VERSION, "a version"),
+        runner=_runner(v, "linux_x64_sha256"),
+        shellcheck=_tool(v, "shellcheck", "linux.shellcheck"),
+    )
+    macos = MacosSettings(
+        max=v.integer("macos.max", minimum=1, maximum=MACOS_MAX),
+        warm=v.optional_integer("macos.warm", minimum=0, maximum=MACOS_MAX) or 0,
+        memory_mb=v.integer("macos.memory_mb", minimum=4096),
+        cpus=v.integer("macos.cpus", minimum=2, maximum=64),
+        dns=_dns(v, ("macos", "dns")),
+        base_image=v.match("macos.image", _OCI_IMAGE, "a Tart image pinned by digest (<registry>/<name>@sha256:...)"),
+        tart=_tool(v, "tart", "macos.tart"),
+        softnet=_tool(v, "softnet", "macos.softnet"),
+        runner=_runner(v, "osx_arm64_sha256"),
+    )
+    for name, sizes in (("linux", linux), ("macos", macos)):
+        if sizes.warm > sizes.max:
+            v.problem(f"{v.name(f'{name}.warm')} ({sizes.warm}) is more than {v.name(f'{name}.max')} ({sizes.max})")
+    result = Settings(
+        defaults=defaults, config=config, repos=repos, serve=tuple(serve) or possible, probe_repo=probe,
+        app_name=v.text("github.app_name"),
+        poll_seconds=v.integer("service.poll_seconds", minimum=5, maximum=300),
+        job_timeout_minutes=v.integer("service.job_timeout_minutes", minimum=5, maximum=6 * 60),
+        idle_minutes=v.integer("service.idle_minutes", minimum=2, maximum=120),
+        windows=windows,
+        linux=linux,
+        macos=macos,
+    )
+    v.unused(personal, config or _config.CONFIG_NAME)
+    v.unused(frozenset(values) - personal, defaults)
+    v.unused_env(frozenset({CONFIG_ENV_VAR, HOME_ENV_VAR}))
+    v.check()
+    return result
+
+
+def load_settings(config: Path | None, home: Path, platform: str = sys.platform,
+                  environ: Mapping[str, str] = os.environ) -> Settings:
+    """Reads and checks the settings. config: the owner's config.toml (default: the file RUNSHED_CONFIG names,
+    else home's config.toml, else none). Raises SettingsError."""
+    found = _config.find_config(config, CONFIG_ENV_VAR, home, environ)
+    loaded = _config.load(DEFAULTS, found)
+    return settings_from_values(loaded.values, loaded.defaults, loaded.config, loaded.personal, platform, environ)

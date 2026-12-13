@@ -1,0 +1,33 @@
+# How a private repo's workflow uses runshed: a pick job first, then each job's runs-on from its answer.
+# The pick job runs on GitHub's ubuntu-slim (about $0.002 a run); the others run on this owner's machine while
+# its heartbeat is fresh, else on GitHub's runner.
+name: CI
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  pick:
+    uses: seanmccu/runshed/.github/workflows/pick.yml@<commit>  # pin by commit
+    # For a comment on the pull request when its jobs fall back to GitHub's runners (paid minutes). Only the pick
+    # job gets it, and it runs only runshed's script, never this repo's code. Leave it out for no comment.
+    permissions:
+      pull-requests: write
+    with:
+      seen: ${{ toJSON(vars) }}
+
+  windows:
+    needs: pick
+    runs-on: ${{ fromJSON(needs.pick.outputs.windows) }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - run: echo "runs on ${{ runner.name }}"
+
+  # A matrix over systems: name each entry's system, and look its runner up
+  test:
+    needs: pick
+    strategy:
+      matrix:
+        system: [linux, windows]
+    runs-on: ${{ fromJSON(needs.pick.outputs[matrix.system]) }}
+    steps:
+      - run: echo "${{ matrix.system }} on ${{ runner.name }}"

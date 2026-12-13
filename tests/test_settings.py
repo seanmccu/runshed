@@ -1,0 +1,121 @@
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+from conftest import make_settings
+
+from runshed._errors import SettingsError
+from runshed._settings import DEFAULTS, System, can_serve, load_settings
+
+
+def test_the_defaults_load_and_serve_windows_and_linux_on_windows() -> None:
+    s = make_settings(RUNSHED_SERVICE_SYSTEMS="")
+    assert s.repos == ("me/one", "me/two")
+    assert s.serve == (System.WINDOWS, System.LINUX)
+    assert s.windows.dns == ("1.1.1.1", "8.8.8.8")
+    assert s.max(System.WINDOWS) == 1 and s.max(System.LINUX) == 2
+    assert s.warm(System.WINDOWS) == 0 and s.warm(System.LINUX) == 0
+    assert s.linux.base_image.startswith("docker.io/sbx/shell-docker-image@sha256:")
+    assert (s.linux.memory_mb, s.linux.cpus) == (8192, 4)
+    assert s.linux.runner.version == s.windows.runner.version and s.linux.runner.sha256 != s.windows.runner.sha256
+    assert [t.name for t in s.windows.tools] == ["runner", "git", "pwsh", "uv", "nuget", "node"]
+    assert s.defaults == DEFAULTS and s.config is None
+
+
+def test_a_mac_serves_macos_and_elsewhere_nothing() -> None:
+    assert can_serve("linux") == ()
+    s = make_settings(platform="darwin")
+    assert s.serve == (System.MACOS,)
+    assert s.max(System.MACOS) == 1 and s.warm(System.MACOS) == 0
+    assert (s.macos.memory_mb, s.macos.cpus, s.macos.dns) == (8192, 4, ("1.1.1.1", "8.8.8.8"))
+    assert s.macos.base_image.startswith("ghcr.io/cirruslabs/macos-tahoe-base@sha256:")
+    assert s.macos.runner.version == s.windows.runner.version and s.macos.runner.sha256 != s.windows.runner.sha256
+    assert (s.macos.tart.name, s.macos.softnet.name) == ("tart", "softnet")
+
+
+def test_system_names() -> None:
+    assert System.WINDOWS.label == "runshed-windows"
+    assert System.MACOS.seen_variable == "RUNSHED_MACOS_SEEN"
+
+
+@pytest.mark.parametrize(("values", "problem"), [
+    ({"RUNSHED_GITHUB_REPOS": "nope"}, "is not owner/name"),
+    ({"RUNSHED_GITHUB_REPOS": "me/a Me/A"}, "names a repo twice"),
+    ({"RUNSHED_SERVICE_SYSTEMS": "bsd"}, "is not one of"),
+    ({"RUNSHED_SERVICE_SYSTEMS": "macos"}, "can't run macos jobs"),
+    ({"RUNSHED_MACOS_MAX": "3"}, "macos.max"),
+    ({"RUNSHED_MACOS_WARM": "2", "RUNSHED_MACOS_MAX": "1"}, "is more than macos.max"),
+    ({"RUNSHED_MACOS_DNS": "10.0.0.1"}, "macos.dns: 10.0.0.1 is a private address"),
+    ({"RUNSHED_MACOS_IMAGE": "ghcr.io/cirruslabs/macos-tahoe-base:latest"}, "pinned by digest"),
+    ({"RUNSHED_LINUX_WARM": "3"}, "is more than linux.max"),
+    ({"RUNSHED_LINUX_IMAGE": "docker.io/sbx/shell-docker-image:latest"}, "pinned by digest"),
+    ({"RUNSHED_GITHUB_PROBE_REPO": "x"}, "github.probe_repo"),
+    ({"RUNSHED_WINDOWS_DNS": "192.168.1.1"}, "private address"),
+    ({"RUNSHED_WINDOWS_DNS": "dns.example"}, "not an IP address"),
+    ({"RUNSHED_WINDOWS_WARM": "2"}, "windows.warm"),
+    ({"RUNSHED_SERVICE_POLL_SECONDS": "1"}, "at least 5"),
+    ({"RUNSHED_RUNNER_WIN_X64_SHA256": "abc"}, "sha256"),
+    ({"RUNSHED_TYPO": "1"}, "RUNSHED_TYPO isn't one of these settings"),
+    ({"RUNSHED_SETTINGS": "/somewhere"}, "RUNSHED_SETTINGS isn't one of these settings"),
+])
+def test_wrong_values_are_reported(values: dict[str, str], problem: str) -> None:
+    with pytest.raises(SettingsError) as e:
+        make_settings(**values)
+    assert problem in str(e.value)
+
+
+def config(tmp_path: Path, text: str) -> Path:
+    path = tmp_path / "config.toml"
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
+def test_the_owners_file_is_read_on_top_a_key_at_a_time(tmp_path: Path) -> None:
+    path = config(tmp_path, '[github]\nrepos = ["me/x"]\n\n[windows]\nwarm = 1\n')
+    s = load_settings(path, tmp_path / "home", platform="win32", environ={})
+    assert s.repos == ("me/x",) and s.windows.warm == 1 and s.windows.memory_mb == 4096
+    assert s.config == path.resolve()
+
+
+def test_the_home_folders_file_unless_another_is_named(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+    config(home, '[github]\nrepos = ["me/home"]\n')
+    assert load_settings(None, home, platform="win32", environ={}).repos == ("me/home",)
+    other = config(tmp_path, '[github]\nrepos = ["me/other"]\n')
+    named = load_settings(None, home, platform="win32", environ={"RUNSHED_CONFIG": str(other)})
+    assert named.repos == ("me/other",)
+    assert load_settings(None, tmp_path / "empty", platform="win32", environ={}).config is None
+    with pytest.raises(SettingsError, match="RUNSHED_CONFIG names .* which does not exist"):
+        load_settings(None, home, platform="win32", environ={"RUNSHED_CONFIG": str(tmp_path / "gone.toml")})
+
+
+def test_an_environment_variable_wins_and_splits_a_list(tmp_path: Path) -> None:
+    path = config(tmp_path, '[github]\nrepos = ["me/x"]\n')
+    s = load_settings(path, tmp_path, platform="win32",
+                      environ={"RUNSHED_GITHUB_REPOS": "me/a me/b", "RUNSHED_LINUX_MAX": "3",
+                               "RUNSHED_HOME": str(tmp_path)})
+    assert s.repos == ("me/a", "me/b") and s.linux.max == 3
+
+
+@pytest.mark.parametrize(("text", "environ", "problem"), [
+    ('[runner]\nversion = "1.0.0"\n', {}, "pins stay"),
+    ("", {"RUNSHED_RUNNER_VERSION": "1.0.0"}, "RUNSHED_RUNNER_VERSION would change runner.version, a pin"),
+    ('[github]\nrepo = ["me/x"]\n', {}, "sets github.repo, which isn't one of these settings"),
+    ('[github]\nrepos = "me/x"\n', {}, "github.repos must be a list of text"),
+    ("[github\n", {}, "is not TOML"),
+])
+def test_the_owners_file_is_checked(tmp_path: Path, text: str, environ: dict[str, str], problem: str) -> None:
+    with pytest.raises(SettingsError, match=problem):
+        load_settings(config(tmp_path, text), tmp_path, platform="win32", environ=environ)
+
+
+def test_every_setting_has_a_comment_above_it_or_its_table() -> None:
+    lines = DEFAULTS.read_text(encoding="utf-8").splitlines()
+    for i, line in enumerate(lines):
+        if "=" in line and not line.startswith("#"):
+            above = lines[i - 1]
+            assert above.startswith("#") or "=" in above or above.startswith("["), line
+            if above.startswith("["):
+                assert lines[i - 2].startswith("#") or lines[i - 2].startswith("# ----"), line

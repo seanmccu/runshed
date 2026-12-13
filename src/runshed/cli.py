@@ -1,0 +1,238 @@
+"""The runshed command. Only this module prints, reads the terminal or exits; the rest is a library."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+import webbrowser
+from collections.abc import Callable, Sequence
+from dataclasses import fields, is_dataclass
+from enum import Enum
+from pathlib import Path
+from typing import Any, TextIO
+
+from . import _config
+from . import _github as _github_store
+from ._app import APP_NAME, PROBE_WORKFLOW, Runshed
+from ._errors import RunshedError, SettingsError
+from ._http import UrllibHttp
+from ._manifest_page import ManifestPage
+from ._paths import home_dir
+from ._report import Level, Line, Report
+from ._runner import SubprocessRunner
+from ._settings import CONFIG_ENV_VAR, DEFAULTS, HOME_ENV_VAR, Settings, load_settings
+
+PROG = "runshed"
+
+
+def _version() -> str:
+    from importlib.metadata import PackageNotFoundError, version
+    try:
+        return version(PROG)
+    except PackageNotFoundError:
+        return "0+unknown"
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(
+        prog=PROG,
+        description="Single-use, isolated self-hosted GitHub Actions runners for private repos: each job runs in "
+                    "a fresh VM that is deleted afterwards.")
+    p.add_argument("--config", type=Path, metavar="FILE",
+                   help=f"your config.toml, read on top of the defaults (default: the file {CONFIG_ENV_VAR} names, "
+                        f"else config.toml in the home folder, else none)")
+    # The home folder, when it isn't ~/.runshed or the one RUNSHED_HOME names: how start hands it to the service
+    p.add_argument("--home", type=Path, help=argparse.SUPPRESS)
+    p.add_argument("--quiet", action="store_true", help="print only !! and FAIL lines")
+    p.add_argument("--version", action="version", version=f"%(prog)s {_version()}")
+    sub = p.add_subparsers(dest="command", metavar="<command>", required=True)
+
+    def cmd(name: str, help: str | None) -> argparse.ArgumentParser:
+        kwargs: dict[str, Any] = {"help": help if help is not None else argparse.SUPPRESS}
+        if help is not None:
+            kwargs["description"] = help[0].upper() + help[1:] + "."
+        return sub.add_parser(name, **kwargs)
+
+    cmd("setup", "install what this computer needs: for Windows jobs, Windows Sandbox (elevated, once; then reboot) "
+               "and the tools; for Linux jobs, the sbx template; for macOS jobs, Tart and its base VM")
+    c = cmd("github", "create runshed's GitHub App in your browser, or store one you have")
+    c.add_argument("--app-id", type=int, help="an App you have: its ID")
+    c.add_argument("--key", type=Path, metavar="PEM", help="an App you have: a private key for this computer")
+    c.add_argument("--name", help="the name the new App is offered under (default: [github] app_name)")
+    cmd("start", "start the service (and run it at your sign-in): it gives queued jobs single-use runners")
+    cmd("stop", "stop the service: jobs go to GitHub's runners, and its VMs are deleted")
+    cmd("restart", "stop, then start the service (after changing a setting); checks first, so a service that "
+                   "couldn't start again keeps running")
+    c = cmd("status", "the service, its heartbeat and its VMs")
+    c.add_argument("--json", action="store_true", help="as JSON")
+    c = cmd("test", f"check the settings, the App, the repos and this computer, then run the probe workflow "
+                    f"({PROBE_WORKFLOW})")
+    c.add_argument("--no-probe", action="store_true", help="skip the probe workflow")
+    c = cmd("config", "print the settings this tool reads, checked")
+    c.add_argument("--json", action="store_true", help="as JSON")
+    c = cmd("pin", "for maintainers: pin each tool's newest release and each base image's newest build, each at "
+                   "least 14 days old, with its sha256 (with GITHUB_TOKEN set, it uses it for GitHub's API)")
+    c.add_argument("--dry-run", action="store_true", help="print the pins, don't write them (with --checksums: fail "
+                                                          "on each sha256 that isn't its version's)")
+    c.add_argument("--checksums", action="store_true", help="keep the versions, and write each tool's sha256 for "
+                                                            "its version (after Renovate changed a version)")
+    cmd("serve", None)  # the service itself, run by the scheduled task or the LaunchAgent
+    sub._choices_actions = [a for a in sub._choices_actions if a.help != argparse.SUPPRESS]
+    return p
+
+
+class Printer:
+    def __init__(self, out: TextIO, quiet: bool) -> None:
+        self.out = out
+        self.quiet = quiet
+
+    def __call__(self, line: Line) -> None:
+        if self.quiet and line.level not in (Level.WARN, Level.FAIL):
+            return
+        print(line.render(), file=self.out, flush=True)
+
+
+def plain(value: Any) -> Any:
+    if is_dataclass(value) and not isinstance(value, type):
+        return {f.name: plain(getattr(value, f.name)) for f in fields(value)}
+    if isinstance(value, Enum):
+        return value.value
+    if isinstance(value, Path):
+        return str(value)
+    if isinstance(value, dict):
+        return {str(k): plain(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [plain(v) for v in value]
+    return value
+
+
+def _say_settings(settings: Settings, out: TextIO) -> None:
+    if settings.config is None:
+        print(f"settings: the defaults in {settings.defaults} (no config.toml: --config, {CONFIG_ENV_VAR}, or one in "
+              f"the home folder)", file=out)
+    else:
+        print(f"settings: {settings.config} on top of {settings.defaults}", file=out)
+
+
+def _print_status(status: dict[str, Any], out: TextIO) -> None:
+    running = "running" if status["running"] else "not running"
+    print(f"service       {running} ({status['service'] or 'service'}: {status['task'] or 'none'})", file=out)
+    beat = status["heartbeat_seconds_ago"]
+    print(f"heartbeat     {f'{beat} s ago' if beat is not None else 'none'} "
+          f"(older than 180 s: jobs go to GitHub's runners)", file=out)
+    print(f"serves        {', '.join(status['serve'])} jobs of {', '.join(status['repos']) or 'no repos'}", file=out)
+    for system, why in status["ready"].items():
+        print(f"{system:<13} {'ready' if why is None else why}", file=out)
+    for slot in status["slots"]:
+        print(f"vm            {slot['name']}: {slot['phase']}{' for ' + slot['repo'] if slot['repo'] else ''}",
+              file=out)
+    print(f"log           {status['log']}", file=out)
+
+
+def _github(app: Runshed, args: argparse.Namespace, out: TextIO) -> int:
+    if args.app_id is not None or args.key is not None:
+        if args.app_id is None or args.key is None:
+            raise SettingsError(["give both --app-id and --key, or neither (to create the App)"])
+        slug = app.connect_app(args.app_id, args.key)
+        print(f"    ok stored App {slug} (ID {args.app_id}) in {app.data_dir}", file=out)
+        return 0
+    name = args.name or app.settings.app_name
+    created: list[int] = []
+
+    def on_code(code: str) -> str:
+        try:
+            app_id, install_url = app.app_from_manifest(code)
+        except Exception as error:
+            raise RunshedError(f"The App was created on GitHub, but taking it over failed ({error}). Delete it "
+                                 "at https://github.com/settings/apps and run runshed github again") from error
+        created.append(app_id)
+        return install_url
+
+    print(f"""runshed gets its own GitHub App, which only makes runners and reads jobs
+({_github_store.PERMISSIONS_TEXT}; no webhook). Your browser opens GitHub with its settings filled in: check the
+name ({name}; names are global, so change it there if it's taken) and click Create GitHub App.""", file=out)
+    with ManifestPage(lambda redirect: _github_store.manifest(name, redirect), on_code,
+                      _github_store.NEW_APP_URL) as page:
+        print(f"    If no browser opens, go to {page.url}", file=out)
+        webbrowser.open(page.url)
+        page.wait(timeout=30 * 60)
+    print(f"""    ok created the App (ID {created[0]}) and stored its key in {app.data_dir}
+Your browser is on its install page now: install it on your account with Only select repositories, and pick the
+repos in [github] repos (and probe_repo). Another computer gets its own key: generate one on the App's
+settings page, then run there: runshed github --app-id {created[0]} --key <file>""", file=out)
+    return 0
+
+
+Factory = Callable[[Settings, Path], Runshed]   # the settings and the home folder
+
+
+def run(args: argparse.Namespace, out: TextIO, factory: Factory) -> int:
+    home = args.home or home_dir(APP_NAME, HOME_ENV_VAR)
+    settings = load_settings(args.config, home)
+    if args.command == "config":
+        if args.json:
+            print(json.dumps(plain(settings), indent=2), file=out)
+        else:
+            _say_settings(settings, out)
+            for key, value in plain(settings).items():
+                print(f"{key}: {value}", file=out)
+        return 0
+    if args.command not in ("serve", "pin") and not getattr(args, "json", False):
+        _say_settings(settings, out)
+    app = factory(settings, home)
+    show = Printer(out, args.quiet)
+    report = Report(show)
+    match args.command:
+        case "setup":
+            if app.setup(report):
+                return 0
+            first = "" if _github_store.stored(app.data_dir) else "runshed github (once), then "
+            print(f"Next: {first}runshed start and runshed test", file=out)
+        case "github":
+            return _github(app, args, out)
+        case "start":
+            app.start(report)
+        case "stop":
+            app.stop(report)
+        case "restart":
+            app.restart(report)
+        case "status":
+            status = app.status()
+            if args.json:
+                print(json.dumps(status, indent=2), file=out)
+            else:
+                _print_status(status, out)
+            return 0
+        case "test":
+            app.test(report, probe=not args.no_probe)
+        case "pin":
+            target = _config.pin_target(DEFAULTS, PROG)
+            # GITHUB_TOKEN: CI's, so its requests to GitHub's API aren't limited by the runner's address
+            app.pin(target, dry_run=args.dry_run, report=report, checksums=args.checksums,
+                    github_token=os.environ.get("GITHUB_TOKEN") or None)
+        case "serve":
+            app.serve()
+    return 0 if report.ok else 1
+
+
+def _factory(settings: Settings, home: Path) -> Runshed:
+    return Runshed(settings, SubprocessRunner(), UrllibHttp(), home)
+
+
+def main(argv: Sequence[str] | None = None, factory: Factory = _factory,
+         out: TextIO | None = None, err: TextIO | None = None) -> int:
+    """Runs the command line. Returns the exit code: 0 ok, 1 something failed, 2 usage."""
+    out = out or sys.stdout
+    err = err or sys.stderr
+    args = build_parser().parse_args(argv)
+    try:
+        return run(args, out, factory)
+    except RunshedError as e:
+        for line in str(e).splitlines():
+            print(f"FAIL {line}", file=err)
+        return 1
+    except KeyboardInterrupt:
+        print("\nstopped", file=err)
+        return 130

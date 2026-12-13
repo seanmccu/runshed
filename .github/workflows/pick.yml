@@ -1,0 +1,171 @@
+# The pick job: which runner each system's jobs use, chosen before they are queued. A machine running runshed
+# writes a heartbeat (the repo variable RUNSHED_<SYSTEM>_SEEN, the time in seconds) every minute; when it is
+# under stale-seconds old the system's jobs go to [self-hosted, runshed-<system>], else to GitHub's runner.
+#
+# When a system the repo is set up for (it has the system's heartbeat variable) falls back to GitHub's runner, which
+# costs paid minutes, the pick job says so: in a comment on the pull request, one per PR, edited on later runs (and
+# when they are back on local runners), and in the run's job summary. Commenting needs the caller to give its
+# pick job pull-requests: write; without it the job only writes the summary.
+#
+# Use it from a workflow in a private repo (see examples/using-pick.yml):
+#   jobs:
+#     pick:
+#       uses: seanmccu/runshed/.github/workflows/pick.yml@<commit>
+#       permissions:
+#         pull-requests: write    # for the comment; leave it out for none
+#       with:
+#         seen: ${{ toJSON(vars) }}
+#     test:
+#       needs: pick
+#       runs-on: ${{ fromJSON(needs.pick.outputs.windows) }}
+name: Pick runners
+
+on:
+  workflow_call:
+    inputs:
+      seen:
+        description: "The calling repo's variables: toJSON(vars)"
+        type: string
+        required: true
+      linux:
+        description: "GitHub's runner for Linux jobs when no machine serves them"
+        type: string
+        default: ubuntu-24.04
+      windows:
+        description: "GitHub's runner for Windows jobs when no machine serves them"
+        type: string
+        default: windows-latest
+      macos:
+        description: "GitHub's runner for macOS jobs when no machine serves them"
+        type: string
+        default: macos-latest
+      stale-seconds:
+        description: "A heartbeat older than this means the machine is off"
+        type: number
+        default: 180
+    outputs:
+      linux:
+        description: "runs-on for Linux jobs, as JSON: fromJSON() it"
+        value: ${{ jobs.pick.outputs.linux }}
+      windows:
+        description: "runs-on for Windows jobs, as JSON: fromJSON() it"
+        value: ${{ jobs.pick.outputs.windows }}
+      macos:
+        description: "runs-on for macOS jobs, as JSON: fromJSON() it"
+        value: ${{ jobs.pick.outputs.macos }}
+
+# No permissions here: a called workflow that asks for more than its caller grants fails to start, so the pick job
+# takes the token its caller gives it (see above). It runs only this script, never the caller's code.
+
+jobs:
+  pick:
+    name: Pick runners
+    runs-on: ubuntu-slim
+    timeout-minutes: 2
+    outputs:
+      linux: ${{ steps.pick.outputs.linux }}
+      windows: ${{ steps.pick.outputs.windows }}
+      macos: ${{ steps.pick.outputs.macos }}
+    steps:
+      - id: pick
+        env:
+          LINUX_SEEN: ${{ fromJSON(inputs.seen).RUNSHED_LINUX_SEEN }}
+          WINDOWS_SEEN: ${{ fromJSON(inputs.seen).RUNSHED_WINDOWS_SEEN }}
+          MACOS_SEEN: ${{ fromJSON(inputs.seen).RUNSHED_MACOS_SEEN }}
+          LINUX_HOSTED: ${{ inputs.linux }}
+          WINDOWS_HOSTED: ${{ inputs.windows }}
+          MACOS_HOSTED: ${{ inputs.macos }}
+          STALE: ${{ inputs.stale-seconds }}
+          EVENT: ${{ github.event_name }}
+          PR: ${{ github.event.pull_request.number }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          now=$(date +%s)
+          rows=""     # a table row for each system the repo is set up for
+          fell=0      # how many of those went to GitHub's runners
+          age() {     # seconds, in words
+            local s=$1
+            if (( s < 120 )); then echo "$s s"
+            elif (( s < 7200 )); then echo "$(( s / 60 )) min"
+            elif (( s < 172800 )); then echo "$(( s / 3600 )) h"
+            else echo "$(( s / 86400 )) days"; fi
+          }
+          pick() {  # system, its heartbeat ("" when the repo has none), GitHub's runner
+            local system=$1 seen=$2 hosted=$3 why
+            if [[ "$seen" =~ ^[0-9]+$ ]] && (( now - seen < STALE && seen <= now + 60 )); then
+              echo "$system=[\"self-hosted\",\"runshed-$system\"]" >> "$GITHUB_OUTPUT"
+              echo "$system: local runner (heartbeat $(( now - seen )) s ago)"
+              rows+="| $system | local runner | heartbeat $(age $(( now > seen ? now - seen : 0 ))) old |"$'\n'
+              return 0
+            fi
+            echo "$system=\"$hosted\"" >> "$GITHUB_OUTPUT"
+            if [[ -z "$seen" ]]; then
+              why="no local runner serves this repo"
+            elif [[ "$seen" == 0 ]]; then
+              why="the local runner was stopped (runshed stop, or a Mac going to sleep)"
+            elif ! [[ "$seen" =~ ^[0-9]+$ ]]; then
+              why="the local runner's heartbeat isn't a time"
+            elif (( seen > now + 60 )); then
+              why="the local runner's heartbeat is in the future (a clock is wrong)"
+            else
+              why="the local runner's heartbeat is $(age $(( now - seen ))) old (over $STALE s)"
+            fi
+            echo "$system: GitHub runner $hosted ($why)"
+            if [[ -n "$seen" ]]; then  # a system the repo isn't set up for says nothing more
+              fell=$(( fell + 1 ))
+              rows+="| $system | GitHub runner (\`$hosted\`) | $why |"$'\n'
+            fi
+            return 0
+          }
+          pick linux "$LINUX_SEEN" "$LINUX_HOSTED"
+          pick windows "$WINDOWS_SEEN" "$WINDOWS_HOSTED"
+          pick macos "$MACOS_SEEN" "$MACOS_HOSTED"
+          [[ -n "$rows" ]] || exit 0
+
+          table="| System | Ran on | Why |"$'\n'"|---|---|---|"$'\n'"$rows"
+          help="On the local runner's machine, \`runshed status\` says what is wrong, and \`runshed start\`"
+          help+=" starts it."
+          if (( fell > 0 )); then
+            state=fallback
+            title="**Some jobs ran on GitHub runners instead of local runners**, which costs paid minutes."
+          else
+            state=back
+            title="**The jobs run on local runners again.** Earlier runs fell back to GitHub runners."
+          fi
+          if (( fell > 0 )); then
+            printf '### runshed\n\n%s\n\n%s\n%s\n' "$title" "$table" "$help" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+          # The pull request's comment: only for a pull_request run (a push to a PR's branch has its own run of
+          # those), found again by its marker
+          [[ "$EVENT" == pull_request && -n "$PR" ]] || exit 0
+          marker="<!-- runshed pick:"
+          no_access() {
+            echo "::notice::No comment on the pull request: give the pick job pull-requests: write to get one" \
+                 "(see runshed's examples/using-pick.yml)"
+            exit 0
+          }
+          found=$(gh api --paginate "repos/$REPO/issues/$PR/comments?per_page=100" --jq ".[]
+                  | select(.user.login == \"github-actions[bot]\" and (.body | startswith(\"$marker\")))
+                  | \"\(.id) \(.body | startswith(\"$marker fallback\"))\"") || no_access
+          read -r id was_fallback <<< "$(head -n 1 <<< "$found")"
+          if [[ "$state" == back && "$was_fallback" != true ]]; then
+            exit 0  # nothing fell back, now or before: no comment
+          fi
+          body="$marker $state -->
+          $title As of [run $GITHUB_RUN_ID]($RUN_URL), commit ${SHA:0:7}:
+
+          $table"
+          if (( fell > 0 )); then
+            body+=$'\n'"$help This comment is updated on later runs."
+          fi
+          if [[ -n "$id" ]]; then
+            gh api -X PATCH "repos/$REPO/issues/comments/$id" -f body="$body" --silent || no_access
+            echo "updated the pull request's comment ($state)"
+          else
+            gh api "repos/$REPO/issues/$PR/comments" -f body="$body" --silent || no_access
+            echo "commented on the pull request ($state)"
+          fi

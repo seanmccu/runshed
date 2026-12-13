@@ -1,0 +1,121 @@
+"""Windows jobs in Windows Sandbox: a throwaway VM that is gone, with everything in it, when it stops.
+
+Each job gets a new sandbox (wsb start) with networking on, the tools folder mapped read-only, and clipboard,
+printers, audio, video and the GPU off. The bootstrap script then runs in it as SYSTEM (wsb exec), cuts it off from
+private networks and runs the runner as a standard user until its one job is done; wsb stop deletes it.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import time
+from collections.abc import Callable
+from pathlib import Path
+from xml.sax.saxutils import escape
+
+from ._errors import CommandFailed, NotRunning, RunshedError
+from ._runner import Runner
+from ._settings import System
+
+SANDBOX_TOOLS = r"C:\ci-tools"
+_ID = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
+_JIT = re.compile(r"[A-Za-z0-9+/=]+")
+BOOT_SECONDS = 300
+
+
+def config_xml(tools: Path, memory_mb: int) -> str:
+    """The sandbox's configuration: the tools read-only, networking on, everything else that reaches the host off."""
+    return (
+        "<Configuration>"
+        "<Networking>Enable</Networking>"
+        "<vGPU>Disable</vGPU>"
+        "<AudioInput>Disable</AudioInput>"
+        "<VideoInput>Disable</VideoInput>"
+        "<PrinterRedirection>Disable</PrinterRedirection>"
+        "<ClipboardRedirection>Disable</ClipboardRedirection>"
+        "<ProtectedClient>Enable</ProtectedClient>"
+        f"<MemoryInMB>{memory_mb}</MemoryInMB>"
+        "<MappedFolders><MappedFolder>"
+        f"<HostFolder>{escape(str(tools))}</HostFolder>"
+        f"<SandboxFolder>{SANDBOX_TOOLS}</SandboxFolder>"
+        "<ReadOnly>true</ReadOnly>"
+        "</MappedFolder></MappedFolders>"
+        "</Configuration>"
+    )
+
+
+class WindowsSandbox:
+    system = System.WINDOWS
+
+    def __init__(self, runner: Runner, tools: Callable[[], Path | None], memory_mb: int, dns: tuple[str, ...], *,
+                 sleep: Callable[[float], None] = time.sleep, clock: Callable[[], float] = time.monotonic) -> None:
+        self._runner = runner
+        self._tools = tools
+        self._memory_mb = memory_mb
+        self._dns = dns
+        self._sleep = sleep
+        self._clock = clock
+
+    def _wsb(self, *args: str, timeout: float = 120, check: bool = True) -> str:
+        return self._runner.run(["wsb", *args], timeout=timeout, check=check).stdout
+
+    def ready(self) -> str | None:
+        try:
+            self._wsb("list", timeout=60)
+        except NotRunning:
+            return "Windows Sandbox isn't turned on (run runshed setup, elevated, then reboot)"
+        except CommandFailed as e:
+            return f"wsb list failed: {e.output.strip()[:200]}"
+        if self._tools() is None:
+            return "the tools for its sandboxes aren't downloaded for the current pins (run runshed setup)"
+        return None
+
+    def _exec(self, handle: str, command: str, timeout: float) -> int | None:
+        """The command's exit code, or None when the sandbox couldn't start it. wsb exits 0 either way once the
+        process ran: the process's own code is in its --raw output."""
+        done = self._runner.run(["wsb", "exec", "--id", handle, "--command", command, "--run-as", "System", "--raw"],
+                                check=False, timeout=timeout)
+        if not done.ok:
+            return None
+        try:
+            code = json.loads(done.stdout)["ExitCode"]
+        except (ValueError, KeyError, TypeError):
+            raise RunshedError(f"wsb exec gave no exit code: {done.stdout.strip()[:200]}") from None
+        if not isinstance(code, int):
+            raise RunshedError(f"wsb exec gave no exit code: {done.stdout.strip()[:200]}")
+        return code
+
+    def boot(self, name: str) -> str:
+        tools = self._tools()
+        if tools is None:
+            raise RunshedError("the Windows tools aren't downloaded (run runshed setup)")
+        out = self._wsb("start", "--config", config_xml(tools, self._memory_mb), "--raw", timeout=BOOT_SECONDS)
+        found = _ID.search(out)
+        if not found:
+            raise RunshedError(f"wsb start didn't say which sandbox it started: {out.strip()[:200]}")
+        handle = found.group(0)
+        deadline = self._clock() + BOOT_SECONDS
+        while True:  # wsb exec works once the sandbox has signed in
+            if self._exec(handle, "cmd.exe /c exit 0", 60) == 0:
+                return handle
+            if self._clock() > deadline:
+                self.destroy(handle)
+                raise RunshedError(f"sandbox {handle} for {name} didn't answer within {BOOT_SECONDS} s")
+            self._sleep(3)
+
+    def run(self, handle: str, jit_config: str, timeout: float) -> int:
+        if not _JIT.fullmatch(jit_config):
+            raise RunshedError("the runner's JIT config has characters it shouldn't")
+        command = (f"powershell.exe -NoProfile -ExecutionPolicy Bypass -File {SANDBOX_TOOLS}\\bootstrap.ps1 "
+                   f"-JitConfig {jit_config} -Dns {','.join(self._dns)}")
+        try:
+            code = self._exec(handle, command, timeout)
+        except CommandFailed as e:  # the timeout
+            raise RunshedError(f"sandbox {handle}: the job ran over {timeout / 60:g} minutes") from e
+        if code is None:
+            raise RunshedError(f"sandbox {handle}: the bootstrap didn't start")
+        return code
+
+    def destroy(self, handle: str) -> None:
+        self._runner.run(["wsb", "stop", "--id", handle], check=False, timeout=120)

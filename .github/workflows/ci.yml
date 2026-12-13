@@ -1,0 +1,191 @@
+# CI for runshed. It runs on GitHub's hosted runners, never on runshed's own, so a broken runner can't block
+# its own fix. Actions are pinned by commit, the tools we install by exact version (env:, below).
+name: CI
+
+on:
+  # feature/**: branches that collect several PRs before one PR to main. A merge there gets its own run, since two
+  # PRs that pass on their own can still break each other.
+  push:
+    branches: [main, "feature/**"]
+  # No branch filter, so PRs into a feature branch run too
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # renovate: datasource=github-releases depName=astral-sh/uv
+  UV_VERSION: 0.13.9
+  GITLEAKS_VERSION: 8.21.2
+  GITLEAKS_SHA256: 5bc41815076e6ed6ef8fbecc9d9b75bcae31f39029ceb55da08086315316e3ba
+
+jobs:
+  python:
+    # Linux measures coverage against the floor in pyproject.toml; Windows runs what the PC runs, macOS what the
+    # Mac runs. All on GitHub's runners (macOS minutes cost the most: about $0.15 a run).
+    name: Python package (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: false
+      - name: Lint, types, tests
+        run: |
+          uv sync --locked --python 3.12
+          uv run --locked ruff check
+          uv run --locked mypy
+          uv run --locked pytest ${{ runner.os == 'Linux' && '--cov' || '' }}
+          uv run --locked python tests/check_repo.py
+      - name: Each sha256 in the defaults is its version's
+        # Renovate changes a tool's version, not its sha256s: this fails until runshed pin --checksums has written
+        # them on its branch. It asks GitHub's API, so it runs here and not in the tests.
+        if: runner.os == 'Linux'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: uv run --locked runshed pin --checksums --dry-run
+      - name: Installed from its wheel, outside the checkout
+        run: |
+          uv build --wheel -o "$RUNNER_TEMP/wheels"
+          cd "$RUNNER_TEMP"
+          uvx --isolated --from wheels/runshed-*.whl runshed config | tee config.txt
+          grep -q "site-packages" config.txt
+
+  clock:
+    # The pick workflow's own test: a heartbeat from now must pick this owner's machine, a missing or old one
+    # GitHub's runner. On a pull request it also tests the comment, in three runs one after another: all fresh (no
+    # comment), Linux stale (a comment saying so), then all fresh again (the same comment, saying they are back).
+    name: Pick workflow (now)
+    runs-on: ubuntu-slim
+    outputs:
+      now: ${{ steps.now.outputs.now }}
+    steps:
+      - id: now
+        run: echo "now=$(date +%s)" >> "$GITHUB_OUTPUT"
+
+  pick-fresh:
+    name: Pick workflow (fresh)
+    needs: clock
+    uses: ./.github/workflows/pick.yml
+    permissions:
+      pull-requests: write
+    with:
+      seen: ${{ format('{{"RUNSHED_WINDOWS_SEEN":"{0}","RUNSHED_LINUX_SEEN":"{0}"}}', needs.clock.outputs.now) }}
+      stale-seconds: 3600  # the clock's time stays fresh while the jobs before it queue
+
+  pick-fresh-check:
+    name: Pick workflow (fresh, no comment)
+    needs: [clock, pick-fresh]
+    runs-on: ubuntu-slim
+    permissions:
+      pull-requests: read
+    steps:
+      - env:
+          LINUX: ${{ needs.pick-fresh.outputs.linux }}
+          WINDOWS: ${{ needs.pick-fresh.outputs.windows }}
+          PR: ${{ github.event.pull_request.number }}
+          START: ${{ needs.clock.outputs.now }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [ "$LINUX" = '["self-hosted","runshed-linux"]' ]
+          [ "$WINDOWS" = '["self-hosted","runshed-windows"]' ]
+          [ -n "$PR" ] || exit 0
+          made=$(gh api --paginate "repos/$GITHUB_REPOSITORY/issues/$PR/comments?per_page=100" --jq "[.[]
+                 | select(.user.login == \"github-actions[bot]\" and (.body | startswith(\"<!-- runshed pick:\"))
+                          and (.created_at | fromdateiso8601) >= ($START - 30))] | length")
+          echo "comments made by this run's fresh pick: $made"
+          [ "$made" = 0 ]
+
+  pick:
+    name: Pick workflow
+    needs: [clock, pick-fresh-check]
+    uses: ./.github/workflows/pick.yml
+    permissions:
+      pull-requests: write
+    with:
+      seen: ${{ format('{{"RUNSHED_WINDOWS_SEEN":"{0}","RUNSHED_LINUX_SEEN":"1000"}}', needs.clock.outputs.now) }}
+
+  pick-check:
+    name: Pick workflow (outputs)
+    needs: [clock, pick]
+    runs-on: ubuntu-slim
+    permissions:
+      pull-requests: read
+    steps:
+      - env:
+          LINUX: ${{ needs.pick.outputs.linux }}
+          WINDOWS: ${{ needs.pick.outputs.windows }}
+          MACOS: ${{ needs.pick.outputs.macos }}
+          PR: ${{ github.event.pull_request.number }}
+          START: ${{ needs.clock.outputs.now }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          echo "linux=$LINUX windows=$WINDOWS macos=$MACOS"
+          [ "$WINDOWS" = '["self-hosted","runshed-windows"]' ]
+          [ "$LINUX" = '"ubuntu-24.04"' ]
+          [ "$MACOS" = '"macos-latest"' ]
+          [ -n "$PR" ] || exit 0
+          gh api --paginate "repos/$GITHUB_REPOSITORY/issues/$PR/comments?per_page=100" --jq ".[]
+            | select(.user.login == \"github-actions[bot]\" and (.body | startswith(\"<!-- runshed pick:\")))
+            | [((.updated_at | fromdateiso8601) >= ($START - 30)), .body] | @json" > comments
+          cat comments
+          [ "$(wc -l < comments)" = 1 ]                          # one comment
+          grep -q '^\[true,"<!-- runshed pick: fallback' comments  # written by this run, saying Linux fell back
+          grep -q 'linux | GitHub' comments
+
+  pick-back:
+    name: Pick workflow (back)
+    needs: [clock, pick-check]
+    uses: ./.github/workflows/pick.yml
+    permissions:
+      pull-requests: write
+    with:
+      seen: ${{ format('{{"RUNSHED_WINDOWS_SEEN":"{0}","RUNSHED_LINUX_SEEN":"{0}"}}', needs.clock.outputs.now) }}
+      stale-seconds: 3600  # the clock's time stays fresh while the jobs before it queue
+
+  pick-back-check:
+    name: Pick workflow (back, comment edited)
+    needs: [clock, pick-back]
+    runs-on: ubuntu-slim
+    permissions:
+      pull-requests: read
+    steps:
+      - env:
+          PR: ${{ github.event.pull_request.number }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [ -n "$PR" ] || exit 0
+          gh api --paginate "repos/$GITHUB_REPOSITORY/issues/$PR/comments?per_page=100" --jq ".[]
+            | select(.user.login == \"github-actions[bot]\" and (.body | startswith(\"<!-- runshed pick:\")))
+            | .body | @json" > comments
+          cat comments
+          [ "$(wc -l < comments)" = 1 ]                         # still one comment, edited
+          grep -q '^"<!-- runshed pick: back' comments
+
+  secrets:
+    name: Secret scan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+      - name: gitleaks (whole history)
+        run: |
+          tarball="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          curl -fsSL -o "$tarball" "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/${tarball}"
+          echo "${GITLEAKS_SHA256}  ${tarball}" | sha256sum --check
+          tar -xzf "$tarball" gitleaks
+          ./gitleaks detect --source . --redact --no-banner --verbose

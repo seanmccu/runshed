@@ -1,0 +1,444 @@
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import replace
+from typing import Any, cast
+
+import pytest
+from conftest import make_settings
+
+from runshed._errors import GitHubError
+from runshed._fleet import RUNNER_CHECK_SECONDS, Fleet, RunnerCheck
+from runshed._github import GitHub, Jit, QueuedJob, RunnerInfo
+from runshed._settings import Settings, System
+
+WIN = System.WINDOWS
+
+
+class FakeGitHub:
+    def __init__(self) -> None:
+        self.private: dict[str, bool] = {"me/one": True, "me/two": True}
+        self.jobs: dict[str, list[QueuedJob]] = {}
+        self.runner_list: dict[str, list[RunnerInfo]] = {}
+        self.variables: list[tuple[str, str, str]] = []
+        self.made: list[tuple[str, str]] = []
+        self.deleted: list[tuple[str, int]] = []
+        self.next_id = 100
+        self.fail_jobs = False
+        self.seen = {}
+        self.statuses = {}
+        self.calls: list[tuple[str, str, int]] = []
+
+    def is_private(self, repo: str) -> bool:
+        return self.private[repo]
+
+    def queued_jobs(self, repo: str) -> list[QueuedJob]:
+        if self.fail_jobs:
+            raise GitHubError("down")
+        return self.jobs.get(repo, [])
+
+    def runners(self, repo: str) -> list[RunnerInfo]:
+        return self.runner_list.get(repo, [])
+
+    def jit_runner(self, repo: str, name: str, labels: list[str]) -> Jit:
+        self.next_id += 1
+        self.made.append((repo, name))
+        self.labels = labels
+        return Jit(self.next_id, f"jit{self.next_id}")
+
+    labels: list[str] = []
+
+    def delete_runner(self, repo: str, runner_id: int) -> None:
+        self.deleted.append((repo, runner_id))
+
+    def set_variable(self, repo: str, name: str, value: str) -> None:
+        self.variables.append((repo, name, value))
+
+    seen: dict[tuple[str, str], str] = {}
+    statuses: dict[int, str] = {}
+
+    def variable(self, repo: str, name: str) -> str | None:
+        return self.seen.get((repo, name))
+
+    def cancel_run(self, repo: str, run_id: int) -> None:
+        self.calls.append(("cancel", repo, run_id))
+        self.statuses[run_id] = "in_progress"
+
+    def run_status(self, repo: str, run_id: int) -> str:
+        return self.statuses.get(run_id, "completed")
+
+    def rerun(self, repo: str, run_id: int) -> None:
+        self.calls.append(("rerun", repo, run_id))
+
+
+class FakeBackend:
+    system = WIN
+
+    def __init__(self) -> None:
+        self.why: str | None = None
+        self.booted: list[str] = []
+        self.ran: list[tuple[str, str]] = []
+        self.destroyed: list[str] = []
+        self.exit_code = 0
+        self.boot_error: Exception | None = None
+
+    def ready(self) -> str | None:
+        return self.why
+
+    def boot(self, name: str) -> str:
+        if self.boot_error:
+            raise self.boot_error
+        self.booted.append(name)
+        return f"vm-{name}"
+
+    def run(self, handle: str, jit_config: str, timeout: float) -> int:
+        self.ran.append((handle, jit_config))
+        return self.exit_code
+
+    def destroy(self, handle: str) -> None:
+        self.destroyed.append(handle)
+
+
+def job(repo: str = "me/one", label: str = "runshed-windows", n: int = 1) -> QueuedJob:
+    return QueuedJob(repo, n, n, "test", ("self-hosted", label))
+
+
+class Harness:
+    def __init__(self, settings: Settings | None = None, runner_check: RunnerCheck | None = None) -> None:
+        self.github = FakeGitHub()
+        self.backend = FakeBackend()
+        self.now = [10_000.0]
+        self.logs: list[tuple[str, str]] = []
+        self.pending: list[Callable[[], None]] = []
+        self.fleet = Fleet(settings or make_settings(), cast(GitHub, self.github), {WIN: self.backend}, "pc",
+                           lambda level, text: self.logs.append((level, text)), clock=lambda: self.now[0],
+                           spawn=self.pending.append, runner_check=runner_check)
+
+    def run_threads(self) -> None:
+        while self.pending:
+            self.pending.pop(0)()
+
+    def said(self, text: str) -> bool:
+        return any(text in t for _, t in self.logs)
+
+
+def test_a_queued_job_gets_a_runner_in_a_new_vm() -> None:
+    h = Harness()
+    h.github.jobs["me/one"] = [job(), job(label="ubuntu-24.04", n=2)]
+    h.fleet.tick()
+    assert h.github.made == [("me/one", h.fleet.slots[0].name)] and h.fleet.slots[0].name.startswith("runshed-pc-")
+    h.fleet.tick()  # the same job doesn't get a second runner while the first waits
+    assert len(h.github.made) == 1
+    h.run_threads()
+    slot = h.fleet.slots[0]
+    assert h.backend.ran == [(f"vm-{slot.name}", "jit101")]
+    assert h.backend.destroyed == [f"vm-{slot.name}"] and h.github.deleted == [("me/one", 101)]
+    assert slot.phase == "done"
+    h.github.jobs["me/one"] = []
+    h.fleet.tick()
+    assert h.fleet.slots == []
+
+
+def test_the_heartbeat_names_each_ready_system_once_a_minute() -> None:
+    h = Harness()
+    h.fleet.tick()
+    assert h.github.variables == [("me/one", "RUNSHED_WINDOWS_SEEN", "10000"),
+                                  ("me/two", "RUNSHED_WINDOWS_SEEN", "10000")]
+    h.now[0] += 30
+    h.fleet.tick()
+    assert len(h.github.variables) == 2
+    h.now[0] += 31
+    h.backend.why = "off"
+    h.fleet.tick()
+    assert len(h.github.variables) == 2 and h.said("windows jobs can't run here: off")
+
+
+def test_a_system_that_isnt_ready_gets_no_runners() -> None:
+    h = Harness()
+    h.backend.why = "Windows Sandbox isn't turned on"
+    h.github.jobs["me/one"] = [job()]
+    h.fleet.tick()
+    assert h.github.made == []
+
+
+def test_public_repos_are_skipped_with_a_warning() -> None:
+    h = Harness()
+    h.github.private["me/one"] = False
+    h.github.jobs["me/one"] = [job()]
+    h.fleet.tick()
+    h.fleet.tick()
+    assert h.github.made == []
+    assert [t for _, t in h.logs if "public" in t] == ["me/one is public: its jobs don't run here (anyone can open "
+                                                       "a pull request there)"]
+
+
+def test_the_limit_holds_and_the_rest_wait() -> None:
+    h = Harness()
+    h.github.jobs["me/one"] = [job(n=1), job(n=2)]
+    h.github.jobs["me/two"] = [job("me/two", n=3)]
+    h.fleet.tick()
+    assert len(h.github.made) == 1 and h.said("waits for a free VM")
+    assert h.github.labels == ["self-hosted", "runshed-windows"]  # what runs-on asks for
+
+
+def test_a_runner_that_started_its_job_stops_covering_it() -> None:
+    settings = make_settings()
+    h = Harness(replace(settings, windows=replace(settings.windows, max=2)))  # Linux will have room for more
+    h.github.jobs["me/one"] = [job(n=1)]
+    h.fleet.tick()
+    slot = h.fleet.slots[0]
+    h.github.runner_list["me/one"] = [RunnerInfo(slot.runner_id or 0, slot.name, True, True)]
+    h.github.jobs["me/one"] = [job(n=2)]
+    h.fleet.tick()
+    assert slot.phase == "busy" and len(h.github.made) == 2
+
+
+def test_an_idle_runner_is_deleted() -> None:
+    h = Harness()
+    h.github.jobs["me/one"] = [job()]
+    h.fleet.tick()
+    slot = h.fleet.slots[0]
+    slot.handle, slot.phase = "vm-x", "waiting"
+    h.github.jobs["me/one"] = []
+    h.now[0] += 11 * 60
+    h.fleet.tick()
+    assert slot.cancelled.is_set() and "vm-x" in h.backend.destroyed and h.said("no job came")
+
+
+def test_a_job_over_time_is_deleted() -> None:
+    h = Harness()
+    h.github.jobs["me/one"] = [job()]
+    h.fleet.tick()
+    slot = h.fleet.slots[0]
+    slot.handle, slot.phase, slot.busy_since = "vm-x", "busy", h.now[0]
+    h.now[0] += 121 * 60
+    h.fleet.tick()
+    assert slot.cancelled.is_set() and h.said("ran over 120 minutes")
+
+
+def test_a_warm_vm_is_kept_and_takes_the_next_job() -> None:
+    h = Harness(make_settings(RUNSHED_WINDOWS_WARM="1"))
+    h.fleet.tick()
+    assert len(h.fleet.slots) == 1 and h.fleet.slots[0].repo is None
+    warm = h.fleet.slots[0]
+    h.github.jobs["me/one"] = [job()]
+    h.fleet.tick()
+    assert warm.repo == "me/one" and len(h.fleet.slots) == 1  # no new VM: the warm one took it
+    h.run_threads()
+    assert h.backend.booted == [warm.name] and h.backend.ran == [(f"vm-{warm.name}", "jit101")]
+
+
+def test_a_vm_that_fails_to_boot_is_logged_and_its_runner_removed() -> None:
+    h = Harness()
+    h.backend.boot_error = RuntimeError("no memory")
+    h.github.jobs["me/one"] = [job()]
+    h.fleet.tick()
+    h.run_threads()
+    assert h.said("no memory") and h.github.deleted == [("me/one", 101)] and h.fleet.slots[0].phase == "done"
+
+
+def test_a_runner_that_failed_to_start_is_logged() -> None:
+    h = Harness()
+    h.backend.exit_code = 3
+    h.github.jobs["me/one"] = [job()]
+    h.fleet.tick()
+    h.run_threads()
+    assert h.said("starting the runner failed (3)")
+
+
+def test_failed_vms_pause_the_system_longer_each_time_until_one_works() -> None:
+    h = Harness()
+    h.backend.exit_code = 1
+    h.github.jobs["me/one"] = [job()]
+    waits = []
+    for _ in range(6):
+        h.fleet.tick()
+        assert len(h.fleet.slots) == 1
+        h.run_threads()
+        waits.append(h.fleet.paused_until[WIN] - h.now[0])
+        h.fleet.tick()  # paused: no new VM, and the view says why
+        assert h.fleet.slots == [] and "after" in str(h.fleet.view()["ready"]["windows"])
+        h.now[0] = h.fleet.paused_until[WIN]
+    assert waits == [60, 120, 240, 480, 600, 600]
+    h.backend.exit_code = 0
+    h.fleet.tick()
+    h.run_threads()
+    h.now[0] += 1
+    h.fleet.tick()
+    assert len(h.fleet.slots) == 1 and h.fleet.view()["ready"]["windows"] is None  # working again: no pause
+
+
+def test_a_cancelled_slot_never_runs() -> None:
+    h = Harness()
+    h.github.jobs["me/one"] = [job()]
+    h.fleet.tick()
+    h.fleet.cancel(h.fleet.slots[0])
+    h.run_threads()
+    assert h.backend.ran == [] and h.fleet.slots[0].phase == "done"
+
+
+def test_github_errors_are_logged_per_repo() -> None:
+    h = Harness()
+    h.github.fail_jobs = True
+    h.fleet.tick()
+    assert h.said("me/one: down") and h.said("me/two: down")
+
+
+def test_clean_up_deletes_what_an_earlier_run_left() -> None:
+    h = Harness()
+    h.github.runner_list["me/one"] = [RunnerInfo(1, "runshed-pc-windows-aa", False, False),
+                                      RunnerInfo(2, "runshed-pc-windows-bb", True, True),
+                                      RunnerInfo(3, "someone-else", False, False)]
+    h.fleet.clean_up({WIN: ["old-vm"], System.LINUX: ["not-served"]})
+    assert h.backend.destroyed == ["old-vm"] and h.github.deleted == [("me/one", 1)]
+
+
+def test_stop_turns_the_heartbeat_off_and_deletes_every_vm() -> None:
+    h = Harness()
+    h.github.jobs["me/one"] = [job()]
+    h.fleet.tick()
+    slot = h.fleet.slots[0]
+    slot.handle = "vm-y"
+    sleeps: list[float] = []
+
+    def sleep(seconds: float) -> None:
+        sleeps.append(seconds)
+        h.run_threads()
+
+    h.fleet.stop(sleep=sleep)
+    assert ("me/one", "RUNSHED_WINDOWS_SEEN", "0") in h.github.variables
+    assert "vm-y" in h.backend.destroyed and slot.phase == "done"
+    before = len(h.github.made)
+    h.fleet.tick()
+    assert len(h.github.made) == before  # stopped: no new runners
+
+
+def test_handles_and_view() -> None:
+    h = Harness()
+    h.github.jobs["me/one"] = [job()]
+    h.fleet.tick()
+    h.fleet.slots[0].handle = "vm-z"
+    assert h.fleet.handles() == {"windows": ["vm-z"]}
+    view: dict[str, Any] = h.fleet.view()
+    assert view["slots"][0]["repo"] == "me/one" and view["ready"] == {"windows": None}
+
+
+@pytest.mark.parametrize("phase", ["booting", "warm", "waiting"])
+def test_covering(phase: str) -> None:
+    h = Harness()
+    h.github.jobs["me/one"] = [job()]
+    h.fleet.tick()
+    h.fleet.slots[0].phase = phase
+    assert h.fleet.slots[0].covering
+
+
+def stranded(label: str = "runshed-macos", n: int = 7, age: float = 400) -> QueuedJob:
+    return QueuedJob("me/one", n, n * 10, "test", ("self-hosted", label), 10_000.0 - age)
+
+
+def test_a_job_stranded_on_a_quiet_machine_goes_to_githubs_runner() -> None:
+    h = Harness()
+    h.github.seen = {("me/one", "RUNSHED_MACOS_SEEN"): "9000"}  # the Mac went quiet 1000 s ago
+    h.github.jobs["me/one"] = [stranded(), stranded(n=8, age=100), stranded(label="ubuntu-24.04", n=9)]
+    h.fleet.tick()
+    assert h.github.calls == [("cancel", "me/one", 70)]  # the young job and the hosted one stay
+    assert h.said("run 70 has a job waiting for a machine that went quiet")
+    h.fleet.tick()  # still cancelling: not again, not re-run yet
+    assert h.github.calls == [("cancel", "me/one", 70)]
+    h.github.statuses[70] = "completed"
+    h.github.jobs["me/one"] = []
+    h.fleet.tick()
+    assert h.github.calls[-1] == ("rerun", "me/one", 70) and h.said("run 70 runs again")
+
+
+@pytest.mark.parametrize("seen", ["9800", None, "0", "x"])
+def test_only_a_quiet_heartbeat_moves_a_job(seen: str | None) -> None:
+    h = Harness()
+    if seen is not None:
+        h.github.seen = {("me/one", "RUNSHED_MACOS_SEEN"): seen}
+    h.github.jobs["me/one"] = [stranded()]
+    h.fleet.tick()
+    moved = h.github.calls == [("cancel", "me/one", 70)]
+    assert moved is (seen != "9800")  # 200 s ago is still a machine that runs jobs
+
+
+def test_a_cancelled_run_that_never_finishes_is_left_with_an_error() -> None:
+    h = Harness()
+    h.github.jobs["me/one"] = [stranded()]
+    h.fleet.tick()
+    h.github.jobs["me/one"] = []
+    h.now[0] += 601
+    h.fleet.tick()
+    assert ("rerun", "me/one", 70) not in h.github.calls and h.said("re-run it by hand")
+
+
+def test_sleep_turns_the_heartbeat_off_until_waking() -> None:
+    h = Harness()
+    h.fleet.tick()
+    h.fleet.asleep()
+    assert h.github.variables[-2:] == [("me/one", "RUNSHED_WINDOWS_SEEN", "0"),
+                                       ("me/two", "RUNSHED_WINDOWS_SEEN", "0")]
+    h.now[0] += 120
+    h.fleet.tick()
+    assert h.github.variables[-1][2] == "0"
+    h.fleet.woke()
+    h.fleet.tick()
+    assert h.github.variables[-1][2] == str(int(h.now[0]))
+
+
+def test_working_while_a_vm_has_a_job() -> None:
+    h = Harness()
+    assert not h.fleet.working
+    h.github.jobs["me/one"] = [job()]
+    h.fleet.tick()
+    assert h.fleet.working
+    h.run_threads()
+    assert not h.fleet.working
+
+
+class RunnerAnswers:
+    """What the runner check says, and how often it was asked."""
+
+    def __init__(self, answer: tuple[float, str] | None | Exception) -> None:
+        self.answer = answer
+        self.asked = 0
+
+    def __call__(self) -> tuple[float, str] | None:
+        self.asked += 1
+        if isinstance(self.answer, Exception):
+            raise self.answer
+        return self.answer
+
+
+def test_a_runner_github_will_stop_using_takes_jobs_until_the_day_before() -> None:
+    check = RunnerAnswers((10_000.0 + 3600, "Actions runner 2.338.2 is too old"))
+    h = Harness(runner_check=check)
+    h.github.jobs["me/one"] = [job()]
+    h.fleet.tick()
+    assert len(h.github.made) == 1 and h.github.variables  # still serving, with a heartbeat
+    assert h.said("from 1970-01-01 03:46 UTC this computer takes no jobs: Actions runner 2.338.2 is too old")
+    h.run_threads()
+    h.now[0] += 3600
+    h.github.variables.clear()
+    h.fleet.tick()
+    assert len(h.github.made) == 1 and h.github.variables == []  # no runner, no heartbeat: jobs go to GitHub's
+    assert h.fleet.view()["ready"] == {"windows": "Actions runner 2.338.2 is too old"}
+    assert h.said("windows jobs can't run here: Actions runner 2.338.2 is too old")
+    assert check.asked == 1  # once every 6 hours
+    h.now[0] += RUNNER_CHECK_SECONDS[0]
+    check.answer = None  # updated, and the service restarted with the new pins
+    h.fleet.tick()
+    assert check.asked == 2 and len(h.github.made) == 2
+
+
+def test_a_runner_check_that_fails_is_tried_again_in_10_minutes() -> None:
+    check = RunnerAnswers(GitHubError("HTTP 503"))
+    h = Harness(runner_check=check)
+    h.github.jobs["me/one"] = [job()]
+    h.fleet.tick()
+    assert len(h.github.made) == 1 and h.said("couldn't check for a newer Actions runner: HTTP 503")
+    h.fleet.tick()
+    assert check.asked == 1
+    h.now[0] += RUNNER_CHECK_SECONDS[1]
+    h.fleet.tick()
+    assert check.asked == 2

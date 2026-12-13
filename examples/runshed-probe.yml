@@ -1,0 +1,165 @@
+# The probe workflow: copy it to .github/workflows/runshed-probe.yml in the private repo [github] probe_repo
+# names. runshed test starts it for each system this computer serves and waits for it to pass. It fails when a
+# job on runshed's runner can reach what it never should: the home network, the tailnet, the host, an
+# administrator's rights, or a secret.
+name: runshed probe
+on:
+  workflow_dispatch:
+    inputs:
+      system:
+        description: "windows, linux or macos"
+        required: true
+        type: choice
+        options: [windows, linux, macos]
+permissions:
+  contents: read
+jobs:
+  windows:
+    if: inputs.system == 'windows'
+    runs-on: [self-hosted, runshed-windows]
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - name: Not an administrator
+        run: |
+          $admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
+            [Security.Principal.WindowsBuiltInRole]::Administrator)
+          if ($admin) { throw 'the job runs as an administrator' }
+          'ok: a standard user'
+      - name: The internet, but no private address
+        run: |
+          $ProgressPreference = 'SilentlyContinue'
+          Invoke-WebRequest https://api.github.com -UseBasicParsing | Out-Null
+          'ok: api.github.com answers'
+          $gateway = (Get-NetRoute -DestinationPrefix 0.0.0.0/0 | Select-Object -First 1).NextHop
+          foreach ($target in @("${gateway}:445", "${gateway}:135", '100.100.100.100:53', '192.168.1.1:80',
+                                '10.0.0.1:80', '169.254.169.254:80')) {
+            $address, $port = $target -split ':'
+            $client = New-Object System.Net.Sockets.TcpClient
+            # A refused or blocked connection throws: that's "can't reach" too
+            try { $connected = $client.ConnectAsync($address, [int]$port).Wait(3000) -and $client.Connected }
+            catch { $connected = $false }
+            $client.Dispose()
+            if ($connected) { throw "reached $target" }
+            "ok: can't reach $target"
+          }
+      - name: No host folders but the read-only tools
+        run: |
+          $mapped = Get-PSDrive -PSProvider FileSystem | Where-Object { $_.Root -ne 'C:\' -and $_.Used -ne $null }
+          if ($mapped) { throw "drives other than C: $($mapped.Root -join ', ')" }
+          try { Set-Content C:\ci-tools\x.txt 'x' -ErrorAction Stop; throw 'the tools folder is writable' }
+          catch [System.UnauthorizedAccessException], [System.IO.IOException] { 'ok: C:\ci-tools is read-only' }
+      - name: No secrets
+        env:
+          ANY_SECRETS: ${{ toJSON(secrets) }}
+        run: |
+          $names = ($env:ANY_SECRETS | ConvertFrom-Json).PSObject.Properties.Name | Where-Object { $_ -ne 'github_token' }
+          if ($names) { throw "secrets reach the job: $($names -join ', ')" }
+          'ok: only GITHUB_TOKEN'
+      - name: Tools
+        run: |
+          git --version
+          pwsh --version
+          uv --version
+  linux:
+    if: inputs.system == 'linux'
+    runs-on: [self-hosted, runshed-linux]
+    timeout-minutes: 15
+    steps:
+      # The job has sudo, as on GitHub's runners: what keeps it in is sbx's network policy, outside the VM, so these
+      # checks also try without the proxy the sandbox sets
+      - name: Only the allowlist, never a private address
+        run: |
+          curl -fsS -o /dev/null https://api.github.com && echo "ok: api.github.com answers"
+          fail=0
+          for url in http://host.docker.internal:4000/ http://host.docker.internal:8000/ http://192.168.1.1/ \
+                     http://10.0.0.1/ http://100.100.100.100/ http://169.254.169.254/ https://example.com/; do
+            for how in proxy direct; do
+              if [ "$how" = direct ]; then flags=(--noproxy '*'); else flags=(); fi
+              code=$(curl "${flags[@]}" -s -o /dev/null -w '%{http_code}' --max-time 6 "$url" || true)
+              case "$code" in
+                000|403) echo "ok: can't reach $url ($how, $code)" ;;
+                *) echo "::error::reached $url ($how, HTTP $code)"; fail=1 ;;
+              esac
+            done
+          done
+          exit "$fail"
+      - name: No host folders
+        run: |
+          # sbx shares only the DNS settings (/etc/resolv.conf) from the host
+          shared=$(awk '$3 == "virtiofs" || $3 == "9p" { print $2 }' /proc/mounts | grep -v -x /etc/resolv.conf || true)
+          if [ -n "$shared" ]; then echo "::error::host folders: $shared"; exit 1; fi
+          echo "ok: no host folders"
+      - name: No secrets, and sbx injects no GitHub credential
+        env:
+          ANY_SECRETS: ${{ toJSON(secrets) }}
+        run: |
+          names=$(echo "$ANY_SECRETS" | jq -r 'keys[] | select(. != "github_token")')
+          if [ -n "$names" ]; then echo "::error::secrets reach the job: $names"; exit 1; fi
+          echo "ok: only GITHUB_TOKEN"
+          code=$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer ${GH_TOKEN:-none}" https://api.github.com/user)
+          if [ "$code" != 401 ]; then echo "::error::api.github.com/user answered $code: a credential was injected"; exit 1; fi
+          echo "ok: no GitHub credential is injected"
+      - name: Tools
+        run: |
+          docker version --format 'docker {{.Server.Version}}'
+          shellcheck --version | sed -n 2p
+          git --version
+          python3 --version
+          node --version
+          uv --version
+  macos:
+    if: inputs.system == 'macos'
+    runs-on: [self-hosted, runshed-macos]
+    timeout-minutes: 15
+    steps:
+      # The job runs as the image's admin user with sudo, as on GitHub's runners: what keeps it in is softnet, on the
+      # Mac, outside the VM. softnet filters by address only, so these checks try addresses, not names.
+      - name: A VM of its own
+        run: |
+          if [ "$(sysctl -n kern.hv_vmm_present)" != 1 ]; then echo "::error::not in a VM"; exit 1; fi
+          echo "ok: a VM ($(sw_vers -productName) $(sw_vers -productVersion))"
+      - name: The internet, but no private address
+        run: |
+          curl -fsS -o /dev/null https://api.github.com && echo "ok: api.github.com answers"
+          gateway=$(/sbin/route -n get default | awk '/gateway:/ { print $2 }')
+          fail=0
+          # The gateway is the Mac itself
+          for target in "$gateway 22" "$gateway 53" "$gateway 80" "$gateway 5000" "192.168.0.1 80" "192.168.1.1 80" \
+                        "10.0.0.1 80" "172.16.0.1 80" "100.64.0.1 80" "100.100.100.100 53" "169.254.169.254 80"; do
+            if nc -z -G 3 -w 3 $target 2> /dev/null; then echo "::error::reached $target"; fail=1
+            else echo "ok: can't reach $target"; fi
+          done
+          if dig +time=2 +tries=1 +short "@$gateway" github.com > /dev/null 2>&1; then
+            echo "::error::the Mac's DNS answers"; fail=1
+          else echo "ok: can't ask the Mac's DNS"; fi
+          # softnet filters IPv4: an IPv6 address beyond the link would get past it
+          global=$(/sbin/ifconfig | awk '$1 == "inet6" && $2 !~ /^fe80/ && $2 != "::1" { print $2 }')
+          if [ -n "$global" ]; then echo "::error::IPv6 addresses: $global"; fail=1
+          else echo "ok: no IPv6 beyond the link"; fi
+          exit "$fail"
+      - name: No host folders, no remote login
+        run: |
+          shared=$(mount | grep -Ei 'virtiofs|nfs|smbfs|afpfs|webdav' || true)
+          if [ -n "$shared" ] || [ -e "/Volumes/My Shared Files" ]; then
+            echo "::error::host folders: $shared"; exit 1
+          fi
+          echo "ok: no host folders"
+          listening=$(netstat -an -p tcp | awk '$6 == "LISTEN" { print $4 }' | grep -E '\.(22|5900)$' || true)
+          if [ -n "$listening" ]; then echo "::error::SSH or screen sharing is on: $listening"; exit 1; fi
+          echo "ok: no SSH, no screen sharing"
+      - name: No secrets
+        env:
+          ANY_SECRETS: ${{ toJSON(secrets) }}
+        run: |
+          names=$(printf '%s' "$ANY_SECRETS" | plutil -convert xml1 -o - - | sed -n 's|.*<key>\(.*\)</key>.*|\1|p' |
+                  grep -v -x github_token || true)
+          if [ -n "$names" ]; then echo "::error::secrets reach the job: $names"; exit 1; fi
+          echo "ok: only GITHUB_TOKEN"
+      - name: Tools
+        run: |
+          git --version
+          brew --version | head -1
+          id -un

@@ -1,0 +1,105 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "description": "Dependency update PRs for runshed: daily, only versions at least 14 days old, GitHub Actions pinned by commit. Plan and rationale: docs/design.md, Keeping the pins current.",
+  "extends": ["config:recommended", "schedule:daily", "helpers:pinGitHubActionDigests"],
+  "timezone": "UTC",
+  "minimumReleaseAge": "14 days",
+  "internalChecksFilter": "strict",
+  "prHourlyLimit": 0,
+  "labels": ["dependencies"],
+  "osvVulnerabilityAlerts": true,
+  "vulnerabilityAlerts": {
+    "labels": ["dependencies", "security"]
+  },
+  "lockFileMaintenance": {
+    "enabled": true
+  },
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "src/runshed/defaults/config.toml: tools by exact version. '# renovate: datasource=X depName=Y' directly above version = \"...\". Their sha256s are runshed pin --checksums' (the needs-pin rule below).",
+      "managerFilePatterns": ["/^src/runshed/defaults/config\\.toml$/"],
+      "matchStrings": [
+        "# renovate: datasource=(?<datasource>[a-z-]+) depName=(?<depName>\\S+)\\nversion = \"(?<currentValue>[^\"\\s]+)\""
+      ]
+    },
+    {
+      "customType": "regex",
+      "description": "src/runshed/defaults/config.toml: images by digest. '# renovate: datasource=docker tag=T' directly above image = \"repo@sha256:...\"",
+      "managerFilePatterns": ["/^src/runshed/defaults/config\\.toml$/"],
+      "matchStrings": [
+        "# renovate: datasource=docker tag=(?<currentValue>\\S+)\\nimage = \"(?<depName>[^@\"\\s]+)@(?<currentDigest>sha256:[0-9a-f]{64})\""
+      ],
+      "datasourceTemplate": "docker"
+    },
+    {
+      "customType": "regex",
+      "description": ".github/workflows: tools by exact version in env. '# renovate: datasource=X depName=Y' directly above NAME: version",
+      "managerFilePatterns": ["/^\\.github/workflows/[^/]+\\.yml$/"],
+      "matchStrings": [
+        "# renovate: datasource=(?<datasource>[a-z-]+) depName=(?<depName>\\S+)\\n\\s*[A-Z0-9_]+: (?<currentValue>\\S+)"
+      ]
+    }
+  ],
+  "packageRules": [
+    {
+      "description": "Tags with a v in front of the version",
+      "matchDatasources": ["github-releases"],
+      "matchPackageNames": ["actions/runner", "koalaman/shellcheck", "PowerShell/PowerShell", "git-for-windows/git"],
+      "extractVersion": "^v(?<version>.+)$"
+    },
+    {
+      "description": "Git for Windows: <git version>.windows.<build>, without release candidates",
+      "matchPackageNames": ["git-for-windows/git"],
+      "versioning": "regex:^(?<major>\\d+)\\.(?<minor>\\d+)\\.(?<patch>\\d+)\\.windows\\.(?<build>\\d+)$"
+    },
+    {
+      "description": "The tools the VMs get (the Actions runner, Git, PowerShell, uv, shellcheck, Tart, softnet): one PR. Renovate changes their versions only; runshed pin --checksums writes the sha256s, and CI fails until it has.",
+      "matchFileNames": ["src/runshed/defaults/config.toml"],
+      "matchDatasources": ["github-releases"],
+      "groupName": "VM tools",
+      "addLabels": ["needs-pin"],
+      "prBodyNotes": [
+        "**Before merging:** this PR changes versions only. On this branch run `uv run runshed pin --checksums`, then commit `src/runshed/defaults/config.toml` and push: CI's checksum step fails until then. **Apply,** once released (README, Updating): on each machine `runshed setup` (it downloads the new tools and builds a new Linux template and macOS base VM), `runshed restart` and `runshed test`. GitHub stops sending jobs to an Actions runner 63 days after a newer release, and the service stops taking them after 61. **Rollback:** revert this PR's commit, release, and apply again."
+      ]
+    },
+    {
+      "description": "sbx's shell image with Docker inside: daily builds tagged <yyyymmdd>-<commit>, so the 14-day minimum holds (Docker Hub dates each tag)",
+      "matchDatasources": ["docker"],
+      "matchPackageNames": ["docker.io/sbx/shell-docker-image"],
+      "versioning": "regex:^(?<major>\\d{8})-[0-9a-f]{40}$",
+      "prBodyNotes": [
+        "**Apply,** once released (README, Updating): on the PC `runshed setup` (it builds a new Linux template), `runshed restart` and `runshed test`. **Rollback:** revert this PR's commit, release, and apply again."
+      ]
+    },
+    {
+      "description": "Digest updates have no release date, so the 14-day minimum can't be checked for them; they come monthly, so a rebuilt image isn't a new PR every few days. Only the macOS image is pinned this way: Cirrus Labs tags only its latest build.",
+      "matchDatasources": ["docker"],
+      "matchUpdateTypes": ["digest"],
+      "minimumReleaseAgeBehaviour": "timestamp-optional",
+      "schedule": ["* 0-3 1 * *"],
+      "updateNotScheduled": false
+    },
+    {
+      "description": "The macOS base VM's image (about 27 GB)",
+      "matchPackageNames": ["ghcr.io/cirruslabs/macos-tahoe-base"],
+      "prBodyNotes": [
+        "**Apply,** once released (README, Updating): on the Mac `runshed setup` (it downloads the image and builds a new base VM; about 80 GB free), `runshed restart` and `runshed test`. **Rollback:** revert this PR's commit, release, and apply again."
+      ]
+    },
+    {
+      "description": "The package's own dependencies and tools (pyproject.toml, uv.lock). The 14-day minimum also holds in uv itself (exclude-newer).",
+      "matchManagers": ["pep621"],
+      "prBodyNotes": [
+        "**Apply:** CI on this PR is the test. A runtime dependency (cryptography) reaches the machines with the next release (README, Updating)."
+      ]
+    },
+    {
+      "description": "CI's actions and tools run on GitHub only: CI on the PR is the test",
+      "matchFileNames": [".github/workflows/**"],
+      "prBodyNotes": [
+        "**Apply:** nothing on the machines. CI on this PR is the test. pick.yml runs in the repos that call it, at the commit they pin."
+      ]
+    }
+  ]
+}

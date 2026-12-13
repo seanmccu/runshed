@@ -1,0 +1,88 @@
+# Working on runshed
+
+runshed runs GitHub Actions jobs of the owner's private repos on the owner's own machines, each job in a fresh
+VM that is deleted afterwards. Why it works this way, and the owner's decisions, are in `docs/design.md`: a change
+to a decision updates it in the same PR. These rules apply to any agent changing this repo.
+
+## What it must never do
+
+CI runs code from pull requests, some of them written by agents that text in an issue can steer. A runner must be at
+least as isolated as the agent sandboxes, or it undoes them:
+
+- **One job per VM.** Never reuse a VM or a runner: a job could leave something behind for the next one. Speed comes
+  from pre-built images and warm VMs, never from reuse.
+- **Nothing from the host** but read-only tools. No writable host folder, no Docker socket (a Linux job's Docker is
+  the engine inside its own sandbox).
+- **No private networks.** A job reaches the internet, not the host, the home network or the tailnet. Linux jobs
+  reach only what sbx's global policy allows. runshed never adds an sbx rule or secret that applies to every
+  sandbox: those reach the agents' sandboxes too. And it runs no Linux job while sbx has a secret for every sandbox.
+  macOS jobs: softnet, on the Mac, drops private addresses (`BLOCKED` in `_macos.py`); it filters IPv4 only, so a
+  VM must get no IPv6 beyond its link.
+- **No secrets** in a VM beyond the job's own `GITHUB_TOKEN` and its single-use runner config. The App's key stays in
+  the home folder (`~/.runshed`).
+- **Never a public repo.** Anyone can open a pull request there. The service skips public repos, and `test` fails on
+  one.
+
+Loosening any of these needs the owner's OK, said in the commit and the README.
+
+## Keep it reproducible
+
+- `src/runshed/defaults/config.toml` holds defaults that work for anyone and the pins; the owner's values go in
+  their own `config.toml` (`~/.runshed/config.toml`, `--config` or `RUNSHED_CONFIG`), never here. A new setting
+  gets a comment above it saying what it does and what to run after changing it. Only the defaults set pins.
+- Pin everything: downloads by exact version and sha256, actions by commit, packages through `uv.lock` with
+  `exclude-newer` of 14 days. Each pin at least 14 days old when chosen (Renovate's `minimumReleaseAge`, or
+  `runshed pin`), except a digest with no release date: Renovate offers those monthly. A pin Renovate updates has a
+  `# renovate:` comment directly above it, which a custom manager in `renovate.json` matches
+  (`tests/check_repo.py` checks that each one is).
+- The Actions runner must be updated within 63 days of the release after it, or GitHub stops sending it jobs.
+  Renovate opens its pull request once it's 14 days old; `runshed test` warns from 40 days and fails from 61, when
+  the service stops taking jobs.
+- `setup` and `start` are idempotent: safe to run again after a failure.
+
+## Code
+
+- Python 3.12+, typed (mypy strict), standard library plus `cryptography`. The commands are the public interface; the
+  Python API is internal. A change to a command, a switch or `--json` output is called out in the PR and the README.
+- Only `cli.py` prints, reads the terminal or exits. Programs and HTTP go through the `Runner` and `Http` a class is
+  given, so tests pass fakes. Tests never reach GitHub or start a VM.
+- Each system is a `Backend` (`src/runshed/_fleet.py`): boot, run, destroy. The core knows nothing about VMs.
+- What runs inside a VM lives in `src/runshed/payload/`. The Windows bootstrap is Windows PowerShell 5.1, ASCII,
+  CRLF: Windows Sandbox has nothing else. The Linux template's `build.sh` is bash with LF; it checks each download
+  against a pin passed to it, and a change to it means a new template (its hash is in the template's tag).
+- sbx stops a sandbox once nothing is attached to it: the Linux runner runs attached (`sbx exec`) for the whole job.
+- The macOS base VM's `build.sh` is bash with LF, run as root in a throwaway build VM; it checks the runner against
+  the pin passed to it, and its hash is in the base VM's name, so a change to it means a new base VM. Each job's VM
+  is a clone, started with `tart run` (held by a thread for the whole job) and stopped and deleted afterwards. On a
+  Mac the service is a LaunchAgent: Tart's VMs need the sign-in session.
+- Line endings: `.gitattributes`. Markdown keeps a file's line endings as they are.
+
+## Checking your work
+
+CI (`.github/workflows/ci.yml`) runs on GitHub's hosted runners, never on runshed's own: ruff, mypy and pytest on
+Linux, Windows and macOS (coverage floor on Linux), the package installed from its wheel, `tests/check_repo.py`, each sha256
+in the defaults checked against its version (Linux), the pick workflow's own test and a secret scan. Run before pushing, from the top folder:
+
+```
+uv run ruff check
+uv run mypy
+uv run pytest
+uv run python tests/check_repo.py
+```
+
+On the owner's machines (the PC, and the Mac for macOS changes): `runshed test`, which runs the probe workflow,
+and put the result in the PR.
+
+## Commits and branches
+
+Work on a branch; the owner merges pull requests into `main`. One logical change per commit: the subject says what
+changed, the body says why, what was verified, and what the owner has to run to apply it (`runshed setup`,
+`runshed restart`). Plain, direct language, without em dashes.
+
+Every commit carries the owner's GitHub noreply address (`git config user.email`), never a personal one. No AI
+attribution anywhere: no `Co-Authored-By` trailer on a commit and no "Generated with" line in a pull request, in the
+branch's commits too, since a squash merge copies them. `.claude/settings.json` turns Claude Code's attribution off.
+
+A release bumps the version in its own commit, whose subject starts with the version (`pyproject.toml`, `uv.lock`
+and the README's install lines). Bump the patch (0.5.0 to 0.5.1) by default, and the minor (0.5.0 to 0.6.0) only for
+a change to the public interface: a command, a switch or `--json` output.

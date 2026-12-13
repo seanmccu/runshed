@@ -1,0 +1,265 @@
+"""runshed pin: each tool's newest release that is at least 14 days old, with its file's sha256 as GitHub publishes
+it, the Linux base image's newest daily build at least 14 days old, and the macOS base image's latest build once it
+is 14 days old, by digest, written to the package's defaults/config.toml (in a checkout). Also when the pinned Actions
+runner stops getting jobs, which test and the service check."""
+
+from __future__ import annotations
+
+import re
+import tomllib
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+from . import _config
+from ._config import Key
+from ._errors import GitHubError, SettingsError
+from ._http import Http
+from ._tools import git_asset_version
+
+MIN_AGE = timedelta(days=14)
+RUNNER_LIFE = timedelta(days=63)   # GitHub stops sending jobs to a runner this long after a newer release
+RUNNER_STOP = timedelta(days=61)   # the service stops taking jobs this long after, two days before GitHub stops
+API = "https://api.github.com"
+HUB = "https://hub.docker.com/v2"
+BASE_IMAGE_KEY: Key = ("linux", "image")
+MACOS_IMAGE_KEY: Key = ("macos", "image")
+OCI_MANIFEST = "application/vnd.oci.image.manifest.v1+json"
+UPLOADED = "org.cirruslabs.tart.upload-time"   # when Cirrus Labs pushed a Tart image
+_DAILY = re.compile(r"\d{8}-[0-9a-f]{40}")   # sbx's daily builds: <yyyymmdd>-<commit>
+_TAG_COMMENT = re.compile(r"(# renovate: datasource=docker tag=)\d{8}-[0-9a-f]{40}")   # the Linux image's
+
+
+@dataclass(frozen=True)
+class PinnedTool:
+    repo: str
+    version_key: Key
+    sha_key: Key
+    version: Callable[[str], str]        # release tag -> the version the defaults keep
+    asset: Callable[[str], str]          # that version -> the file's name
+
+
+TOOLS = (
+    PinnedTool("actions/runner", ("runner", "version"), ("runner", "win_x64_sha256"),
+               lambda tag: tag.removeprefix("v"), lambda v: f"actions-runner-win-x64-{v}.zip"),
+    PinnedTool("git-for-windows/git", ("windows", "git", "version"), ("windows", "git", "sha256"),
+               lambda tag: tag.removeprefix("v"), lambda v: f"Git-{git_asset_version(v)}-64-bit.tar.bz2"),
+    PinnedTool("PowerShell/PowerShell", ("windows", "pwsh", "version"), ("windows", "pwsh", "sha256"),
+               lambda tag: tag.removeprefix("v"), lambda v: f"PowerShell-{v}-win-x64.zip"),
+    PinnedTool("actions/runner", ("runner", "version"), ("runner", "linux_x64_sha256"),
+               lambda tag: tag.removeprefix("v"), lambda v: f"actions-runner-linux-x64-{v}.tar.gz"),
+    PinnedTool("koalaman/shellcheck", ("linux", "shellcheck", "version"),
+               ("linux", "shellcheck", "sha256"),
+               lambda tag: tag.removeprefix("v"), lambda v: f"shellcheck-v{v}.linux.x86_64.tar.xz"),
+    PinnedTool("astral-sh/uv", ("windows", "uv", "version"), ("windows", "uv", "sha256"),
+               lambda tag: tag, lambda v: "uv-x86_64-pc-windows-msvc.zip"),
+    PinnedTool("actions/runner", ("runner", "version"), ("runner", "osx_arm64_sha256"),
+               lambda tag: tag.removeprefix("v"), lambda v: f"actions-runner-osx-arm64-{v}.tar.gz"),
+    PinnedTool("openai/tart", ("macos", "tart", "version"), ("macos", "tart", "sha256"),
+               lambda tag: tag, lambda v: "tart.tar.gz"),
+    PinnedTool("openai/softnet", ("macos", "softnet", "version"), ("macos", "softnet", "sha256"),
+               lambda tag: tag, lambda v: "softnet.tar.gz"),
+)
+
+
+@dataclass(frozen=True)
+class Pin:
+    tool: PinnedTool
+    version: str
+    sha256: str
+    published: datetime
+
+
+def _when(text: str) -> datetime:
+    return datetime.fromisoformat(text.replace("Z", "+00:00"))
+
+
+def releases(http: Http, repo: str) -> list[dict[str, object]]:
+    answer = http.request("GET", f"{API}/repos/{repo}/releases?per_page=50", timeout=30,
+                          headers={"Accept": "application/vnd.github+json"})
+    if not answer.ok:
+        raise GitHubError(f"GitHub, releases of {repo}: HTTP {answer.status}")
+    data = answer.json()
+    return [r for r in data if isinstance(r, dict)] if isinstance(data, list) else []
+
+
+def newest(http: Http, tool: PinnedTool, now: datetime) -> Pin:
+    """The tool's newest release (not a draft or pre-release) at least MIN_AGE old, with its file's digest."""
+    for release in releases(http, tool.repo):
+        if release.get("draft") or release.get("prerelease") or not isinstance(release.get("published_at"), str):
+            continue
+        published = _when(str(release["published_at"]))
+        if now - published < MIN_AGE:
+            continue
+        return _pin_of(tool, release, tool.version(str(release.get("tag_name", ""))), published)
+    raise GitHubError(f"{tool.repo} has no release at least {MIN_AGE.days} days old")
+
+
+def release_of(http: Http, tool: PinnedTool, version: str) -> Pin:
+    """The tool's release of the given version, with its file's digest: pin --checksums, after Renovate changed the
+    version and not its sha256."""
+    for release in releases(http, tool.repo):
+        if release.get("draft") or tool.version(str(release.get("tag_name", ""))) != version:
+            continue
+        published = release.get("published_at")
+        return _pin_of(tool, release, version, _when(published) if isinstance(published, str) else now())
+    raise GitHubError(f"{tool.repo} has no release {version} among its last 50")
+
+
+def _pin_of(tool: PinnedTool, release: dict[str, object], version: str, published: datetime) -> Pin:
+    name = tool.asset(version)
+    assets = release.get("assets")
+    for asset in assets if isinstance(assets, list) else []:
+        digest = asset.get("digest") if isinstance(asset, dict) else None
+        if isinstance(asset, dict) and asset.get("name") == name and isinstance(digest, str):
+            if digest.startswith("sha256:"):
+                return Pin(tool, version, digest.removeprefix("sha256:"), published)
+    raise GitHubError(f"{tool.repo} {version} has no {name} with a sha256 digest")
+
+
+def _version_order(version: str) -> tuple[int, ...]:
+    return tuple(int(n) for n in re.findall(r"\d+", version))
+
+
+@dataclass(frozen=True)
+class NewerRunner:
+    """The first Actions runner release after the pinned one: GitHub stops sending jobs to the pinned runner
+    RUNNER_LIFE after it came out."""
+
+    pinned: str
+    version: str
+    published: datetime
+
+    @property
+    def refused(self) -> datetime:
+        """When GitHub stops sending jobs to the pinned runner."""
+        return self.published + RUNNER_LIFE
+
+    @property
+    def stops(self) -> datetime:
+        """When the service stops taking jobs, so none is queued for a runner GitHub won't use."""
+        return self.published + RUNNER_STOP
+
+
+def newer_runner(http: Http, pinned: str) -> NewerRunner | None:
+    """The runner's first release (not a draft or pre-release, any age) after the pinned version, or None while the
+    pinned one is the newest. The first, not the newest: GitHub's clock starts when the pinned one stops being the
+    newest."""
+    found: NewerRunner | None = None
+    for release in releases(http, "actions/runner"):
+        if release.get("draft") or release.get("prerelease") or not isinstance(release.get("published_at"), str):
+            continue
+        version = str(release.get("tag_name", "")).removeprefix("v")
+        if _version_order(version) <= _version_order(pinned):
+            continue
+        published = _when(str(release["published_at"]))
+        if found is None or published < found.published:
+            found = NewerRunner(pinned, version, published)
+    return found
+
+
+def read(config: Path) -> dict[Key, object]:
+    """The defaults' settings, by key."""
+    try:
+        return dict(_config.flatten(tomllib.loads(config.read_text(encoding="utf-8"))))
+    except tomllib.TOMLDecodeError as e:
+        raise SettingsError([f"{config} is not TOML: {e}"]) from e
+
+
+def _set(config: Path, text: str, key: Key, value: str, changed: list[str]) -> str:
+    """text with key set to value, noting the change; the key must be in the defaults already."""
+    try:
+        current = _config.flatten(tomllib.loads(text)).get(key)
+    except tomllib.TOMLDecodeError as e:
+        raise SettingsError([f"{config} is not TOML: {e}"]) from e
+    if current == value:
+        return text
+    changed.append(f"{_config.dotted(key)} = {value}")
+    return _config.set_value(text, key, value)
+
+
+def _save(config: Path, text: str) -> None:
+    with open(config, "w", encoding="utf-8", newline="\n") as f:
+        f.write(text)
+
+
+def write(config: Path, pins: list[Pin]) -> list[str]:
+    """Writes the pins into the defaults, keeping their comments; returns what changed."""
+    text = config.read_text(encoding="utf-8")
+    changed: list[str] = []
+    for pin in pins:
+        for key, value in ((pin.tool.version_key, pin.version), (pin.tool.sha_key, pin.sha256)):
+            text = _set(config, text, key, value, changed)
+    _save(config, text)
+    return changed
+
+
+@dataclass(frozen=True)
+class ImagePin:
+    image: str           # repo@sha256:...
+    tag: str
+    published: datetime
+
+
+def newest_image(http: Http, image: str, now: datetime) -> ImagePin:
+    """The image's newest daily build at least MIN_AGE old, from Docker Hub's tag list. image: the pinned one."""
+    repo = image.split("@", 1)[0]
+    namespace, _, name = repo.removeprefix("docker.io/").partition("/")
+    answer = http.request("GET", f"{HUB}/namespaces/{namespace}/repositories/{name}/tags?page_size=100"
+                          "&ordering=last_updated", timeout=30)
+    data = answer.json() if answer.ok else None
+    results = data.get("results") if isinstance(data, dict) else None
+    if not isinstance(results, list):
+        raise GitHubError(f"Docker Hub, tags of {repo}: HTTP {answer.status}")
+    for tag in results:
+        if not isinstance(tag, dict) or not _DAILY.fullmatch(str(tag.get("name", ""))):
+            continue
+        pushed, digest = tag.get("tag_last_pushed"), tag.get("digest")
+        if not isinstance(pushed, str) or not isinstance(digest, str) or not re.fullmatch(r"sha256:[0-9a-f]{64}",
+                                                                                            digest):
+            continue
+        when = _when(pushed)
+        if now - when >= MIN_AGE:
+            return ImagePin(f"{repo}@{digest}", str(tag["name"]), when)
+    raise GitHubError(f"{repo} has no daily build at least {MIN_AGE.days} days old among its last 100 tags")
+
+
+def newest_tart_image(http: Http, image: str, now: datetime) -> ImagePin | None:
+    """The macOS image's latest build, when it is at least MIN_AGE old; None while it is newer (Cirrus Labs keeps
+    only the latest tag, so an older build can't be found by date: run pin again later). image: the pinned one,
+    <registry>/<name>@sha256:..., on ghcr.io."""
+    repo = image.split("@", 1)[0]
+    registry, _, name = repo.partition("/")
+    token = http.request("GET", f"https://{registry}/token?scope=repository:{name}:pull", timeout=30)
+    data = token.json() if token.ok else None
+    if not isinstance(data, dict) or not isinstance(data.get("token"), str):
+        raise GitHubError(f"{registry}, a token to read {name}: HTTP {token.status}")
+    answer = http.request("GET", f"https://{registry}/v2/{name}/manifests/latest", timeout=60,
+                          headers={"Authorization": f"Bearer {data['token']}", "Accept": OCI_MANIFEST})
+    manifest = answer.json() if answer.ok else None
+    digest = {k.lower(): v for k, v in answer.headers.items()}.get("docker-content-digest", "")
+    annotations = manifest.get("annotations") if isinstance(manifest, dict) else None
+    uploaded = annotations.get(UPLOADED) if isinstance(annotations, dict) else None
+    if not re.fullmatch(r"sha256:[0-9a-f]{64}", digest) or not isinstance(uploaded, str):
+        raise GitHubError(f"{repo}:latest: HTTP {answer.status}, without a digest or {UPLOADED}")
+    when = _when(uploaded)
+    return ImagePin(f"{repo}@{digest}", "latest", when) if now - when >= MIN_AGE else None
+
+
+def write_image(config: Path, pin: ImagePin, key: Key = BASE_IMAGE_KEY) -> list[str]:
+    """Writes the image pin into the defaults, and the Linux image's build tag into the Renovate comment above it, so
+    Renovate looks for builds after it; returns what changed."""
+    text = config.read_text(encoding="utf-8")
+    changed: list[str] = []
+    text = _set(config, text, key, pin.image, changed)
+    if not changed:
+        return []
+    if key == BASE_IMAGE_KEY:
+        text = _TAG_COMMENT.sub(rf"\g<1>{pin.tag}", text)
+    _save(config, text)
+    return changed
+
+
+def now() -> datetime:
+    return datetime.now(UTC)

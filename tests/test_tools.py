@@ -1,0 +1,167 @@
+from __future__ import annotations
+
+import hashlib
+import io
+import tarfile
+import zipfile
+from dataclasses import replace
+from pathlib import Path
+
+import pytest
+from conftest import make_settings
+from fakes import FakeHttp, reply
+
+from runshed import _tools
+from runshed._errors import NotRunning, RunshedError
+from runshed._report import Report
+from runshed._settings import Tool, WindowsSettings
+
+
+def zipped(files: dict[str, str]) -> bytes:
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        for name, text in files.items():
+            archive.writestr(name, text)
+    return buffer.getvalue()
+
+
+def pinned(data: bytes) -> WindowsSettings:
+    """The default Windows settings with every tool pinned to data's sha256."""
+    w = make_settings().windows
+    sha = hashlib.sha256(data).hexdigest()
+    return replace(w, **{t.name: Tool(t.name, t.version, sha) for t in w.tools})  # type: ignore[arg-type]
+
+
+def test_git_file_names() -> None:
+    assert _tools.git_asset_version("2.56.1.windows.1") == "2.56.1"
+    assert _tools.git_asset_version("2.56.1.windows.2") == "2.56.1.2"
+    assert _tools.git_asset_version("2.56.1") == "2.56.1"
+
+
+def test_download_urls() -> None:
+    urls = [d.url for d in _tools.downloads(make_settings().windows)]
+    assert urls[0].endswith("/actions/runner/releases/download/v2.338.2/actions-runner-win-x64-2.338.2.zip")
+    assert urls[1].endswith("/v2.56.1.windows.1/Git-2.56.1-64-bit.tar.bz2")
+    assert urls[-1] == "https://nodejs.org/dist/v22.23.5/node-v22.23.5-win-x64.zip"
+    assert urls[-2].startswith("https://cdn.oneget.org/providers/Microsoft.PackageManagement.NuGetProvider-")
+    assert urls[2].endswith("/v7.7.0/PowerShell-7.7.0-win-x64.zip")
+    assert urls[3].endswith("/0.13.10/uv-x86_64-pc-windows-msvc.zip")
+
+
+def test_prepare_checks_and_unpacks_each_tool_once(tmp_path: Path) -> None:
+    data = zipped({"run.cmd": "@echo off"})
+    w = pinned(data)
+    http = FakeHttp().on("GET", r"github\.com|cdn\.oneget\.org", reply(200, data))
+    folder = _tools.prepare(http, tmp_path, w, Report())
+    assert (folder / "runner" / "run.cmd").is_file() and (folder / "uv" / "run.cmd").is_file()
+    assert (folder / "nuget" / _tools.NUGET_PROVIDER).read_bytes() == data  # a file, not unpacked
+    assert (folder / _tools.BOOTSTRAP).read_bytes() == _tools.bootstrap_script()
+    assert _tools.ready(tmp_path, w) == folder
+    _tools.prepare(http, tmp_path, w, Report())
+    assert len(http.requests) == 3  # the tools here share one file: kept once as each kind (zip, tar.bz2, dll)
+
+
+def test_a_new_pin_gets_a_new_folder_and_the_old_one_goes(tmp_path: Path) -> None:
+    data = zipped({"a": "1"})
+    http = FakeHttp().on("GET", r"github\.com|cdn\.oneget\.org", reply(200, data))
+    old = _tools.prepare(http, tmp_path, pinned(data), Report())
+    newer = replace(pinned(data), runner=Tool("runner", "9.9.9", hashlib.sha256(data).hexdigest()))
+    new = _tools.prepare(http, tmp_path, newer, Report())
+    assert new != old and not old.exists()
+    assert len(http.requests) == 3  # same files: no new download
+
+
+def test_a_kept_download_is_checked_again_and_old_ones_go(tmp_path: Path) -> None:
+    data = zipped({"a": "1"})
+    http = FakeHttp().on("GET", r"github\.com|cdn\.oneget\.org", reply(200, data))
+    sha = hashlib.sha256(data).hexdigest()
+    (tmp_path / "downloads").mkdir()
+    (tmp_path / "downloads" / f"{sha}.zip").write_bytes(b"tampered")
+    (tmp_path / "downloads" / f"{'0' * 64}.zip").write_bytes(b"an old pin")
+    _tools.prepare(http, tmp_path, pinned(data), Report())
+    assert len(http.requests) == 3  # the tampered zip again, the tar.bz2 and the provider
+    assert sorted(p.name for p in (tmp_path / "downloads").iterdir()) == [f"{sha}.dll", f"{sha}.tar.bz2", f"{sha}.zip"]
+    assert (tmp_path / "downloads" / f"{sha}.zip").read_bytes() == data
+
+
+def test_a_wrong_checksum_unpacks_nothing(tmp_path: Path) -> None:
+    http = FakeHttp().on("GET", r"github\.com", reply(200, zipped({"a": "1"})))
+    with pytest.raises(RunshedError, match="not the pinned"):
+        _tools.prepare(http, tmp_path, make_settings().windows, Report())
+    assert _tools.ready(tmp_path, make_settings().windows) is None
+
+
+def test_a_failed_download_and_a_bad_archive(tmp_path: Path) -> None:
+    with pytest.raises(NotRunning, match="HTTP 404"):
+        _tools.prepare(FakeHttp(), tmp_path, make_settings().windows, Report())
+    evil = zipped({"../evil.txt": "x"})
+    http = FakeHttp().on("GET", r"github\.com", reply(200, evil))
+    with pytest.raises(RunshedError, match="outside its folder"):
+        _tools.prepare(http, tmp_path, pinned(evil), Report())
+
+
+def test_the_bootstrap_is_ascii_for_windows_powershell() -> None:
+    _tools.bootstrap_script().decode("ascii")
+
+
+def test_the_folder_name_doesnt_depend_on_the_scripts_line_endings(monkeypatch: pytest.MonkeyPatch,
+                                                                    tmp_path: Path) -> None:
+    w = make_settings().windows
+    names = set()
+    for text in (b"a\r\nb\r\n", b"a\nb\n"):
+        monkeypatch.setattr(_tools.resources, "files", lambda _, t=text: _Files(t))
+        assert _tools.bootstrap_script() == b"a\r\nb\r\n"
+        names.add(_tools.tools_dir(tmp_path, w))
+    assert len(names) == 1
+
+
+class _Files:
+    def __init__(self, data: bytes) -> None:
+        self.data = data
+
+    def joinpath(self, *_: str) -> _Files:
+        return self
+
+    def read_bytes(self) -> bytes:
+        return self.data
+
+
+def tarred(files: dict[str, str], link: tuple[str, str] | None = None) -> bytes:
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w:bz2") as archive:
+        for name, text in files.items():
+            info = tarfile.TarInfo(name)
+            info.size = len(text.encode())
+            archive.addfile(info, io.BytesIO(text.encode()))
+        if link:
+            info = tarfile.TarInfo(link[0])
+            info.type, info.linkname = tarfile.SYMTYPE, link[1]
+            archive.addfile(info)
+    return buffer.getvalue()
+
+
+def test_git_for_windows_comes_as_a_tar_bz2_and_is_unpacked_safely(tmp_path: Path) -> None:
+    _tools._extract(tarred({"bin/bash.exe": "x", "cmd/git.exe": "y"}), tmp_path / "git")
+    assert (tmp_path / "git" / "bin" / "bash.exe").read_text() == "x"
+    with pytest.raises(RunshedError, match="outside its folder"):
+        _tools._extract(tarred({"../evil.txt": "x"}), tmp_path / "evil")
+    _tools._extract(tarred({"a": "1"}, link=("dev/fd", "/proc/self/fd")), tmp_path / "link")  # left out
+    assert (tmp_path / "link" / "a").is_file() and not (tmp_path / "link" / "dev" / "fd").exists()
+    assert not (tmp_path / "evil.txt").exists()
+
+
+def test_a_hard_link_inside_is_kept_and_one_outside_refused(tmp_path: Path) -> None:
+    def with_hardlink(target: str) -> bytes:
+        buffer = io.BytesIO()
+        with tarfile.open(fileobj=buffer, mode="w:bz2") as archive:
+            info = tarfile.TarInfo("bin/git.exe")
+            info.size = 1
+            archive.addfile(info, io.BytesIO(b"g"))
+            link = tarfile.TarInfo("libexec/git-add.exe")
+            link.type, link.linkname = tarfile.LNKTYPE, target
+            archive.addfile(link)
+        return buffer.getvalue()
+    _tools._extract(with_hardlink("bin/git.exe"), tmp_path / "ok")
+    assert (tmp_path / "ok" / "libexec" / "git-add.exe").read_bytes() == b"g"
+    with pytest.raises(RunshedError, match="outside its folder"):
+        _tools._extract(with_hardlink("../../etc/passwd"), tmp_path / "bad")

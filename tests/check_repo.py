@@ -1,0 +1,123 @@
+#!/usr/bin/env python3
+"""Repo rules from AGENTS.md that a script can check. Run from anywhere: python tests/check_repo.py
+
+- the defaults (config.toml) pin every tool by exact version and sha256, and every image by digest
+- git's index stores text files with the line endings .gitattributes gives them
+- what runs in Windows PowerShell 5.1 (the payload's .ps1) is ASCII
+- no key files are tracked
+- the paths the README and AGENTS.md name exist
+- each '# renovate:' comment is matched by one of renovate.json's custom managers, so no pin goes unwatched
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import subprocess
+import sys
+import tomllib
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+CONFIG = ROOT / "src" / "runshed" / "defaults" / "config.toml"
+RENOVATE = ROOT / "renovate.json"
+RENOVATE_COMMENT = re.compile(r"^[ \t]*# renovate:", re.MULTILINE)
+DOC_PATH = re.compile(r"`((?:src|tests|examples|\.github)/[A-Za-z0-9_./-]+)`")
+failures: list[str] = []
+
+
+def fail(text: str) -> None:
+    failures.append(text)
+
+
+def tracked() -> list[str]:
+    return subprocess.run(["git", "ls-files"], cwd=ROOT, capture_output=True, text=True, check=True).stdout.split()
+
+
+def _flatten(table: dict[str, object], parent: str = "") -> dict[str, object]:
+    found: dict[str, object] = {}
+    for name, value in table.items():
+        key = f"{parent}.{name}" if parent else name
+        found.update(_flatten(value, key) if isinstance(value, dict) else {key: value})
+    return found
+
+
+def check_pins() -> None:
+    for key, value in _flatten(tomllib.loads(CONFIG.read_text(encoding="utf-8"))).items():
+        name = key.rsplit(".", 1)[-1]
+        if name == "version" and not re.fullmatch(r"\d+(\.\d+)+(\.windows\.\d+)?", str(value)):
+            fail(f"{CONFIG.name}: {key} is not an exact version: {value!r}")
+        if name.endswith("sha256") and not re.fullmatch(r"[0-9a-f]{64}", str(value)):
+            fail(f"{CONFIG.name}: {key} is not a sha256: {value!r}")
+        if name == "image" and not re.fullmatch(r"\S+@sha256:[0-9a-f]{64}", str(value)):
+            fail(f"{CONFIG.name}: {key} is not pinned by digest: {value!r}")
+
+
+def check_line_endings() -> None:
+    out = subprocess.run(["git", "ls-files", "--eol"], cwd=ROOT, capture_output=True, text=True, check=True).stdout
+    for row in out.splitlines():
+        index, _, _, path = row.split(None, 3)
+        if index.startswith("i/") and "crlf" in index and not path.endswith(".ps1"):
+            fail(f"{path}: stored with CRLF (git add --renormalize)")
+
+
+def check_ascii_powershell(files: list[str]) -> None:
+    for path in (f for f in files if f.endswith(".ps1")):
+        try:
+            (ROOT / path).read_bytes().decode("ascii")
+        except UnicodeDecodeError:
+            fail(f"{path}: not ASCII (Windows PowerShell 5.1 reads files without a BOM as ANSI)")
+
+
+def check_no_keys(files: list[str]) -> None:
+    for path in files:
+        if path.endswith((".pem", ".key")):
+            fail(f"{path}: a key file is tracked")
+
+
+def check_doc_paths() -> None:
+    for doc in ("README.md", "AGENTS.md"):
+        for found in DOC_PATH.findall((ROOT / doc).read_text(encoding="utf-8")):
+            if not (ROOT / found.rstrip("/")).exists():
+                fail(f"{doc} names {found}, which doesn't exist")
+
+
+def _python_regex(pattern: str) -> re.Pattern[str]:
+    """A Renovate (JavaScript) regex in Python: named groups are (?<name>...) there, (?P<name>...) here."""
+    return re.compile(re.sub(r"\(\?<(?=[A-Za-z])", "(?P<", pattern.removeprefix("/").removesuffix("/")))
+
+
+def check_renovate(files: list[str]) -> None:
+    managers = json.loads(RENOVATE.read_text(encoding="utf-8")).get("customManagers", [])
+    for path in files:
+        try:
+            text = (ROOT / path).read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            continue
+        comments = len(RENOVATE_COMMENT.findall(text))
+        if not comments:
+            continue
+        found = sum(len(_python_regex(match).findall(text))
+                    for manager in managers
+                    if any(_python_regex(f).search(path) for f in manager.get("managerFilePatterns", []))
+                    for match in manager.get("matchStrings", []))
+        if found != comments:
+            fail(f"{path}: {comments} '# renovate:' comments, but renovate.json's managers match {found}")
+
+
+def main() -> int:
+    files = tracked()
+    check_pins()
+    check_line_endings()
+    check_ascii_powershell(files)
+    check_no_keys(files)
+    check_doc_paths()
+    check_renovate(files)
+    for text in failures:
+        print(f"FAIL {text}")
+    print("repo rules: all passed" if not failures else f"repo rules: {len(failures)} failed")
+    return 1 if failures else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
