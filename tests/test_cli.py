@@ -115,3 +115,19 @@ def test_repo_check_refuses_a_name_that_isnt_owner_name(tmp_path: Path, capsys: 
     with pytest.raises(SystemExit) as stopped:
         run(tmp_path, "repo", "check", "not-a-repo")
     assert stopped.value.code == 2 and "'not-a-repo' is not owner/name" in capsys.readouterr().err
+
+
+def test_repo_add_prints_the_changes_after_the_check(tmp_path: Path, pem: str) -> None:
+    from runshed import _github
+    _github.store(tmp_path / "data", 5, pem)
+    flows = tmp_path / ".github" / "workflows"
+    flows.mkdir(parents=True)
+    (flows / "ci.yml").write_text("jobs:\n  test:\n    runs-on: windows-latest\n", encoding="utf-8")
+    runner = FakeRunner().on(["git", "-C"], done("origin\thttps://github.com/me/one.git (fetch)\n"))
+    runner.on(["git", "ls-remote"], done("abc\trefs/heads/main\n"))
+    code, out, _ = run(tmp_path, "repo", "add", "me/one", "--path", str(tmp_path), runner=runner)
+    assert code == 0 and out.index("==> Workflows") < out.index("Leave alone any job")
+    assert out.endswith("    runs-on: ${{ fromJSON(needs.pick.outputs.windows) }}\n")
+    flows.joinpath("ci.yml").write_text("jobs:\n  t:\n    runs-on: [self-hosted, runshed-linux]\n", encoding="utf-8")
+    code, out, _ = run(tmp_path, "repo", "add", "me/one", "--path", str(tmp_path), runner=runner)
+    assert out.endswith("Nothing to change: no job is left on GitHub's runners.\n")

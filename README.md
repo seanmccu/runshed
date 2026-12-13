@@ -209,7 +209,9 @@ while no job runs, on each machine.
 2. Allow other private repos of yours to call runshed's workflows: on `seanmccu/runshed`, Settings, Actions,
    General, Access, "Accessible from repositories owned by the user". Only while runshed is private: then only its
    owner's repos can use it.
-3. In the repo's workflows, add the pick job and take each job's `runs-on` from it:
+3. In the repo's workflows, add the pick job and take each job's `runs-on` from it. In a clone of the repo,
+   `runshed repo add <owner/name>` checks the steps above and prints these changes for its workflows, pinned to a
+   commit; it edits nothing. For example:
 
 ```yaml
 jobs:
@@ -263,6 +265,8 @@ runshed status             # the service, its heartbeat and its VMs (--json for 
 runshed test               # everything, then the probe workflow (--no-probe to skip it)
 runshed repo check <owner/name>  # one repo: private, served here, can call the pick workflow, and (in a
                               # clone of it, or --path) each job's runs-on from the pick job; changes nothing
+runshed repo add <owner/name>    # repo check, then the pick job and runs-on changes to paste into each
+                              # workflow; edits nothing
 runshed config             # the settings it reads, checked (--json: "defaults" and "config" are the files)
 runshed pin                # maintainers, in a checkout: newest tools and base images at least 14 days old
                               # (--dry-run; --checksums: the sha256s for the versions pinned)

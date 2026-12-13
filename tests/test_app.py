@@ -531,6 +531,38 @@ def test_the_pick_workflow_can_be_called_while_private_only_by_its_owners_repos(
     assert [t for t in texts(report, expected[0]) if t.startswith(expected[1])]
 
 
+def test_repo_add_prints_the_changes_pinned_to_runsheds_main_from_git(tmp_path: Path, pem: str) -> None:
+    _github.store(tmp_path, 5, pem)
+    folder, runner = clone(tmp_path, "jobs:\n  test:\n    runs-on: ubuntu-latest\n")
+    runner.on(["git", "ls-remote"], done("abc123\trefs/heads/main\n"))
+    report = Report()
+    printed = make(tmp_path, runner).repo_add(report, "me/one", folder)
+    assert report.ok, texts(report, Level.FAIL)   # no pick job yet is what repo add is for
+    assert "no workflow calls the pick job yet, so every job runs on GitHub's runners" in texts(report)
+    assert "uses: seanmccu/runshed/.github/workflows/pick.yml@abc123 # main" in printed
+    assert "runs-on: ${{ fromJSON(needs.pick.outputs.linux) }}" in printed
+    ls = next(c for c in runner.calls if c[:2] == ("git", "ls-remote"))
+    assert ls == ("git", "ls-remote", "https://github.com/seanmccu/runshed.git", "refs/heads/main")
+
+
+def test_repo_add_keeps_the_pin_the_repo_uses_and_says_when_git_cant_tell(tmp_path: Path, pem: str) -> None:
+    _github.store(tmp_path, 5, pem)
+    folder, runner = clone(tmp_path, PICKED)
+    report = Report()
+    printed = make(tmp_path, runner).repo_add(report, "me/one", folder)
+    assert "gate:   # now runs-on: ubuntu-latest" in printed and "Add the pick job" not in printed
+    (folder / ".github" / "workflows" / "ci.yml").write_text("jobs:\n  a:\n    runs-on: ubuntu-latest\n",
+                                                            encoding="utf-8")
+    runner.on(["git", "ls-remote"], missing("git"))
+    printed = make(tmp_path, runner).repo_add(Report(), "me/one", folder)
+    assert "pick.yml@<commit>  # a commit of its main" in printed
+
+
+def test_repo_add_prints_nothing_outside_a_clone(tmp_path: Path, pem: str) -> None:
+    _github.store(tmp_path, 5, pem)
+    assert make(tmp_path, FakeRunner().on(["git"], done(""))).repo_add(Report(), "me/one", tmp_path) == ""
+
+
 def test_test_checks_the_pick_workflow_for_each_owner_served(tmp_path: Path, pem: str) -> None:
     _github.store(tmp_path, 5, pem)
     http = probe_http()
