@@ -103,11 +103,21 @@ service's state and log. Secrets are files only you can read there, not in a key
 
 ```powershell
 uv tool install git+https://github.com/seanmccu/runshed@v0.6.0
+runshed init       # all of the below, in order; asks Windows for permission to turn on Windows Sandbox, then
+                   # asks for a reboot: run it again after, and it picks up where it stopped
+```
+
+`init` runs these, which you can also run one at a time:
+
+```powershell
 runshed setup      # elevated the first time: turns on Windows Sandbox; then reboot and run it again
 runshed github     # once: creates the App in your browser; install it on the private repos to serve
 runshed start      # the scheduled task "runshed", at your sign-in, started now
 runshed test       # settings, App, repos, this computer, and a fresh VM on each system, checked
 ```
+
+A system it can't set up yet (sbx not installed or not signed in, say) is reported, and the others are set up and
+served all the same: its jobs go to GitHub's runners until you fix it and run `init` again.
 
 The second `setup` downloads the tools for the sandboxes, each checked against its pinned sha256: the Actions runner,
 Git for Windows (with Git Bash, for `shell: bash`), PowerShell 7, uv, Node.js 22, and the NuGet provider that `Install-Module` in
@@ -260,6 +270,8 @@ files from the clone, so the App needs no access to your code.
 ## Commands
 
 ```powershell
+runshed init               # setup, github, start and test in order, asking for the rights it needs; again
+                              # after the reboot, or to pick up where it stopped
 runshed setup              # what this computer needs (Windows: elevated once to turn on Windows Sandbox;
                               # Linux: builds the sbx template; macOS: Tart, softnet and the base VM)
 runshed github             # create the App in your browser (--app-id and --key: one you have)
