@@ -189,3 +189,18 @@ jobs:
           echo "${GITLEAKS_SHA256}  ${tarball}" | sha256sum --check
           tar -xzf "$tarball" gitleaks
           ./gitleaks detect --source . --redact --no-banner --verbose
+
+  # The one check main's ruleset requires: it passes only when every job above passed or was skipped, so adding a
+  # job here needs no change to the ruleset.
+  all:
+    name: "runshed: all checks"
+    needs: [python, clock, pick-fresh, pick-fresh-check, pick, pick-check, pick-back, pick-back-check, secrets]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Every job passed or was skipped
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "results: $RESULTS"
+          for r in $RESULTS; do [ "$r" = success ] || [ "$r" = skipped ] || exit 1; done
