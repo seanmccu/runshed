@@ -26,7 +26,7 @@ chown -R "$user:$user" "$home/actions-runner"
 # Checked as the user it runs as: run as root, it would leave its log folder (_diag) to root
 sudo -u "$user" "$home/actions-runner/bin/Runner.Listener" --version
 
-# shellcheck
+# The shellcheck binary
 fetch "https://github.com/koalaman/shellcheck/releases/download/v${shellcheck_version}/shellcheck-v${shellcheck_version}.linux.x86_64.tar.xz" \
   shellcheck.tar.xz "$shellcheck_sha256"
 tar -xJf shellcheck.tar.xz

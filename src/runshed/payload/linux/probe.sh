@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 # runshed test's checks of a Linux sandbox, run in a fresh one as the user a job runs as. Each check prints
 # "ok: ..." or "fail: ...", which runshed reports; it exits 1 when any failed. The job has sudo, as on GitHub's
 # runners: what keeps it in is sbx's network policy, outside the VM, so the network checks also go around the proxy.
