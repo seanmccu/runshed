@@ -146,6 +146,9 @@ jobs:
           if (( fell > 0 )); then
             state=fallback
             title="**Some jobs ran on GitHub runners instead of local runners**, which costs paid minutes."
+            if (( waited > 0 )); then
+              title+=" Others are waiting for a local runner that is off: their fallback to GitHub runners is off."
+            fi
           elif (( waited > 0 )); then
             state=waiting
             title="**Some jobs are waiting for a local runner that is off**: their fallback to GitHub runners is off."
