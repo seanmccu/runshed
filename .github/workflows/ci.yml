@@ -83,7 +83,7 @@ jobs:
           grep -q "site-packages" config.txt
 
   clock:
-    # The pick workflow's own test: a heartbeat from now must pick this owner's machine, a missing or old one
+    # The pick workflow's own test: a heartbeat from now must pick the local runner, a missing or old one
     # GitHub's runner. On a pull request it also tests the comment, in three runs one after another: all fresh (no
     # comment), Linux stale (a comment saying so) with macOS stale and its fallback off (waiting for its machine),
     # then all fresh again (the same comment, saying they are back).
