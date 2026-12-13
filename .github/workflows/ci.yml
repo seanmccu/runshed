@@ -23,16 +23,23 @@ env:
   UV_VERSION: 0.13.9
   GITLEAKS_VERSION: 8.21.2
   GITLEAKS_SHA256: 5bc41815076e6ed6ef8fbecc9d9b75bcae31f39029ceb55da08086315316e3ba
+  ACTIONLINT_VERSION: 1.7.12
+  ACTIONLINT_SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
 
 jobs:
   python:
-    # Linux measures coverage against the floor in pyproject.toml; Windows runs what the PC runs, macOS what the
-    # Mac runs. All on GitHub's runners (macOS minutes cost the most: about $0.15 a run).
-    name: Python package (${{ matrix.os }})
+    # Python 3.12, the oldest runshed supports, on each system: Linux measures coverage against the floor in
+    # pyproject.toml, Windows and macOS run what those machines run. And the newest Python on Linux, which uv
+    # installs on a new machine. All on GitHub's runners (macOS minutes cost the most: about $0.15 a run).
+    name: Python ${{ matrix.python }} (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
+        python: ["3.12"]
+        include:
+          - os: ubuntu-latest
+            python: "3.15"
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -45,15 +52,26 @@ jobs:
           enable-cache: false
       - name: Lint, types, tests
         run: |
-          uv sync --locked --python 3.12
+          uv sync --locked --python ${{ matrix.python }}
           uv run --locked ruff check
           uv run --locked mypy
-          uv run --locked pytest ${{ runner.os == 'Linux' && '--cov' || '' }}
+          uv run --locked pytest ${{ (runner.os == 'Linux' && matrix.python == '3.12') && '--cov' || '' }}
           uv run --locked python tests/check_repo.py
+      - name: The Windows payload parses in Windows PowerShell 5.1, what Windows Sandbox runs
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          $bad = 0
+          foreach ($f in Get-ChildItem src/runshed/payload/windows/*.ps1) {
+            $errors = $null
+            [void][System.Management.Automation.Language.Parser]::ParseFile($f.FullName, [ref]$null, [ref]$errors)
+            foreach ($e in $errors) { "$($f.Name):$($e.Extent.StartLineNumber): $($e.Message)"; $bad++ }
+          }
+          exit $bad
       - name: Each sha256 in the defaults is its version's
         # Renovate changes a tool's version, not its sha256s: this fails until runshed pin --checksums has written
         # them on its branch. It asks GitHub's API, so it runs here and not in the tests.
-        if: runner.os == 'Linux'
+        if: runner.os == 'Linux' && matrix.python == '3.12'
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: uv run --locked runshed pin --checksums --dry-run
@@ -179,6 +197,33 @@ jobs:
           [ "$(wc -l < comments)" = 1 ]                         # still one comment, edited
           grep -q '^"<!-- runshed pick: back' comments
 
+  scripts:
+    # The scripts that run in the VMs and the workflows' own (pick.yml's is the one callers run). runshed test checks
+    # the payload in real VMs on the machines; this catches a mistake before that.
+    name: Scripts (shellcheck, actionlint)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: shellcheck, the version and sha256 the Linux template gets (the defaults)
+        run: |
+          read -r version sha < <(python3 -c 'import tomllib; s = tomllib.load(open("src/runshed/defaults/config.toml", "rb"))["linux"]["shellcheck"]; print(s["version"], s["sha256"])')
+          tarball="shellcheck-v${version}.linux.x86_64.tar.xz"
+          curl -fsSL -o "$tarball" "https://github.com/koalaman/shellcheck/releases/download/v${version}/${tarball}"
+          echo "${sha}  ${tarball}" | sha256sum --check
+          mkdir -p "$RUNNER_TEMP/bin"
+          tar -xJf "$tarball" -C "$RUNNER_TEMP"
+          mv "$RUNNER_TEMP/shellcheck-v${version}/shellcheck" "$RUNNER_TEMP/bin/"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - name: shellcheck the payload (.shellcheckrc has its settings)
+        run: shellcheck --version && shellcheck src/runshed/payload/linux/*.sh src/runshed/payload/macos/*.sh
+      - name: actionlint the workflows, with shellcheck on each run step
+        run: |
+          tarball="actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+          curl -fsSL -o "$tarball" "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/${tarball}"
+          echo "${ACTIONLINT_SHA256}  ${tarball}" | sha256sum --check
+          tar -xzf "$tarball" actionlint
+          ./actionlint -color
+
   secrets:
     name: Secret scan
     runs-on: ubuntu-latest
@@ -198,7 +243,8 @@ jobs:
   # job here needs no change to the ruleset.
   all:
     name: "runshed: all checks"
-    needs: [python, clock, pick-fresh, pick-fresh-check, pick, pick-check, pick-back, pick-back-check, secrets]
+    needs: [python, scripts, clock, pick-fresh, pick-fresh-check, pick, pick-check, pick-back, pick-back-check,
+            secrets]
     if: always()
     runs-on: ubuntu-latest
     steps:
