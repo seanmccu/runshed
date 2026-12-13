@@ -331,4 +331,5 @@ docs/                       design.md: why it works this way, and the owner's de
 examples/                   using-pick.yml and the probe workflow
 tests/                      pytest, with fakes for programs and HTTP; check_repo.py (the rules a script can check)
 LICENSE                     MIT
+SECURITY.md                 how to report a vulnerability privately
 ```
