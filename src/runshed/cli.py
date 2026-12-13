@@ -10,21 +10,19 @@ import sys
 import time
 import webbrowser
 from collections.abc import Callable, Sequence
-from dataclasses import fields, is_dataclass
-from enum import Enum
 from pathlib import Path
 from typing import Any, TextIO
 
 from . import _config
 from . import _github as _github_store
-from ._app import APP_NAME, PROBE_WORKFLOW, Runshed
+from ._app import APP_NAME, PROBE_WORKFLOW, Runshed, fallback_words, repos_from
 from ._errors import RunshedError, SettingsError
 from ._http import UrllibHttp
 from ._manifest_page import ManifestPage
 from ._paths import home_dir
 from ._report import Level, Line, Report
 from ._runner import SubprocessRunner
-from ._settings import CONFIG_ENV_VAR, DEFAULTS, HOME_ENV_VAR, Settings, load_settings
+from ._settings import CONFIG_ENV_VAR, DEFAULTS, HOME_ENV_VAR, Settings, load_settings, tables
 
 PROG = "runshed"
 
@@ -51,8 +49,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--version", action="version", version=f"%(prog)s {_version()}")
     sub = p.add_subparsers(dest="command", metavar="<command>", required=True)
 
-    def cmd(name: str, help: str | None) -> argparse.ArgumentParser:
-        kwargs: dict[str, Any] = {"help": help if help is not None else argparse.SUPPRESS}
+    def cmd(name: str, help: str | None, *, listed: bool = True) -> argparse.ArgumentParser:
+        """A command; listed=False leaves it out of --help (it still has its own)."""
+        kwargs: dict[str, Any] = {"help": help if help is not None and listed else argparse.SUPPRESS}
         if help is not None:
             kwargs["description"] = help[0].upper() + help[1:] + "."
         return sub.add_parser(name, **kwargs)
@@ -64,7 +63,7 @@ def build_parser() -> argparse.ArgumentParser:
                    help="for another computer: use the App one of yours made, with a key of this computer's own")
     cmd("setup", "install what this computer needs: for Windows jobs, Windows Sandbox (elevated, once; then reboot) "
                "and the tools; for Linux jobs, the sbx template; for macOS jobs, Tart and its base VM")
-    c = cmd("github", "create runshed's GitHub App in your browser, or store one you have")
+    c = cmd("app", "create runshed's GitHub App in your browser, or store one you have")
     c.add_argument("--app-id", type=int, help="an App you have: its ID")
     c.add_argument("--key", type=Path, metavar="PEM", help="an App you have: a private key for this computer")
     c.add_argument("--name", help="the name the new App is offered under (default: [github] app_name)")
@@ -100,8 +99,10 @@ def build_parser() -> argparse.ArgumentParser:
                    help="a local clone of it, whose workflow files to read (default: this folder)")
     c = cmd("config", "print the settings this tool reads, checked")
     c.add_argument("--json", action="store_true", help="as JSON")
+    # For maintainers, in a checkout (it writes the package's defaults): unlisted, like serve
     c = cmd("pin", "for maintainers: pin each tool's newest release and each base image's newest build, each at "
-                   "least 14 days old, with its sha256 (with GITHUB_TOKEN set, it uses it for GitHub's API)")
+                   "least 14 days old, with its sha256 (with GITHUB_TOKEN set, it uses it for GitHub's API)",
+            listed=False)
     c.add_argument("--dry-run", action="store_true", help="print the pins, don't write them (with --checksums: fail "
                                                           "on each sha256 that isn't its version's)")
     c.add_argument("--checksums", action="store_true", help="keep the versions, and write each tool's sha256 for "
@@ -128,18 +129,16 @@ class Printer:
         print(line.render(), file=self.out, flush=True)
 
 
-def plain(value: Any) -> Any:
-    if is_dataclass(value) and not isinstance(value, type):
-        return {f.name: plain(getattr(value, f.name)) for f in fields(value)}
-    if isinstance(value, Enum):
-        return value.value
-    if isinstance(value, Path):
-        return str(value)
-    if isinstance(value, dict):
-        return {str(k): plain(v) for k, v in value.items()}
-    if isinstance(value, (list, tuple)):
-        return [plain(v) for v in value]
-    return value
+def _print_tables(found: dict[str, Any], out: TextIO, parent: str = "") -> None:
+    """The settings as TOML-like lines: [table] key = value."""
+    values = {k: v for k, v in found.items() if not isinstance(v, dict)}
+    if values and parent:
+        print(f"[{parent}]", file=out)
+    for key, value in values.items():
+        print(f"{key} = {json.dumps(value)}", file=out)
+    for key, value in found.items():
+        if isinstance(value, dict) and key != "files":
+            _print_tables(value, out, f"{parent}.{key}" if parent else key)
 
 
 def _say_settings(settings: Settings, out: TextIO) -> None:
@@ -156,9 +155,9 @@ def _print_status(status: dict[str, Any], out: TextIO) -> None:
     beat = status["heartbeat_seconds_ago"]
     print(f"heartbeat     {f'{beat} s ago' if beat is not None else 'none'} "
           f"(older than {status['stale_seconds']} s: jobs go to GitHub's runners)", file=out)
-    print(f"serves        {', '.join(status['serve'])} jobs of {status['repos_from']}", file=out)
+    print(f"serves        {', '.join(status['systems'])} jobs of {repos_from(status['repos_filter'])}", file=out)
     print(f"repos         {', '.join(status['repos']) or 'none now'}", file=out)
-    print(f"fallback      {status['fallback']}", file=out)
+    print(f"fallback      {fallback_words(status['fallback'])}", file=out)
     for system, why in status["ready"].items():
         print(f"{system:<13} {'ready' if why is None else why}", file=out)
     for slot in status["slots"]:
@@ -167,7 +166,7 @@ def _print_status(status: dict[str, Any], out: TextIO) -> None:
     print(f"log           {status['log']}", file=out)
 
 
-def _github(app: Runshed, args: argparse.Namespace, out: TextIO) -> int:
+def _create_app(app: Runshed, args: argparse.Namespace, out: TextIO) -> int:
     if args.app_id is not None or args.key is not None:
         if args.app_id is None or args.key is None:
             raise SettingsError(["give both --app-id and --key, or neither (to create the App)"])
@@ -182,7 +181,7 @@ def _github(app: Runshed, args: argparse.Namespace, out: TextIO) -> int:
             app_id, install_url = app.app_from_manifest(code)
         except Exception as error:
             raise RunshedError(f"The App was created on GitHub, but taking it over failed ({error}). Delete it "
-                                 "at https://github.com/settings/apps and run runshed github again") from error
+                                 "at https://github.com/settings/apps and run runshed app again") from error
         created.append(app_id)
         return install_url
 
@@ -197,7 +196,7 @@ name ({name}; names are global, so change it there if it's taken) and click Crea
     print(f"""    ok created the App (ID {created[0]}) and stored its key in {app.data_dir}
 Your browser is on its install page now: install it on your account, on the private repos whose jobs should run
 here (and probe_repo); come back to that page to add or remove one. Another computer gets its own key: generate
-one on the App's settings page, then run there: runshed github --app-id {created[0]} --key <file>""", file=out)
+one on the App's settings page, then run there: runshed app --app-id {created[0]} --key <file>""", file=out)
     return 0
 
 
@@ -224,7 +223,7 @@ key. runshed picks up the .pem your browser downloads to {folder}.""", file=out,
             sleep(1)   # the browser may still be writing it
         elif clock() - started > JOIN_WAIT_SECONDS:
             raise RunshedError(f"no .pem came to {folder} within {JOIN_WAIT_SECONDS // 60} minutes: run runshed "
-                               "github --app-id <id> --key <file> with one you have")
+                               "app --app-id <id> --key <file> with one you have")
         else:
             sleep(1)
     print(f"    ok found {key.name}", file=out, flush=True)
@@ -242,7 +241,7 @@ key. runshed picks up the .pem your browser downloads to {folder}.""", file=out,
 
 
 def _init(app: Runshed, out: TextIO, report: Report, *, join: bool = False) -> int:
-    """setup, github, start and test, in order. Each step skips what's done, so it picks up where it stopped.
+    """setup, app, start and test, in order. Each step skips what's done, so it picks up where it stopped.
     join: the App comes from another computer of yours, with a key of this one's own."""
     if app.setup(report, elevate=True, keep_going=True):
         print("\nReboot, then run runshed init again: it picks up from here.", file=out)
@@ -251,7 +250,7 @@ def _init(app: Runshed, out: TextIO, report: Report, *, join: bool = False) -> i
     if _github_store.stored(app.data_dir) is None and join:
         _join(app, out)
     elif _github_store.stored(app.data_dir) is None:
-        _github(app, argparse.Namespace(app_id=None, key=None, name=None), out)
+        _create_app(app, argparse.Namespace(app_id=None, key=None, name=None), out)
     else:
         report.good(f"App {app.github().slug()}, stored in {app.data_dir}")
     if app.running():
@@ -277,11 +276,10 @@ def run(args: argparse.Namespace, out: TextIO, factory: Factory) -> int:
     settings = load_settings(args.config, home)
     if args.command == "config":
         if args.json:
-            print(json.dumps(plain(settings), indent=2), file=out)
+            print(json.dumps(tables(settings), indent=2), file=out)
         else:
             _say_settings(settings, out)
-            for key, value in plain(settings).items():
-                print(f"{key}: {value}", file=out)
+            _print_tables(tables(settings), out)
         return 0
     if args.command not in ("serve", "pin") and not getattr(args, "json", False):
         _say_settings(settings, out)
@@ -294,10 +292,10 @@ def run(args: argparse.Namespace, out: TextIO, factory: Factory) -> int:
         case "setup":
             if app.setup(report):
                 return 0
-            first = "" if _github_store.stored(app.data_dir) else "runshed github (once), then "
+            first = "" if _github_store.stored(app.data_dir) else "runshed app (once), then "
             print(f"Next: {first}runshed start and runshed test", file=out)
-        case "github":
-            return _github(app, args, out)
+        case "app":
+            return _create_app(app, args, out)
         case "start":
             app.start(report)
         case "stop":

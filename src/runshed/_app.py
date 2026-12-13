@@ -10,7 +10,7 @@ import shutil
 import signal
 import sys
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -50,6 +50,22 @@ def host_name(node: str | None = None) -> str:
     return name[:20].strip("-") or "host"
 
 
+def repos_from(repos: Sequence[str]) -> str:
+    """Where the served repos come from, in words. repos: [github] repos, which narrows them ([]: all)."""
+    if not repos:
+        return "the private repos the App is installed on"
+    return f"the private repos the App is installed on, narrowed to {', '.join(repos)} ([github] repos)"
+
+
+def fallback_words(fallback: Mapping[str, bool]) -> str:
+    """Where each system's jobs go while this computer is off, in words. fallback: each system's setting."""
+    go = [system for system, on in fallback.items() if on]
+    wait = [system for system, on in fallback.items() if not on]
+    parts = ([f"{', '.join(go)} jobs go to GitHub's runners"] if go else []) + (
+        [f"{', '.join(wait)} jobs wait for it (fallback = false)"] if wait else [])
+    return "while this computer is off, " + "; ".join(parts)
+
+
 class Runshed:
     def __init__(self, settings: Settings, runner: Runner, http: Http, data_dir: Path, *,
                  platform: str = sys.platform, clock: Callable[[], float] = time.time,
@@ -69,7 +85,7 @@ class Runshed:
     def github(self) -> GitHub:
         app = _github.stored(self.data_dir)
         if app is None:
-            raise SettingsError(["no GitHub App on this computer yet: run runshed github"])
+            raise SettingsError(["no GitHub App on this computer yet: run runshed app"])
         return GitHub(self._http, app, clock=self._clock)
 
     def tools(self) -> Path | None:
@@ -264,10 +280,7 @@ class Runshed:
 
     def repos_from(self) -> str:
         """Where the served repos come from, in words."""
-        if not self.settings.repos:
-            return "the private repos the App is installed on"
-        repos = ", ".join(self.settings.repos)
-        return f"the private repos the App is installed on, narrowed to {repos} ([github] repos)"
+        return repos_from(self.settings.repos)
 
     def _check_heartbeat_cost(self, report: Report, repos: int) -> None:
         """The heartbeat writes to every served repo, for each system, every heartbeat_seconds: past half the App's
@@ -284,13 +297,14 @@ class Runshed:
         else:
             report.good(said)
 
+    def fallback(self) -> dict[str, bool]:
+        """Each served system's fallback setting: True sends its jobs to GitHub's runners while this computer is off,
+        False makes them wait."""
+        return {s.value: self.settings.fallback(s) for s in self.settings.serve}
+
     def fallback_words(self) -> str:
         """Where the served systems' jobs go while this computer is off, in words."""
-        go = [s.value for s in self.settings.serve if self.settings.fallback(s)]
-        wait = [s.value for s in self.settings.serve if not self.settings.fallback(s)]
-        parts = ([f"{', '.join(go)} jobs go to GitHub's runners"] if go else []) + (
-            [f"{', '.join(wait)} jobs wait for it (fallback = false)"] if wait else [])
-        return "while this computer is off, " + "; ".join(parts)
+        return fallback_words(self.fallback())
 
     def _can_start(self) -> dict[System, str]:
         """What start would stop on: no App, or no system ready. Returns why each system that isn't ready isn't: the
@@ -396,11 +410,11 @@ class Runshed:
             "updated_seconds_ago": round(now - updated) if updated else None,
             "heartbeat_seconds_ago": round(now - float(state["last_heartbeat"])) if state.get("last_heartbeat")
             else None,
-            "serve": state.get("serve", [s.value for s in self.settings.serve]),
+            "systems": state.get("serve", [s.value for s in self.settings.serve]),
             "repos": state.get("repos", []) if fresh else [],
-            "repos_from": self.repos_from(),
+            "repos_filter": list(self.settings.repos),
             "ready": state.get("ready", {}),
-            "fallback": self.fallback_words(),
+            "fallback": self.fallback(),
             "stale_seconds": self.settings.stale_seconds,
             "slots": state.get("slots", []),
             "log": str(_service.log_file(folder)),
@@ -590,7 +604,7 @@ class Runshed:
         return jobs
 
     def _test_runner_age(self, report: Report) -> None:
-        pinned = self.settings.windows.runner.version
+        pinned = self.settings.runner_version
         try:
             newer = _pin.newer_runner(self._http, pinned)
         except (GitHubError, NotRunning) as e:
@@ -613,7 +627,7 @@ class Runshed:
     def runner_check(self) -> tuple[float, str] | None:
         """For the service: when it must stop taking jobs because GitHub won't send them to the pinned runner, and
         why; None while the pinned runner is the newest."""
-        newer = _pin.newer_runner(self._http, self.settings.windows.runner.version)
+        newer = _pin.newer_runner(self._http, self.settings.runner_version)
         if newer is None:
             return None
         return newer.stops.timestamp(), (

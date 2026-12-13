@@ -3,16 +3,17 @@ from __future__ import annotations
 import io
 import json
 import os
+import tomllib
 from pathlib import Path
 
 import pytest
 from fakes import FakeHttp, FakeRunner, done, github_http, missing, reply
 
-from runshed import _app, _service, cli
+from runshed import _app, _config, _service, cli
 from runshed._app import Runshed
 from runshed._errors import RunshedError, SettingsError
 from runshed._report import Report
-from runshed._settings import Settings
+from runshed._settings import DEFAULTS, Settings
 
 
 @pytest.fixture(autouse=True)
@@ -42,19 +43,23 @@ def test_help_lists_the_commands_but_not_serve(capsys: pytest.CaptureFixture[str
     with pytest.raises(SystemExit):
         cli.main(["--help"])
     text = capsys.readouterr().out
-    for command in ("setup", "github", "start", "stop", "restart", "status", "test", "config", "pin"):
+    for command in ("init", "setup", "app", "start", "stop", "restart", "status", "test", "repo", "config"):
         assert f"    {command}" in text
-    assert "serve" not in text
+    assert "    serve" not in text and "    pin" not in text
 
 
 def test_config(tmp_path: Path) -> None:
     code, out, _ = run(tmp_path, "config")
     assert code == 0 and f"settings: {(tmp_path / 'data' / 'config.toml').resolve()} on top of " in out
-    assert "repos: ['me/one']" in out
+    assert '[github]\nrepos = ["me/one"]' in out and "[windows.git]\nversion = " in out
     code, out, _ = run(tmp_path, "config", "--json")
     data = json.loads(out)
-    assert data["repos"] == ["me/one"] and data["config"].endswith("config.toml")
-    assert data["defaults"].endswith(str(Path("defaults") / "config.toml"))
+    assert data["github"]["repos"] == ["me/one"] and data["files"]["config"].endswith("config.toml")
+    assert data["files"]["defaults"].endswith(str(Path("defaults") / "config.toml"))
+    # The same names as config.toml: each key the defaults set is there, and nothing else
+    defaults = _config.flatten(tomllib.loads(DEFAULTS.read_text(encoding="utf-8")))
+    shown = _config.flatten({k: v for k, v in data.items() if k != "files"})
+    assert set(shown) == set(defaults)
 
 
 def test_a_named_config_that_isnt_there_fails(tmp_path: Path) -> None:
@@ -69,8 +74,13 @@ def test_status(tmp_path: Path) -> None:
     code, out, _ = run(tmp_path, "status")
     assert code == 0 and "not running" in out and "vm1: busy for me/one" in out and "windows       ready" in out
     assert "fallback      while this computer is off, windows, linux jobs go to GitHub's runners" in out
+    assert "jobs of the private repos the App is installed on, narrowed to me/one ([github] repos)" in out
     code, out, _ = run(tmp_path, "status", "--json")
-    assert json.loads(out)["slots"][0]["name"] == "vm1"
+    data = json.loads(out)
+    assert data["slots"][0]["name"] == "vm1"
+    # Data, not sentences: the text output says these in words
+    assert data["fallback"] == {"windows": True, "linux": True} and data["repos_filter"] == ["me/one"]
+    assert data["systems"] == ["windows", "linux"] and data["stale_seconds"] == 180
 
 
 def test_errors_are_fail_lines(tmp_path: Path) -> None:
@@ -81,9 +91,9 @@ def test_errors_are_fail_lines(tmp_path: Path) -> None:
 def test_github_with_an_app_you_have(tmp_path: Path, pem: str) -> None:
     key = tmp_path / "k.pem"
     key.write_text(pem, encoding="utf-8")
-    code, out, _ = run(tmp_path, "github", "--app-id", "5", "--key", str(key))
+    code, out, _ = run(tmp_path, "app", "--app-id", "5", "--key", str(key))
     assert code == 0 and "stored App runshed (ID 5)" in out
-    code, _, err = run(tmp_path, "github", "--app-id", "5")
+    code, _, err = run(tmp_path, "app", "--app-id", "5")
     assert code == 1 and "both --app-id and --key" in err
 
 
@@ -176,7 +186,7 @@ def test_init_makes_the_app_starts_and_tests_then_says_what_next(tmp_path: Path,
                                                                   monkeypatch: pytest.MonkeyPatch) -> None:
     app = InitApp(tmp_path)
     made: list[str] = []
-    monkeypatch.setattr(cli, "_github", lambda a, args, out: made.append("app") or 0)
+    monkeypatch.setattr(cli, "_create_app", lambda a, args, out: made.append("app") or 0)
     out = io.StringIO()
     assert cli._init(app, out, Report()) == 0   # type: ignore[arg-type]
     assert made == ["app"] and app.steps == ["setup elevate=True keep_going=True", "start", "test"]
@@ -188,7 +198,7 @@ def test_init_run_again_skips_what_is_done(tmp_path: Path, pem: str, monkeypatch
     from runshed import _github
     _github.store(tmp_path, 5, pem)
     app = InitApp(tmp_path, running=True)
-    monkeypatch.setattr(cli, "_github", lambda *_: pytest.fail("the App is there"))
+    monkeypatch.setattr(cli, "_create_app", lambda *_: pytest.fail("the App is there"))
     report = Report()
     assert cli._init(app, io.StringIO(), report) == 0   # type: ignore[arg-type]
     assert app.steps == ["setup elevate=True keep_going=True", "test"]
@@ -261,7 +271,7 @@ def test_join_forgets_a_key_that_isnt_the_apps(tmp_path: Path, pem: str) -> None
 def test_join_waits_for_the_key_then_says_what_else_to_do(tmp_path: Path) -> None:
     downloads = tmp_path / "Downloads"
     downloads.mkdir()
-    with pytest.raises(RunshedError, match="no .pem came to .* within 30 minutes: run runshed github --app-id"):
+    with pytest.raises(RunshedError, match="no .pem came to .* within 30 minutes: run runshed app --app-id"):
         run_join(join_app(tmp_path), downloads, Waiting(downloads, None), "5")
 
 
@@ -276,7 +286,7 @@ def test_init_join_joins_instead_of_making_an_app(tmp_path: Path, monkeypatch: p
     app = InitApp(tmp_path)
     used: list[str] = []
     monkeypatch.setattr(cli, "_join", lambda a, out: used.append("join"))
-    monkeypatch.setattr(cli, "_github", lambda *_: pytest.fail("joining makes no App"))
+    monkeypatch.setattr(cli, "_create_app", lambda *_: pytest.fail("joining makes no App"))
     out = io.StringIO()
     assert cli._init(app, out, Report(), join=True) == 0   # type: ignore[arg-type]
     assert used == ["join"] and "On another computer of yours: runshed init --join." in out.getvalue()

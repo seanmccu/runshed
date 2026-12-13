@@ -12,6 +12,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
+from typing import Any
 
 from . import _config
 from ._config import Key
@@ -147,6 +148,11 @@ class Settings:
         return {System.WINDOWS: self.windows.max, System.LINUX: self.linux.max, System.MACOS: self.macos.max}[system]
 
     @property
+    def runner_version(self) -> str:
+        """[runner] version: one for every system (each system's settings carry its own build's sha256)."""
+        return self.windows.runner.version
+
+    @property
     def stale_seconds(self) -> int:
         """How old this computer's heartbeat may get before the pick job counts it as off."""
         return self.heartbeat_seconds * STALE_BEATS
@@ -159,6 +165,31 @@ class Settings:
     def warm(self, system: System) -> int:
         return {System.WINDOWS: self.windows.warm, System.LINUX: self.linux.warm,
                 System.MACOS: self.macos.warm}[system]
+
+
+def tables(s: Settings) -> dict[str, Any]:
+    """The settings as config.toml lays them out (what config --json prints), with the files they came from: a key
+    has the same name here as in the TOML."""
+    def tool(t: Tool) -> dict[str, str]:
+        return {"version": t.version, "sha256": t.sha256}
+
+    w, lx, m = s.windows, s.linux, s.macos
+    return {
+        "files": {"defaults": str(s.defaults), "config": str(s.config) if s.config else None},
+        "github": {"repos": list(s.repos), "probe_repo": s.probe_repo, "app_name": s.app_name},
+        "service": {"systems": [x.value for x in s.serve], "poll_seconds": s.poll_seconds,
+                    "heartbeat_seconds": s.heartbeat_seconds, "job_timeout_minutes": s.job_timeout_minutes,
+                    "idle_minutes": s.idle_minutes},
+        "runner": {"version": w.runner.version, "win_x64_sha256": w.runner.sha256,
+                   "linux_x64_sha256": lx.runner.sha256, "osx_arm64_sha256": m.runner.sha256},
+        "linux": {"max": lx.max, "fallback": lx.fallback, "warm": lx.warm, "memory_mb": lx.memory_mb, "cpus": lx.cpus,
+                  "image": lx.base_image, "sbx": {"version": lx.sbx_version}, "shellcheck": tool(lx.shellcheck)},
+        "macos": {"max": m.max, "fallback": m.fallback, "warm": m.warm, "memory_mb": m.memory_mb, "cpus": m.cpus,
+                  "dns": list(m.dns), "image": m.base_image, "tart": tool(m.tart), "softnet": tool(m.softnet)},
+        "windows": {"fallback": w.fallback, "warm": w.warm, "memory_mb": w.memory_mb, "dns": list(w.dns),
+                    "git": tool(w.git), "pwsh": tool(w.pwsh), "uv": tool(w.uv), "node": tool(w.node),
+                    "nuget_provider": tool(w.nuget)},
+    }
 
 
 def _tool(v: _config.Values, name: str, table: str, sha: str = "sha256") -> Tool:

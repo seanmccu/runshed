@@ -143,7 +143,7 @@ PICK_JOB = """\
     permissions:
       pull-requests: write   # a comment when jobs fall back to GitHub's runners; leave it out for none
     with:
-      seen: ${{{{ toJSON(vars) }}}}"""
+      vars: ${{{{ toJSON(vars) }}}}"""
 
 
 def changes(found: list[Job], uses: str) -> str:

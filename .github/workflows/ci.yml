@@ -84,8 +84,8 @@ jobs:
     permissions:
       pull-requests: write
     with:
-      seen: ${{ format('{{"RUNSHED_WINDOWS_SEEN":"{0}","RUNSHED_LINUX_SEEN":"{0}"}}', needs.clock.outputs.now) }}
-      stale-seconds: 3600  # the clock's time stays fresh while the jobs before it queue
+      # A stale limit of an hour: the clock's time stays fresh while the jobs before it queue
+      vars: ${{ format('{{"RUNSHED_WINDOWS_SEEN":"{0}","RUNSHED_LINUX_SEEN":"{0}","RUNSHED_WINDOWS_STALE_SECONDS":"3600","RUNSHED_LINUX_STALE_SECONDS":"3600"}}', needs.clock.outputs.now) }}
 
   pick-fresh-check:
     name: Pick workflow (fresh, no comment)
@@ -118,7 +118,8 @@ jobs:
       pull-requests: write
     with:
       # Windows: a heartbeat from 1970, but a stale limit (RUNSHED_WINDOWS_STALE_SECONDS) that keeps it fresh
-      seen: '{"RUNSHED_WINDOWS_SEEN":"1000","RUNSHED_WINDOWS_STALE_SECONDS":"9999999999","RUNSHED_LINUX_SEEN":"1000","RUNSHED_MACOS_SEEN":"1000","RUNSHED_MACOS_FALLBACK":"false","RUNSHED_LINUX_FALLBACK":"true"}'
+      linux-hosted: ubuntu-24.04   # passed through as the Linux fallback
+      vars: '{"RUNSHED_WINDOWS_SEEN":"1000","RUNSHED_WINDOWS_STALE_SECONDS":"9999999999","RUNSHED_LINUX_SEEN":"1000","RUNSHED_MACOS_SEEN":"1000","RUNSHED_MACOS_FALLBACK":"false","RUNSHED_LINUX_FALLBACK":"true"}'
 
   pick-check:
     name: Pick workflow (outputs)
@@ -156,8 +157,8 @@ jobs:
     permissions:
       pull-requests: write
     with:
-      seen: ${{ format('{{"RUNSHED_WINDOWS_SEEN":"{0}","RUNSHED_LINUX_SEEN":"{0}"}}', needs.clock.outputs.now) }}
-      stale-seconds: 3600  # the clock's time stays fresh while the jobs before it queue
+      # A stale limit of an hour: the clock's time stays fresh while the jobs before it queue
+      vars: ${{ format('{{"RUNSHED_WINDOWS_SEEN":"{0}","RUNSHED_LINUX_SEEN":"{0}","RUNSHED_WINDOWS_STALE_SECONDS":"3600","RUNSHED_LINUX_STALE_SECONDS":"3600"}}', needs.clock.outputs.now) }}
 
   pick-back-check:
     name: Pick workflow (back, comment edited)
