@@ -46,7 +46,8 @@ Loosening any of these needs the owner's OK, said in the commit and the README.
   Python API is internal. A change to a command, a switch or `--json` output is called out in the PR and the README.
 - Only `cli.py` prints, reads the terminal or exits. Programs and HTTP go through the `Runner` and `Http` a class is
   given, so tests pass fakes. Tests never reach GitHub or start a VM.
-- Each system is a `Backend` (`src/runshed/_fleet.py`): boot, run, destroy. The core knows nothing about VMs.
+- Each system is a `Backend` (`src/runshed/_fleet.py`): ready, boot, run, probe, destroy. Its module
+  (`_windows.py`, `_linux.py`, `_macos.py`) also has its `setup`. The core knows nothing about VMs.
 - What runs inside a VM lives in `src/runshed/payload/`. The Windows bootstrap is Windows PowerShell 5.1, ASCII,
   CRLF: Windows Sandbox has nothing else. The Linux template's `build.sh` is bash with LF; it checks each download
   against a pin passed to it, and a change to it means a new template (its hash is in the template's tag).

@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 from fakes import FakeHttp, FakeRunner, done, github_http, missing, reply
 
-from runshed import _app, _config, _service, cli
+from runshed import _config, _service, _windows, cli
 from runshed._app import Runshed
 from runshed._errors import RunshedError, SettingsError
 from runshed._report import Report
@@ -98,7 +98,7 @@ def test_github_with_an_app_you_have(tmp_path: Path, pem: str) -> None:
 
 
 def test_setup_and_its_next_step(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(_app, "CLASSIC_SANDBOX", tmp_path / "no-such.exe")
+    monkeypatch.setattr(_windows, "CLASSIC_SANDBOX", tmp_path / "no-such.exe")
     runner = FakeRunner().on(["wsb"], missing("wsb")).on(["powershell.exe"], done("True"))
     code, out, _ = run(tmp_path, "setup", runner=runner)
     assert code == 0 and "reboot" in out

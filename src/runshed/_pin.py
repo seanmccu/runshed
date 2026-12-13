@@ -13,9 +13,11 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from . import _config
-from ._config import Key
+from ._config import Key, dotted
 from ._errors import GitHubError, SettingsError
 from ._http import Http
+from ._report import Report
+from ._settings import Settings
 from ._tools import git_asset_version
 
 MIN_AGE = timedelta(days=14)
@@ -263,3 +265,51 @@ def write_image(config: Path, pin: ImagePin, key: Key = BASE_IMAGE_KEY) -> list[
 
 def now() -> datetime:
     return datetime.now(UTC)
+
+
+# ---- runshed pin ----
+
+def pin(http: Http, settings: Settings, config: Path, *, dry_run: bool, report: Report) -> None:
+    """Writes the newest pins into config (runshed pin): each tool's newest release and each base image's newest
+    build, each at least MIN_AGE old."""
+    report.section("Pins")
+    pins = [newest(http, tool, now()) for tool in TOOLS]
+    for p in pins:
+        report.say(f"{dotted(p.tool.version_key)} = {p.version} ({p.published:%Y-%m-%d})")
+    image = newest_image(http, settings.linux.base_image, now())
+    report.say(f"{dotted(BASE_IMAGE_KEY)} = {image.image} ({image.tag}, {image.published:%Y-%m-%d})")
+    macos = newest_tart_image(http, settings.macos.base_image, now())
+    if macos is None:
+        report.say(f"{dotted(MACOS_IMAGE_KEY)}: kept; its latest build is under {MIN_AGE.days} "
+                   "days old")
+    else:
+        report.say(f"{dotted(MACOS_IMAGE_KEY)} = {macos.image} ({macos.published:%Y-%m-%d})")
+    if dry_run:
+        return
+    changed = write(config, pins) + write_image(config, image)
+    if macos is not None:
+        changed += write_image(config, macos, MACOS_IMAGE_KEY)
+    report.good(f"wrote {len(changed)} changes to {config}" if changed else "already current")
+    for change in changed:
+        report.say(f"changed {change}")
+
+
+
+def checksums(http: Http, config: Path, *, dry_run: bool, report: Report) -> None:
+    """Renovate changes a tool's version and not its sha256: this writes the sha256 GitHub publishes for the
+    version pinned. A dry run fails on each one that isn't its version's (CI's check)."""
+    report.section("Checksums")
+    pinned = read(config)
+    pins = [release_of(http, tool, str(pinned.get(tool.version_key, ""))) for tool in TOOLS]
+    wrong = [p for p in pins if pinned.get(p.tool.sha_key) != p.sha256]
+    if dry_run:
+        for p in wrong:
+            report.bad(f"{dotted(p.tool.sha_key)} isn't {p.tool.repo} {p.version}'s: run runshed pin "
+                       "--checksums and commit the defaults")
+        if not wrong:
+            report.good(f"each of the {len(pins)} sha256s is its version's")
+        return
+    changed = write(config, pins)
+    report.good(f"wrote {len(changed)} sha256s to {config}" if changed else "each sha256 is its version's")
+    for change in changed:
+        report.say(f"changed {change}")
