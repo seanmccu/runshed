@@ -444,6 +444,103 @@ def test_start_with_no_repos_yet_says_where_to_add_them(tmp_path: Path, pem: str
     assert [t for t in texts(report, Level.WARN) if "install the App on your private repos" in t]
 
 
+def clone(tmp_path: Path, workflow: str) -> tuple[Path, FakeRunner]:
+    folder = tmp_path / "clone"
+    (folder / ".github" / "workflows").mkdir(parents=True)
+    (folder / ".github" / "workflows" / "ci.yml").write_text(workflow, encoding="utf-8")
+    runner = FakeRunner().on(["git", "-C", str(folder), "remote", "-v"],
+                             done("origin\thttps://github.com/me/one.git (fetch)\n"))
+    return folder, runner
+
+
+PICKED = ("jobs:\n  pick:\n    uses: seanmccu/runshed/.github/workflows/pick.yml@abc\n"
+          "  test:\n    needs: pick\n    runs-on: ${{ fromJSON(needs.pick.outputs.linux) }}\n"
+          "  gate:\n    runs-on: ubuntu-latest\n")
+
+
+def test_repo_check_passes_a_repo_set_up_to_run_here(tmp_path: Path, pem: str) -> None:
+    _github.store(tmp_path, 5, pem)
+    folder, runner = clone(tmp_path, PICKED)
+    report = Report()
+    make(tmp_path, runner).repo_check(report, "ME/one", folder)
+    assert report.ok, texts(report, Level.FAIL)
+    assert texts(report, Level.OK) == ["me/one: private, and served here",
+                                       "the pick workflow (seanmccu/runshed) is public: any repo can call it",
+                                       "ci.yml: pick is the pick job", "ci.yml: test runs where the pick job says"]
+    assert "ci.yml: gate always runs on GitHub's runners (ubuntu-latest)" in texts(report)
+
+
+@pytest.mark.parametrize(("listed", "settings", "expected"), [
+    ([], None, "me/one: the App isn't installed on it (or it's archived, or not there): install it from "
+               "https://github.com/apps/runshed/installations/new"),
+    ([{"full_name": "me/one", "private": False}], None, "me/one is public: runshed never serves it"),
+    ([{"full_name": "me/one", "private": True}], "me/two",
+     "me/one isn't in [github] repos, which narrows the repos served here"),
+])
+def test_repo_check_says_why_a_repo_isnt_served(tmp_path: Path, pem: str, listed: list[dict[str, object]],
+                                                settings: str | None, expected: str) -> None:
+    _github.store(tmp_path, 5, pem)
+    folder, runner = clone(tmp_path, PICKED)
+    http = github_http().on("GET", r"/installation/repositories\?", reply(200, {"repositories": listed}))
+    report = Report()
+    chosen = make_settings(RUNSHED_GITHUB_REPOS=settings) if settings else None
+    make(tmp_path, runner, http, chosen).repo_check(report, "me/one", folder)
+    assert [t for t in texts(report, Level.FAIL) if t.startswith(expected)]
+
+
+def test_repo_check_fails_without_a_pick_job_and_warns_on_other_runners(tmp_path: Path, pem: str) -> None:
+    _github.store(tmp_path, 5, pem)
+    folder, runner = clone(tmp_path, "jobs:\n  old:\n    runs-on: [self-hosted, ci-runners-linux]\n")
+    report = Report()
+    make(tmp_path, runner).repo_check(report, "me/one", folder)
+    assert texts(report, Level.FAIL) == ["no workflow calls the pick job, so every job runs on GitHub's runners: "
+                                         "runshed repo add me/one prints what to add"]
+    assert texts(report, Level.WARN) == ["ci.yml: old always waits for a self-hosted runner that isn't runshed's "
+                                         "([self-hosted, ci-runners-linux])"]
+
+
+def test_repo_check_skips_workflows_outside_a_clone_of_the_repo(tmp_path: Path, pem: str) -> None:
+    _github.store(tmp_path, 5, pem)
+    folder, _ = clone(tmp_path, PICKED)
+    other = FakeRunner().on(["git"], done("origin\thttps://github.com/me/two.git (fetch)\n"))
+    report = Report()
+    make(tmp_path, other).repo_check(report, "me/one", folder)
+    assert report.ok and texts(report, Level.WARN) == [
+        f"workflows not checked: {folder} isn't a clone of me/one (run it in one, or give --path)"]
+    report = Report()
+    make(tmp_path, FakeRunner().on(["git"], missing("git"))).repo_check(report, "me/one", folder)
+    assert [t for t in texts(report, Level.WARN) if t.startswith("workflows not checked: git isn't there")]
+
+
+@pytest.mark.parametrize(("pick", "access", "owner", "expected"), [
+    ({"private": True}, {"access_level": "user"}, "seanmccu", (Level.OK, "seanmccu's private repos can call")),
+    ({"private": True}, {"access_level": "none"}, "seanmccu", (Level.FAIL, "seanmccu's other private repos can't")),
+    ({"private": True}, None, "seanmccu", (Level.FAIL, "seanmccu's other private repos can't")),
+    (None, None, "me", (Level.FAIL, "the pick workflow (seanmccu/runshed) is private: me's repos can't call it")),
+])
+def test_the_pick_workflow_can_be_called_while_private_only_by_its_owners_repos(
+        tmp_path: Path, pem: str, pick: dict[str, object] | None, access: dict[str, object] | None, owner: str,
+        expected: tuple[Level, str]) -> None:
+    _github.store(tmp_path, 5, pem)
+    http = github_http()
+    http.on("GET", r"/repos/seanmccu/runshed$", reply(200, pick) if pick else reply(404))
+    http.on("GET", r"/repos/seanmccu/runshed/actions/permissions/access$",
+            reply(200, access) if access else reply(403))
+    report = Report()
+    make(tmp_path, FakeRunner().on(["git"], done("")), http).repo_check(report, f"{owner}/one", tmp_path)
+    assert [t for t in texts(report, expected[0]) if t.startswith(expected[1])]
+
+
+def test_test_checks_the_pick_workflow_for_each_owner_served(tmp_path: Path, pem: str) -> None:
+    _github.store(tmp_path, 5, pem)
+    http = probe_http()
+    http.on("GET", r"/installation/repositories\?", reply(200, {"repositories": [
+        {"full_name": "me/one", "private": True}, {"full_name": "Me/two", "private": True}]}))
+    report = Report()
+    make(tmp_path, FakeRunner(), http).test(report, probe=False)
+    assert texts(report, Level.OK).count("the pick workflow (seanmccu/runshed) is public: any repo can call it") == 1
+
+
 def test_pin_writes_the_newest_pins(tmp_path: Path) -> None:
     sha = "c" * 64
     http = FakeHttp()
