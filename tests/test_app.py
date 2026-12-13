@@ -118,7 +118,7 @@ def test_start_on_a_mac_loads_the_launch_agent(tmp_path: Path, pem: str, monkeyp
     clock = Clock()
     app = make(tmp_path, vms.runner, settings=make_settings(platform="darwin"), platform="darwin", clock=clock)
     clock.on_sleep.append(lambda: _service.write_state(tmp_path, {"running": True, "updated": clock.now,
-                                                                  "serve": ["macos"]}))
+                                                                  "serve": ["macos"], "repos": ["me/one", "me/two"]}))
     report = Report()
     app.start(report)
     plist = tmp_path / "home" / "Library" / "LaunchAgents" / "runshed.plist"
@@ -217,9 +217,7 @@ def test_serve_runs_ticks_writes_state_and_stops_cleanly(tmp_path: Path, pem: st
     assert "serving windows jobs" in _service.log_file(tmp_path).read_text(encoding="utf-8")
 
 
-def test_start_needs_repos_the_app_and_the_tools(tmp_path: Path, pem: str) -> None:
-    with pytest.raises(SettingsError, match=r"\[github\] repos is empty"):
-        make(tmp_path, settings=make_settings(RUNSHED_GITHUB_REPOS="")).start(Report())
+def test_start_needs_the_app_and_the_tools(tmp_path: Path, pem: str) -> None:
     with pytest.raises(SettingsError, match="runshed github"):
         make(tmp_path).start(Report())
     _github.store(tmp_path, 5, pem)
@@ -400,8 +398,8 @@ def test_test_reports_what_is_wrong(tmp_path: Path, pem: str) -> None:
     _github.store(tmp_path, 5, pem)
     http = probe_http()
     http.on("GET", r"/app$", reply(200, {"slug": "x", "permissions": {"administration": "read"}}))
-    http.on("GET", r"/repos/me/one$", reply(200, {"private": False}))
-    http.on("GET", r"/repos/me/two$", reply(404))
+    http.on("GET", r"/installation/repositories\?", reply(200, {"repositories": [
+        {"full_name": "me/one", "private": False}]}))
     http.on("GET", r"api\.github\.com/repos/actions/runner/releases", reply(200, [
         {"tag_name": "v2.400.0", "published_at": "2026-09-01T00:00:00Z"}]))
     clock = Clock()
@@ -409,10 +407,41 @@ def test_test_reports_what_is_wrong(tmp_path: Path, pem: str) -> None:
     report = Report()
     make(tmp_path, FakeRunner().on(["wsb"], missing("wsb")), http, clock=clock).test(report)
     failed = " | ".join(texts(report, Level.FAIL))
-    for expected in ("needs administration: write", "me/one is public", "me/two:", "after 63 days",
-                     "isn't turned on", "isn't running"):
+    for expected in ("needs administration: write", "me/one is public",
+                     "me/two is in [github] repos, but the App isn't installed on it: "
+                     "https://github.com/apps/x/installations/new",
+                     "no repos to serve", "after 63 days", "isn't turned on", "isn't running"):
         assert expected in failed
     assert "[github] probe_repo is empty: no job was run" in texts(report, Level.WARN)
+
+
+def test_test_serves_every_private_repo_the_app_is_installed_on(tmp_path: Path, pem: str) -> None:
+    _github.store(tmp_path, 5, pem)
+    http = probe_http()
+    http.on("GET", r"/installation/repositories\?", reply(200, {"repositories": [
+        {"full_name": "me/one", "private": True}, {"full_name": "me/open", "private": False}]}))
+    report = Report()
+    settings = make_settings(RUNSHED_GITHUB_REPOS="")
+    make(tmp_path, FakeRunner(), http, settings).test(report, probe=False)
+    assert "serves windows jobs of the private repos the App is installed on" in texts(report, Level.OK)
+    assert "me/one: private, and the App can manage its runners" in texts(report, Level.OK)
+    assert "App runshed; pick its repos at https://github.com/apps/runshed/installations/new" in texts(report, Level.OK)
+    # Installed on all repos, a public one is only skipped: it's not a mistake to fix
+    assert "me/open is public: runshed never serves it" in texts(report, Level.WARN)
+    assert not [t for t in texts(report, Level.FAIL) if "me/" in t or "no repos" in t]
+
+
+def test_start_with_no_repos_yet_says_where_to_add_them(tmp_path: Path, pem: str) -> None:
+    _github.store(tmp_path, 5, pem)
+    settings, http = with_tools(tmp_path)
+    clock = Clock()
+    make(tmp_path, http=http, settings=settings, clock=clock).setup(Report())
+    clock.on_sleep.append(lambda: _service.write_state(tmp_path, {"running": True, "updated": clock.now,
+                                                                  "serve": ["windows"], "repos": []}))
+    report = Report()
+    make(tmp_path, FakeRunner(), http, settings, clock=clock).start(report)
+    assert "serving windows jobs of 0 repos (scheduled task runshed, at your sign-in)" in texts(report, Level.OK)
+    assert [t for t in texts(report, Level.WARN) if "install the App on your private repos" in t]
 
 
 def test_pin_writes_the_newest_pins(tmp_path: Path) -> None:
@@ -484,7 +513,8 @@ def test_restart_stops_then_starts(tmp_path: Path, pem: str) -> None:
             _service.stop_file(tmp_path).unlink()
             _service.write_state(tmp_path, {"running": False})
         else:
-            _service.write_state(tmp_path, {"running": True, "updated": clock.now, "serve": ["windows"]})
+            _service.write_state(tmp_path, {"running": True, "updated": clock.now, "serve": ["windows"],
+                                            "repos": ["me/one", "me/two"]})
     clock.on_sleep.append(service)
     report = Report()
     make(tmp_path, FakeRunner(), http, settings, clock=clock).restart(report)

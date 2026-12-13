@@ -13,8 +13,8 @@ Why it works this way, and the decisions behind it, are in [docs/design.md](docs
 
 ## How it works
 
-1. **The service** (`runshed serve`, started at your sign-in) looks for queued jobs in the repos it serves every
-   15 seconds.
+1. **The service** (`runshed serve`, started at your sign-in) looks for queued jobs every 15 seconds in the repos it
+   serves: the private repos the App is installed on, listed again every 5 minutes.
 2. **A single-use runner per job:** for each job whose `runs-on` is `[self-hosted, runshed-<system>]`, it:
    - asks GitHub for a just-in-time runner config, good for one runner and one job;
    - starts a fresh VM;
@@ -78,8 +78,9 @@ CI runs code from pull requests, some written by agents. So:
     to reach the Mac.
 - **The stack on the PC** listens on localhost only, which no VM can reach.
 - **Never a public repo.** The service skips one, and `test` fails on it.
-- **No secrets** but the job's `GITHUB_TOKEN`. Don't give these repos Actions secrets: a job sees them. The probe
-  workflow checks this.
+- **No secrets** but the job's `GITHUB_TOKEN`. Don't install the App on a repo whose workflows use secrets (Actions,
+  environment or Dependabot secrets): its jobs would bring them onto your machine. runshed doesn't check this. The
+  probe workflow checks that its own job sees none.
 - **Limits.**
   - Windows Sandbox has no network allowlist, only on or off: a Windows job reaches the whole internet. So does a
     macOS job: softnet filters by address, not by site name.
@@ -100,7 +101,7 @@ service's state and log. Secrets are files only you can read there, not in a key
 ```powershell
 uv tool install git+https://github.com/seanmccu/runshed@v0.6.0
 runshed setup      # elevated the first time: turns on Windows Sandbox; then reboot and run it again
-runshed github     # once: creates the App in your browser; install it on the repos to serve
+runshed github     # once: creates the App in your browser; install it on the private repos to serve
 runshed start      # the scheduled task "runshed", at your sign-in, started now
 runshed test       # settings, App, repos, this computer, and the probe workflow
 ```
@@ -148,9 +149,11 @@ where you like (the owner keeps it in a settings repo) and copy it in. For examp
 
 ```toml
 [github]
-repos = ["you/repo-a", "you/repo-b"]
 probe_repo = "you/runshed-probe"
 ```
+
+Which repos it serves is where the App is installed, not a setting: each private repo it's installed on. `[github]
+repos` narrows that, for a computer that should serve only some of them.
 
 `--config <file>` or `RUNSHED_CONFIG` reads another file instead, which must exist; `start` hands it to the service
 on its command line, since the service gets no terminal's environment. One setting can also come from a variable,
@@ -198,7 +201,8 @@ while no job runs, on each machine.
 
 ## Using it in a repo
 
-1. Install the App on the repo, and add it to `[github] repos`.
+1. Install the App on the repo, from its install page (`runshed test` prints the link). The service serves it within
+   5 minutes, with no restart.
 2. Allow other private repos of yours to call this repo's workflows: Settings, Actions, General, Access,
    "Accessible from repositories owned by the user".
 3. In the repo's workflows, add the pick job and take each job's `runs-on` from it:
@@ -267,7 +271,7 @@ The main ones:
 
 | Setting | Default | What |
 |---|---|---|
-| `[github] repos` | empty | the private repos to serve |
+| `[github] repos` | empty: all | narrows the private repos the App is installed on to these |
 | `[github] probe_repo` | empty | where the probe workflow is |
 | `[github] app_name` | runshed | the App's name, for `github` |
 | `[service] systems` | empty: all it can | the systems this computer serves (`windows`, `linux` on Windows, `macos` on a Mac) |
