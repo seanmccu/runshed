@@ -7,6 +7,7 @@ import json
 import os
 import re
 import sys
+import time
 import webbrowser
 from collections.abc import Callable, Sequence
 from dataclasses import fields, is_dataclass
@@ -56,8 +57,11 @@ def build_parser() -> argparse.ArgumentParser:
             kwargs["description"] = help[0].upper() + help[1:] + "."
         return sub.add_parser(name, **kwargs)
 
-    cmd("init", "set this computer up, start to end: setup (asking for the rights it needs), the GitHub App in your "
-              "browser, start and test; run it again after the reboot it asks for, or to pick up where it stopped")
+    c = cmd("init", "set this computer up, start to end: setup (asking for the rights it needs), the GitHub App in "
+                    "your browser, start and test; run it again after the reboot it asks for, or to pick up where it "
+                    "stopped")
+    c.add_argument("--join", action="store_true",
+                   help="for another computer: use the App one of yours made, with a key of this computer's own")
     cmd("setup", "install what this computer needs: for Windows jobs, Windows Sandbox (elevated, once; then reboot) "
                "and the tools; for Linux jobs, the sbx template; for macOS jobs, Tart and its base VM")
     c = cmd("github", "create runshed's GitHub App in your browser, or store one you have")
@@ -196,13 +200,56 @@ one on the App's settings page, then run there: runshed github --app-id {created
     return 0
 
 
-def _init(app: Runshed, out: TextIO, report: Report) -> int:
-    """setup, github, start and test, in order. Each step skips what's done, so it picks up where it stopped."""
+APPS_URL = "https://github.com/settings/apps"
+JOIN_WAIT_SECONDS = 30 * 60
+
+
+def _join(app: Runshed, out: TextIO, *, ask: Callable[[str], str] = input,
+          downloads: Path | None = None, open_url: Callable[[str], object] = webbrowser.open,
+          clock: Callable[[], float] = time.time, sleep: Callable[[float], None] = time.sleep) -> None:
+    """Gives this computer its own key of an App another computer made. GitHub makes a key only in the browser, so
+    this opens the page, picks up the .pem it downloads, stores it, checks it, and deletes the download."""
+    folder = downloads or Path.home() / "Downloads"
+    started = clock()
+    print(f"""This computer uses the App one of your other computers made, with a key of its own. Your browser opens
+GitHub's list of your Apps ({APPS_URL}): open runshed's App, and under Private keys click Generate a private
+key. runshed picks up the .pem your browser downloads to {folder}.""", file=out, flush=True)
+    open_url(APPS_URL)
+    key: Path | None = None
+    while key is None:
+        found = [p for p in folder.glob("*.pem") if p.is_file() and p.stat().st_mtime >= started - 2]
+        if found:
+            key = max(found, key=lambda p: p.stat().st_mtime)
+            sleep(1)   # the browser may still be writing it
+        elif clock() - started > JOIN_WAIT_SECONDS:
+            raise RunshedError(f"no .pem came to {folder} within {JOIN_WAIT_SECONDS // 60} minutes: run runshed "
+                               "github --app-id <id> --key <file> with one you have")
+        else:
+            sleep(1)
+    print(f"    ok found {key.name}", file=out, flush=True)
+    text = ask("The App's ID (on the same page, under About): ").strip()
+    if not text.isdigit():
+        raise SettingsError([f"'{text}' isn't an App ID: it's a number, on the App's page under About"])
+    try:
+        slug = app.connect_app(int(text), key)
+    except RunshedError:
+        _github_store.forget(app.data_dir)
+        raise
+    key.unlink(missing_ok=True)
+    print(f"    ok stored this computer's key of App {slug} (ID {text}) in {app.data_dir}, and deleted the download",
+          file=out)
+
+
+def _init(app: Runshed, out: TextIO, report: Report, *, join: bool = False) -> int:
+    """setup, github, start and test, in order. Each step skips what's done, so it picks up where it stopped.
+    join: the App comes from another computer of yours, with a key of this one's own."""
     if app.setup(report, elevate=True, keep_going=True):
         print("\nReboot, then run runshed init again: it picks up from here.", file=out)
         return 0
     report.section("GitHub App")
-    if _github_store.stored(app.data_dir) is None:
+    if _github_store.stored(app.data_dir) is None and join:
+        _join(app, out)
+    elif _github_store.stored(app.data_dir) is None:
         _github(app, argparse.Namespace(app_id=None, key=None, name=None), out)
     else:
         report.good(f"App {app.github().slug()}, stored in {app.data_dir}")
@@ -216,7 +263,8 @@ def _init(app: Runshed, out: TextIO, report: Report) -> int:
     print(f"""
 Next, for each private repo whose jobs should run here:
   1. Install the App on it: {_github_store.install_url(slug)}
-  2. In a clone of it: runshed repo add <owner/name>, and paste in what it prints.""", file=out)
+  2. In a clone of it: runshed repo add <owner/name>, and paste in what it prints.
+On another computer of yours: runshed init --join.""", file=out)
     return 0 if report.ok else 1
 
 
@@ -241,7 +289,7 @@ def run(args: argparse.Namespace, out: TextIO, factory: Factory) -> int:
     report = Report(show)
     match args.command:
         case "init":
-            return _init(app, out, report)
+            return _init(app, out, report, join=args.join)
         case "setup":
             if app.setup(report):
                 return 0
