@@ -3,11 +3,11 @@
 Runs the GitHub Actions jobs of your private repos on your own machines instead of GitHub's paid runners, each job in
 a fresh VM that is deleted afterwards. When a machine is off or asleep, jobs fall back to GitHub's runners.
 
-| System | Where | Isolated by | Status |
-|---|---|---|---|
-| Windows | Windows 11 Pro PC | Windows Sandbox: a throwaway VM per job | since 0.1.0 |
-| Linux | the same PC | Docker Sandboxes (sbx): a microVM per job | since 0.2.0 |
-| macOS | a Mac with Apple silicon | Tart: a clone of a base VM per job | since 0.3.0 |
+| System | Where | Isolated by |
+|---|---|---|
+| Windows | Windows 11 Pro PC | Windows Sandbox: a throwaway VM per job |
+| Linux | the same PC | Docker Sandboxes (sbx): a microVM per job |
+| macOS | a Mac with Apple silicon | Tart: a clone of a base VM per job |
 
 Why it works this way, and the decisions behind it, are in [docs/design.md](docs/design.md).
 
@@ -176,10 +176,10 @@ If an install already failed with "Access is denied" (the `runshed` command is g
 the service by hand, `New-Item "$HOME\.runshed\stop-requested" -ItemType File`, wait 15 seconds, then
 install and start again.
 
-**From ci-runners (0.5) to runshed (0.6)** everything is renamed: the command, the home folder (`~/.ci-runners` to
-`~/.runshed`), the variables (`CI_RUNNERS_*` to `RUNSHED_*`), the scheduled task or LaunchAgent, the runner labels
-(`runshed-<system>`) and the heartbeat variables (`RUNSHED_<SYSTEM>_SEEN`). There is no migration code: move by hand
-while no job runs, on each machine.
+**From ci-runners to runshed** (its last version was 0.5.1; runshed starts again at 0.1.0) everything is renamed: the
+command, the home folder (`~/.ci-runners` to `~/.runshed`), the variables (`CI_RUNNERS_*` to `RUNSHED_*`), the scheduled
+task or LaunchAgent, the runner labels (`runshed-<system>`) and the heartbeat variables (`RUNSHED_<SYSTEM>_SEEN`). There
+is no migration code: move by hand while no job runs, on each machine.
 
 1. `ci-runners status`: no VM busy. Then `ci-runners stop`.
 2. Take out the old service, so it doesn't start again at sign-in: on Windows

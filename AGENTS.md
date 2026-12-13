@@ -84,7 +84,7 @@ attribution anywhere: no `Co-Authored-By` trailer on a commit and no "Generated 
 branch's commits too, since a squash merge copies them. `.claude/settings.json` turns Claude Code's attribution off.
 
 A release bumps the version in its own commit, whose subject starts with the version (`pyproject.toml`, `uv.lock`
-and the README's install lines). Bump the patch (0.5.0 to 0.5.1) by default, and the minor (0.5.0 to 0.6.0) only for
+and the README's install lines). Bump the patch (0.1.0 to 0.1.1) by default, and the minor (0.1.0 to 0.2.0) only for
 a change to the public interface: a command, a switch or `--json` output. The owner tags it `v<version>` on `main`.
 Publishing it to PyPI is a separate step, since it makes the code public there: the owner runs `publish.yml` by hand
 on that tag (Trusted Publishing, no token).

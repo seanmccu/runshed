@@ -127,13 +127,13 @@ job can't be moved once it's queued, so where it runs is chosen before it's queu
   about one `ubuntu-slim` minute ($0.002) a workflow run, and 10 to 20 seconds before the real jobs are queued.
 - **Why not simpler:** a flag the service clears on a clean stop is free, but it stays set after a crash, a power
   cut or a sleep, and jobs then wait.
-- **A Mac going to sleep** (0.3.0) sets its heartbeat to 0 first, from macOS's sleep notice, so new jobs go to
-  GitHub's runners at once. While a job runs, it keeps the Mac from idling to sleep; a closed lid still sleeps it.
+- **A Mac going to sleep** (ci-runners 0.3.0) sets its heartbeat to 0 first, from macOS's sleep notice, so new jobs go
+  to GitHub's runners at once. While a job runs, it keeps the Mac from idling to sleep; a closed lid still sleeps it.
 - **A job already queued** for a machine that then went quiet would wait up to 24 hours, when GitHub fails it.
-  From 0.3.0, any machine's service moves such a job: after 5 minutes, it cancels the job's run and re-runs all of
+  From ci-runners 0.3.0, any machine's service moves such a job: after 5 minutes, it cancels the job's run and re-runs all of
   it, and the pick job sends it to GitHub's runner. All of it, because "re-run failed jobs" would reuse the pick
   job's old answer. With no other machine running, the job waits for its own.
-- **A fallback is said on the PR** (0.5.0), since it costs paid minutes and was only in the pick job's
+- **A fallback is said on the PR** (ci-runners 0.5.0), since it costs paid minutes and was only in the pick job's
   log. The pick job says it, not the service: a fallback usually means the service is off. One comment per PR,
   found again by a hidden marker and edited on later runs, including when the jobs are back. It covers only the
   systems the repo has a heartbeat variable for, so a Linux-only repo isn't told about macOS. A push without a PR
@@ -192,7 +192,7 @@ name). It's built like the owner's other Python projects: a typed Python package
 programs and HTTP behind classes that tests replace with fakes. Its own CI runs on GitHub's runners, so a broken
 runner can't block its own fix.
 
-**The name and the move** (0.6.0, decided 2026-12-13). It was ci-runners until 0.5.1: a generic name (23 public
+**The name and the move** (decided 2026-12-13). It was ci-runners until 0.5.1: a generic name (23 public
 repos have it) that says nothing about what makes this one different. runshed, the shed out back where the CI runs,
 passed the checks the owner's other names did: free on PyPI and as runshed.dev, no public repo and no GitHub account
 with that name (a GitHub App can't take an account's name), no "github" or "actions", and no VM technology, so it
@@ -200,12 +200,13 @@ still fits other systems. It names the command, the settings (`RUNSHED_*`), the 
 runner labels and the heartbeat variables. The project moved to a new repo starting from one commit, not a rename:
 the old history had a personal email address on commits and Claude's attribution on commits and pull requests, and
 rewriting history doesn't fully remove an email address from GitHub. The old repo stays private as an archive, and
-the machines moved by hand, as in 0.4.
+the machines moved by hand, as in ci-runners 0.4. runshed's versions start again at 0.1.0, its first release; the
+earlier versions named here are ci-runners'.
 
 It was built in three parts, each checked on the machine with the probe workflow and a real CI run: Windows and the
-core (0.1.0), Linux (0.2.0) and macOS (0.3.0).
+core (ci-runners 0.1.0), Linux (0.2.0) and macOS (0.3.0).
 
-**Settings and files** (0.4.0): TOML in layers. The package's `defaults/config.toml` has every
+**Settings and files** (ci-runners 0.4.0): TOML in layers. The package's `defaults/config.toml` has every
 setting and is the only layer with pins; the owner's `config.toml` goes on top a key at a time, then
 `RUNSHED_<TABLE>_<KEY>` variables. A key nothing reads, a pin outside the defaults or an unknown variable is an
 error, so a typo can't pass unnoticed. Everything a machine keeps is in one home folder, `~/.runshed`: the
