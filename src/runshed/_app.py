@@ -265,7 +265,8 @@ class Runshed:
         """Where the served repos come from, in words."""
         if not self.settings.repos:
             return "the private repos the App is installed on"
-        return f"the private repos the App is installed on, of {', '.join(self.settings.repos)} ([github] repos)"
+        repos = ", ".join(self.settings.repos)
+        return f"the private repos the App is installed on, narrowed to {repos} ([github] repos)"
 
     def _can_start(self) -> dict[System, str]:
         """What start would stop on: no App, or no system ready. Returns why each system that isn't ready isn't: the
