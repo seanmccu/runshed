@@ -1,5 +1,5 @@
 # How a private repo's workflow uses runshed: a pick job first, then each job's runs-on from its answer.
-# The pick job runs on GitHub's ubuntu-slim (about $0.002 a run); the others run on this owner's machine while
+# The pick job runs on GitHub's ubuntu-slim (about $0.002 a run); the others run on your machine while
 # its heartbeat is fresh, else on GitHub's runner.
 name: CI
 on: [push, pull_request]
