@@ -126,6 +126,12 @@ def store(data_dir: Path, app_id: int, pem: str) -> StoredApp:
     return StoredApp(app_id, folder / "key.pem")
 
 
+def forget(data_dir: Path) -> None:
+    """Deletes the stored App ID and key (a key that turned out not to be the App's)."""
+    for name in ("app-id", "key.pem"):
+        (app_dir(data_dir) / name).unlink(missing_ok=True)
+
+
 def load_key(pem: str) -> rsa.RSAPrivateKey:
     try:
         key = serialization.load_pem_private_key(pem.encode(), password=None)

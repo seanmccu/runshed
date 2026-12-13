@@ -95,19 +95,27 @@ CI runs code from pull requests, some written by agents. So:
 
 ## Install
 
+1. **Install it:** `uv tool install runshed`. Until its first release on PyPI:
+   `uv tool install git+https://github.com/seanmccu/runshed`. Use a real terminal, not one inside an app that keeps
+   its own copy of your profile.
+2. **`runshed init`.** It sets this computer up, makes runshed's GitHub App in your browser, starts the service and
+   checks a fresh VM on each system. On Windows it asks for permission to turn on Windows Sandbox, then for a
+   reboot: run it again after, and it picks up where it stopped.
+3. **Install the App on your private repos**, from its install page (`init` prints the link). Not on a repo whose
+   workflows use secrets: see [Security](#security).
+4. **In a clone of each repo, `runshed repo add <owner/name>`**, and paste in the changes it prints.
+5. **On another computer of yours** (a Mac, for macOS jobs): `runshed init --join`. It uses the same App, with a key
+   of that computer's own: GitHub makes the key in your browser, and `init` picks up the download.
+
+What it needs: Windows 11 Pro for Windows and Linux jobs, with sbx (Docker Sandboxes, signed in) for Linux jobs; a
+Mac with Apple silicon, at least as new as the image's macOS 26 (tested on macOS 27), with about 80 GB free, for macOS
+jobs. The rest of this section is what each step does, and how to run them one at a time.
+
 **The home folder** is `~/.runshed` (`%USERPROFILE%\.runshed` on Windows), or the folder `RUNSHED_HOME`
 names. It holds your `config.toml`, the App's key, the tools, the Linux template's files, the macOS VMs, and the
 service's state and log. Secrets are files only you can read there, not in a keychain.
 
-**The PC** (Windows 11 Pro). Use a real terminal, not one inside an app that keeps its own copy of your profile:
-
-```powershell
-uv tool install git+https://github.com/seanmccu/runshed@v0.6.0
-runshed init       # all of the below, in order; asks Windows for permission to turn on Windows Sandbox, then
-                   # asks for a reboot: run it again after, and it picks up where it stopped
-```
-
-`init` runs these, which you can also run one at a time:
+**The PC.** `init` runs these, which you can also run one at a time:
 
 ```powershell
 runshed setup      # elevated the first time: turns on Windows Sandbox; then reboot and run it again
@@ -134,10 +142,9 @@ in (`sbx login`). Without sbx, serve Windows only: `systems = ["windows"]` under
 and while one runs (or `[windows] warm = 1` keeps one started) you can't open Windows Sandbox yourself. Run
 `runshed stop` first when you want it. Linux jobs run side by side, up to `[linux] max`.
 
-**A Mac** with Apple silicon, at least as new as the image's macOS 26 (tested on macOS 27), and about 80 GB free:
+**A Mac.** `init --join` runs these, which you can also run one at a time:
 
 ```sh
-uv tool install git+https://github.com/seanmccu/runshed@v0.6.0
 runshed setup      # Tart, softnet, and the base VM (downloads a 27 GB macOS image the first time)
 runshed github --app-id <id> --key <file>      # the App made on the PC, with a key of its own for this Mac
 runshed start      # the LaunchAgent "runshed", at your sign-in, started now
@@ -145,8 +152,8 @@ runshed test
 ```
 
 `setup` downloads Tart (the VMs) and softnet (their network filter), each checked against its sha256. softnet can
-only filter as root, so the first `setup` stops and prints two `sudo` commands that make it owned by root with the
-setuid bit; run them, then `setup` again. It then pulls the pinned macOS image (Cirrus Labs' macOS 26 image, with
+only filter as root, so it must be owned by root with the setuid bit: `init` runs the two `sudo` commands for that
+(`sudo` asks for your password), and `setup` on its own stops and prints them for you to run, then `setup` again. It then pulls the pinned macOS image (Cirrus Labs' macOS 26 image, with
 Homebrew and git) and builds the base VM from it: `payload/macos/build.sh` sets public DNS, adds the Actions runner
 (checked against its sha256) and turns off SSH and screen sharing. Each job's VM is a clone of the base VM, which
 takes no extra space until the job writes.
@@ -174,8 +181,10 @@ on its command line, since the service gets no terminal's environment. One setti
 file for that command only. A key nothing reads, a string where the defaults have a list, a pin, or an unknown
 `RUNSHED_*` variable is an error.
 
-**Another computer** uses the same App with a key of its own. Generate one on the App's settings page, then run
-there: `runshed github --app-id <id> --key <file>`.
+**Another computer** uses the same App with a key of its own: `runshed init --join` opens GitHub's list of your
+Apps, where you open runshed's App and click Generate a private key under Private keys; it picks the `.pem` up from
+your Downloads folder, asks for the App's ID (on the same page), checks the key and deletes the download. By hand:
+generate the key there, then `runshed github --app-id <id> --key <file>`.
 
 **Updating:** stop the service first: its program is in the folder the install replaces (on Windows, a running
 program can't even be deleted). `stop` deletes the VMs, so a job running in one fails: check `runshed status` first. Then
@@ -271,7 +280,8 @@ files from the clone, so the App needs no access to your code.
 
 ```powershell
 runshed init               # setup, github, start and test in order, asking for the rights it needs; again
-                              # after the reboot, or to pick up where it stopped
+                              # after the reboot, or to pick up where it stopped (--join: another computer,
+                              # with the App one of yours made)
 runshed setup              # what this computer needs (Windows: elevated once to turn on Windows Sandbox;
                               # Linux: builds the sbx template; macOS: Tart, softnet and the base VM)
 runshed github             # create the App in your browser (--app-id and --key: one you have)
