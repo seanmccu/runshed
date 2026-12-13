@@ -1,0 +1,52 @@
+# Publishes to PyPI through Trusted Publishing: PyPI trusts this file, in this repo, in the pypi environment, so no
+# token exists anywhere. For now it only uploads a placeholder (0.0.0) that holds the name runshed while the repo is
+# private; releases replace this job later and keep the file's name, which PyPI's trust is tied to.
+name: Publish
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+env:
+  # renovate: datasource=github-releases depName=astral-sh/uv
+  UV_VERSION: 0.13.9
+
+jobs:
+  placeholder:
+    name: Placeholder 0.0.0 to PyPI
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      id-token: write   # the short-lived identity PyPI exchanges for an upload token
+    steps:
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: false
+      - name: Build the placeholder
+        # Its own package, not the repo's: the code stays private until it's released
+        run: |
+          mkdir -p placeholder/src/runshed
+          cd placeholder
+          cat > pyproject.toml <<'EOF'
+          [project]
+          name = "runshed"
+          version = "0.0.0"
+          description = "Single-use GitHub Actions runners on your own machines, each job in a fresh VM. Not released yet: this holds the name."
+          readme = "README.md"
+          requires-python = ">=3.12"
+          classifiers = ["Development Status :: 1 - Planning"]
+
+          [build-system]
+          requires = ["uv_build==0.13.9"]
+          build-backend = "uv_build"
+          EOF
+          printf '%s\n' '# runshed' '' \
+            'Single-use GitHub Actions runners on your own machines: each job runs in a fresh VM that is deleted afterwards.' '' \
+            'Not released yet. This placeholder holds the name; the first release replaces it.' > README.md
+          printf '%s\n' '"""runshed: not released yet. This placeholder holds the name on PyPI."""' > src/runshed/__init__.py
+          uv build
+      - name: Upload
+        working-directory: placeholder
+        run: uv publish --trusted-publishing always
