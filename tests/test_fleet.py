@@ -21,6 +21,7 @@ class FakeGitHub:
         self.jobs: dict[str, list[QueuedJob]] = {}
         self.runner_list: dict[str, list[RunnerInfo]] = {}
         self.variables: list[tuple[str, str, str]] = []
+        self.fallback = []
         self.made: list[tuple[str, str]] = []
         self.deleted: list[tuple[str, int]] = []
         self.next_id = 100
@@ -56,7 +57,18 @@ class FakeGitHub:
         self.deleted.append((repo, runner_id))
 
     def set_variable(self, repo: str, name: str, value: str) -> None:
-        self.variables.append((repo, name, value))
+        if name.endswith("_FALLBACK"):
+            self.fallback.append((repo, name, value))
+        else:
+            self.variables.append((repo, name, value))
+
+    def delete_variable(self, repo: str, name: str) -> None:
+        if self.fail_delete:
+            raise GitHubError("down")
+        self.fallback.append((repo, name, None))
+
+    fallback: list[tuple[str, str, str | None]] = []
+    fail_delete = False
 
     seen: dict[tuple[str, str], str] = {}
     statuses: dict[int, str] = {}
@@ -513,3 +525,54 @@ def test_a_runner_check_that_fails_is_tried_again_in_10_minutes() -> None:
     h.now[0] += RUNNER_CHECK_SECONDS[1]
     h.fleet.tick()
     assert check.asked == 2
+
+
+def test_by_default_the_fallback_variable_is_removed_once_per_repo() -> None:
+    h = Harness()
+    h.fleet.tick()
+    assert h.github.fallback == [("me/one", "RUNSHED_WINDOWS_FALLBACK", None),
+                                 ("me/two", "RUNSHED_WINDOWS_FALLBACK", None)]
+    h.now[0] += 60
+    h.fleet.tick()
+    assert len(h.github.fallback) == 2   # once while the service runs, not each tick
+
+
+def test_fallback_off_is_written_to_each_served_repo_and_to_one_added_later() -> None:
+    h = Harness(make_settings(RUNSHED_WINDOWS_FALLBACK="false", RUNSHED_GITHUB_REPOS=""))
+    h.fleet.tick()
+    assert sorted(h.github.fallback) == [("me/one", "RUNSHED_WINDOWS_FALLBACK", "false"),
+                                         ("me/two", "RUNSHED_WINDOWS_FALLBACK", "false")]
+    h.github.private["me/three"] = True
+    h.now[0] += REPOS_SECONDS
+    h.fleet.tick()
+    assert h.github.fallback[-1] == ("me/three", "RUNSHED_WINDOWS_FALLBACK", "false") and len(h.github.fallback) == 3
+
+
+def test_a_failed_fallback_write_is_said_once_and_tried_again() -> None:
+    h = Harness()
+    h.github.fail_delete = True
+    h.fleet.tick()
+    h.fleet.tick()
+    assert h.github.fallback == [] and [t for _, t in h.logs if "writing the fallback setting" in t] == [
+        "me/one: writing the fallback setting: down", "me/two: writing the fallback setting: down"]
+    h.github.fail_delete = False
+    h.fleet.tick()
+    assert len(h.github.fallback) == 2
+
+
+def test_a_repo_no_longer_served_gets_its_fallback_variable_removed() -> None:
+    h = Harness(make_settings(RUNSHED_WINDOWS_FALLBACK="false", RUNSHED_GITHUB_REPOS=""))
+    h.fleet.tick()
+    h.github.private["me/two"] = False   # went public: served no more, so its jobs must never wait for this PC
+    h.now[0] += REPOS_SECONDS
+    h.fleet.tick()
+    assert h.github.fallback[-1] == ("me/two", "RUNSHED_WINDOWS_FALLBACK", None)
+    assert ("me/two", "RUNSHED_WINDOWS_SEEN", "0") in h.github.variables
+
+
+def test_a_job_whose_fallback_is_off_waits_for_its_machine() -> None:
+    h = Harness()
+    h.github.seen = {("me/one", "RUNSHED_MACOS_SEEN"): "9000", ("me/one", "RUNSHED_MACOS_FALLBACK"): "false"}
+    h.github.jobs["me/one"] = [stranded()]
+    h.fleet.tick()
+    assert h.github.calls == []

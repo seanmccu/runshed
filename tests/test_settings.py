@@ -119,3 +119,12 @@ def test_every_setting_has_a_comment_above_it_or_its_table() -> None:
             assert above.startswith("#") or "=" in above or above.startswith("["), line
             if above.startswith("["):
                 assert lines[i - 2].startswith("#") or lines[i - 2].startswith("# ----"), line
+
+
+def test_fallback_is_on_by_default_and_can_be_turned_off_for_a_system() -> None:
+    settings = make_settings(RUNSHED_LINUX_FALLBACK="false", RUNSHED_SERVICE_SYSTEMS="windows linux")
+    assert settings.fallback(System.WINDOWS) and settings.fallback(System.MACOS)
+    assert not settings.fallback(System.LINUX)
+    assert System.LINUX.fallback_variable == "RUNSHED_LINUX_FALLBACK"
+    with pytest.raises(SettingsError, match="macos.fallback must be true or false, not 'no'"):
+        make_settings(RUNSHED_MACOS_FALLBACK="no")

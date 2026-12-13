@@ -68,6 +68,7 @@ def test_status(tmp_path: Path) -> None:
                                              "ready": {"windows": None}})
     code, out, _ = run(tmp_path, "status")
     assert code == 0 and "not running" in out and "vm1: busy for me/one" in out and "windows       ready" in out
+    assert "fallback      while this computer is off, windows, linux jobs go to GitHub's runners" in out
     code, out, _ = run(tmp_path, "status", "--json")
     assert json.loads(out)["slots"][0]["name"] == "vm1"
 

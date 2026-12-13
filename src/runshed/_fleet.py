@@ -112,6 +112,7 @@ class Fleet:
         self.slots: list[Slot] = []
         self.ready: dict[System, str | None] = {}
         self.last_heartbeat = 0.0
+        self._fallback_written: set[str] = set()   # repos whose RUNSHED_<SYSTEM>_FALLBACK says this computer's setting
         self.last_tick = 0.0
         self.stopping = False
         self.repos: tuple[str, ...] = ()       # the repos served now
@@ -147,6 +148,7 @@ class Fleet:
         if self.stopping:
             return
         self._list_repos(now)
+        self._write_fallback()
         if now - self.last_heartbeat >= HEARTBEAT_SECONDS:
             self._heartbeat(now)
         for repo in self.repos:
@@ -210,11 +212,33 @@ class Fleet:
                 for system in self._backends:
                     try:
                         self._github.set_variable(repo, system.seen_variable, "0")
+                        self._github.delete_variable(repo, system.fallback_variable)   # not served: never wait
                     except RunshedError as e:
                         self._log("error", f"{repo}: heartbeat: {e}")
+            if repo not in chosen.repos:
+                self._fallback_written.discard(repo)
         self.repos = chosen.repos
         self._log("info", f"serving {', '.join(self.repos)}" if self.repos else
                   "no repos to serve: install the App on your private repos")
+
+    def _write_fallback(self) -> None:
+        """Tells the pick workflow in each served repo whether a stale heartbeat sends this computer's systems' jobs
+        to GitHub's runners (no variable: the default) or leaves them waiting for it (RUNSHED_<SYSTEM>_FALLBACK set
+        to false). Once per repo while the service runs, and again for a repo added later; one that fails is tried
+        again on the next tick."""
+        for repo in self.repos:
+            if repo in self._fallback_written:
+                continue
+            try:
+                for system in self._backends:
+                    if self._settings.fallback(system):
+                        self._github.delete_variable(repo, system.fallback_variable)
+                    else:
+                        self._github.set_variable(repo, system.fallback_variable, "false")
+            except RunshedError as e:
+                self._once(f"fallback-{repo}-{e}", "error", f"{repo}: writing the fallback setting: {e}")
+                continue
+            self._fallback_written.add(repo)
 
     def _systems_up(self) -> list[System]:
         """Systems that can run jobs now: ready, and not waiting after a failure. A long wait stops the heartbeat,
@@ -274,14 +298,20 @@ class Fleet:
         """A job can't be moved once it's queued: one queued for a machine that went quiet (off, asleep, crashed)
         would wait for it. When such a job has waited STRANDED_SECONDS and its system's heartbeat is as old, its run
         is cancelled, then re-run: the pick job then sends it to GitHub's runner. Any machine's service does this,
-        for any system, so the PC moves the Mac's jobs and the Mac the PC's."""
+        for any system, so the PC moves the Mac's jobs and the Mac the PC's. Not for a system whose fallback is off
+        in the repo (RUNSHED_<SYSTEM>_FALLBACK false): its jobs wait for its machine, and a re-run would too."""
         beats: dict[System, float | None] = {}
+        waits: dict[System, bool] = {}
         runs: set[int] = set()
         for job in jobs:
             if not job.queued_at or now - job.queued_at < STRANDED_SECONDS or "self-hosted" not in job.labels:
                 continue
             system = next((s for s in System if s.label in job.labels), None)
             if system is None or (repo, job.run_id) in self._cancelled_runs:
+                continue
+            if system not in waits:   # the fallback is off for it: the job waits for its machine, as asked
+                waits[system] = self._github.variable(repo, system.fallback_variable) == "false"
+            if waits[system]:
                 continue
             if system not in beats:
                 beats[system] = self._seen(repo, system)

@@ -158,6 +158,7 @@ def _print_status(status: dict[str, Any], out: TextIO) -> None:
           f"(older than 180 s: jobs go to GitHub's runners)", file=out)
     print(f"serves        {', '.join(status['serve'])} jobs of {status['repos_from']}", file=out)
     print(f"repos         {', '.join(status['repos']) or 'none now'}", file=out)
+    print(f"fallback      {status['fallback']}", file=out)
     for system, why in status["ready"].items():
         print(f"{system:<13} {'ready' if why is None else why}", file=out)
     for slot in status["slots"]:

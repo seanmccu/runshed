@@ -299,6 +299,19 @@ class Values:
             return 0.0
         return float(value)
 
+    def boolean(self, path: str | Key) -> bool:
+        """A required true or false: a TOML boolean, or (in an environment variable) true or false."""
+        value, name = self._get(path)
+        if value is MISSING:
+            self.problem(f"{self.source} has no {name}")
+            return False
+        if isinstance(value, str) and value.strip().lower() in ("true", "false"):
+            value = value.strip().lower() == "true"
+        if not isinstance(value, bool):
+            self.problem(f"{name} must be true or false, not '{value}'")
+            return False
+        return value
+
     def choice(self, path: str | Key, options: tuple[str, ...], *, required: bool = True, default: str = "") -> str:
         value = self.text(path, required=required, default=default)
         if value and value not in options:

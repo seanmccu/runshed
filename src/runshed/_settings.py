@@ -45,6 +45,11 @@ class System(StrEnum):
         """The repo variable the heartbeat writes: when this computer last ran jobs for this system."""
         return f"RUNSHED_{self.value.upper()}_SEEN"
 
+    @property
+    def fallback_variable(self) -> str:
+        """The repo variable that turns the fallback to GitHub's runners off for this system ("false")."""
+        return f"RUNSHED_{self.value.upper()}_FALLBACK"
+
 
 def can_serve(platform: str = sys.platform) -> tuple[System, ...]:
     """The systems this computer can run jobs for: Windows and Linux (in sbx) on Windows, macOS (in Tart) on a Mac."""
@@ -68,6 +73,7 @@ class Tool:
 class WindowsSettings:
     max: int
     warm: int
+    fallback: bool      # a stale heartbeat sends jobs to GitHub's runners; false: they wait for this computer
     memory_mb: int
     dns: tuple[str, ...]
     runner: Tool
@@ -86,6 +92,7 @@ class WindowsSettings:
 class LinuxSettings:
     max: int
     warm: int
+    fallback: bool
     memory_mb: int
     cpus: int
     base_image: str     # repo@sha256:..., what each job's sandbox is built from
@@ -98,6 +105,7 @@ class LinuxSettings:
 class MacosSettings:
     max: int
     warm: int
+    fallback: bool
     memory_mb: int
     cpus: int
     dns: tuple[str, ...]
@@ -124,6 +132,11 @@ class Settings:
 
     def max(self, system: System) -> int:
         return {System.WINDOWS: self.windows.max, System.LINUX: self.linux.max, System.MACOS: self.macos.max}[system]
+
+    def fallback(self, system: System) -> bool:
+        """Whether this system's jobs go to GitHub's runners while this computer is off (the default), or wait."""
+        return {System.WINDOWS: self.windows.fallback, System.LINUX: self.linux.fallback,
+                System.MACOS: self.macos.fallback}[system]
 
     def warm(self, system: System) -> int:
         return {System.WINDOWS: self.windows.warm, System.LINUX: self.linux.warm,
@@ -182,6 +195,7 @@ def settings_from_values(values: Mapping[Key, object], defaults: Path = DEFAULTS
         v.problem(f"{v.name('github.probe_repo')}: '{probe}' is not owner/name")
     windows = WindowsSettings(
         max=1,  # Windows Sandbox runs one sandbox at a time (CO_E_APPSINGLEUSE)
+        fallback=v.boolean("windows.fallback"),
         warm=v.optional_integer("windows.warm", minimum=0, maximum=1) or 0,
         memory_mb=v.integer("windows.memory_mb", minimum=2048),
         dns=_dns(v, ("windows", "dns")),
@@ -195,6 +209,7 @@ def settings_from_values(values: Mapping[Key, object], defaults: Path = DEFAULTS
     linux = LinuxSettings(
         max=v.integer("linux.max", minimum=1, maximum=16),
         warm=v.optional_integer("linux.warm", minimum=0, maximum=16) or 0,
+        fallback=v.boolean("linux.fallback"),
         memory_mb=v.integer("linux.memory_mb", minimum=1024),
         cpus=v.integer("linux.cpus", minimum=1, maximum=64),
         base_image=v.match("linux.image", _IMAGE,
@@ -206,6 +221,7 @@ def settings_from_values(values: Mapping[Key, object], defaults: Path = DEFAULTS
     macos = MacosSettings(
         max=v.integer("macos.max", minimum=1, maximum=MACOS_MAX),
         warm=v.optional_integer("macos.warm", minimum=0, maximum=MACOS_MAX) or 0,
+        fallback=v.boolean("macos.fallback"),
         memory_mb=v.integer("macos.memory_mb", minimum=4096),
         cpus=v.integer("macos.cpus", minimum=2, maximum=64),
         dns=_dns(v, ("macos", "dns")),

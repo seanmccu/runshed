@@ -53,6 +53,10 @@ osx_arm64_sha256 = "25a065af409ffa317ab4d5a3b614dd15fc9c40f2172bc1b35a1b1258e919
 [linux]
 # Sandboxes at once. Apply with runshed restart.
 max = 2
+# While this computer is off, asleep or stopped, Linux jobs go to GitHub's runners, which costs paid minutes. false:
+# they wait for this computer instead (CI waits too). runshed writes RUNSHED_LINUX_FALLBACK to each repo it serves.
+# Apply with runshed restart.
+fallback = true
 # Sandboxes kept started before a job is queued (a new one takes about 5 seconds). Apply with runshed restart.
 warm = 0
 # The most memory a sandbox may use, in MB (it takes what it needs up to this), and its CPUs. GitHub's Linux runner
@@ -84,6 +88,10 @@ sha256 = "8c3be12b05d5c177a04c29e3c78ce89ac86f1595681cab149b65b97c4e227198"
 [macos]
 # VMs at once: Apple allows 2 macOS VMs on a Mac. Apply with runshed restart.
 max = 1
+# While this computer is off, asleep or stopped, macOS jobs go to GitHub's runners, which costs paid minutes. false:
+# they wait for this computer instead (CI waits too). runshed writes RUNSHED_MACOS_FALLBACK to each repo it serves.
+# Apply with runshed restart.
+fallback = true
 # VMs kept started before a job is queued (one boots in about 30 seconds; a warm one holds its memory). Apply with
 # runshed restart.
 warm = 0
@@ -117,6 +125,10 @@ sha256 = "8469759f9cdfaaba52a150b629877985129308461702bc074c3ad7727837db82"
 
 # ---- Windows jobs, in Windows Sandbox ----------------------------------------------------------------
 [windows]
+# While this computer is off, asleep or stopped, Windows jobs go to GitHub's runners, which costs paid minutes. false:
+# they wait for this computer instead (CI waits too). runshed writes RUNSHED_WINDOWS_FALLBACK to each repo it serves.
+# Apply with runshed restart.
+fallback = true
 # Windows Sandbox runs one sandbox at a time, so Windows jobs run one after another. 1 keeps that sandbox started
 # before a job is queued (a job starts a few seconds sooner; it holds the memory, and you can't open Windows Sandbox
 # yourself meanwhile). Apply with runshed restart.

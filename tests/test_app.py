@@ -342,6 +342,15 @@ def test_status(tmp_path: Path) -> None:
     assert not make(tmp_path, runner, clock=clock).status()["running"]
 
 
+def test_fallback_words_say_where_each_systems_jobs_go_while_this_computer_is_off(tmp_path: Path) -> None:
+    settings = make_settings(RUNSHED_SERVICE_SYSTEMS="windows linux", RUNSHED_LINUX_FALLBACK="false")
+    assert make(tmp_path, settings=settings).fallback_words() == (
+        "while this computer is off, windows jobs go to GitHub's runners; linux jobs wait for it (fallback = false)")
+    settings = make_settings(RUNSHED_WINDOWS_FALLBACK="false")
+    assert make(tmp_path, settings=settings).fallback_words() == (
+        "while this computer is off, windows jobs wait for it (fallback = false)")
+
+
 def probe_http() -> FakeHttp:
     http = github_http()
     http.on("GET", r"/repos/me/(one|two)$", reply(200, {"private": True}))

@@ -1,9 +1,13 @@
 # The pick job: which runner each system's jobs use, chosen before they are queued. A machine running runshed
 # writes a heartbeat (the repo variable RUNSHED_<SYSTEM>_SEEN, the time in seconds) every minute; when it is
 # under stale-seconds old the system's jobs go to [self-hosted, runshed-<system>], else to GitHub's runner.
+# Unless the fallback is off: when the repo variable RUNSHED_<SYSTEM>_FALLBACK is false (runshed writes it from the
+# machine's [<system>] fallback setting; an organization variable works too), a stale heartbeat still sends the jobs
+# to [self-hosted, runshed-<system>], where they wait for the machine. Only for a system the repo has a heartbeat for:
+# one no machine has served goes to GitHub's runner, as its jobs would otherwise wait forever.
 #
 # When a system the repo is set up for (it has the system's heartbeat variable) falls back to GitHub's runner, which
-# costs paid minutes, the pick job says so: in a comment on the pull request, one per PR, edited on later runs (and
+# costs paid minutes, or waits for a machine that's off, the pick job says so: in a comment on the pull request, one per PR, edited on later runs (and
 # when they are back on local runners), and in the run's job summary. Commenting needs the caller to give its
 # pick job pull-requests: write; without it the job only writes the summary.
 #
@@ -72,6 +76,9 @@ jobs:
           LINUX_SEEN: ${{ fromJSON(inputs.seen).RUNSHED_LINUX_SEEN }}
           WINDOWS_SEEN: ${{ fromJSON(inputs.seen).RUNSHED_WINDOWS_SEEN }}
           MACOS_SEEN: ${{ fromJSON(inputs.seen).RUNSHED_MACOS_SEEN }}
+          LINUX_FALLBACK: ${{ fromJSON(inputs.seen).RUNSHED_LINUX_FALLBACK }}
+          WINDOWS_FALLBACK: ${{ fromJSON(inputs.seen).RUNSHED_WINDOWS_FALLBACK }}
+          MACOS_FALLBACK: ${{ fromJSON(inputs.seen).RUNSHED_MACOS_FALLBACK }}
           LINUX_HOSTED: ${{ inputs.linux }}
           WINDOWS_HOSTED: ${{ inputs.windows }}
           MACOS_HOSTED: ${{ inputs.macos }}
@@ -86,6 +93,7 @@ jobs:
           now=$(date +%s)
           rows=""     # a table row for each system the repo is set up for
           fell=0      # how many of those went to GitHub's runners
+          waited=0    # how many wait for a machine that's off, since their fallback is off
           age() {     # seconds, in words
             local s=$1
             if (( s < 120 )); then echo "$s s"
@@ -93,15 +101,14 @@ jobs:
             elif (( s < 172800 )); then echo "$(( s / 3600 )) h"
             else echo "$(( s / 86400 )) days"; fi
           }
-          pick() {  # system, its heartbeat ("" when the repo has none), GitHub's runner
-            local system=$1 seen=$2 hosted=$3 why
+          pick() {  # system, its heartbeat ("" when the repo has none), GitHub's runner, its fallback setting
+            local system=$1 seen=$2 hosted=$3 fallback=$4 why
             if [[ "$seen" =~ ^[0-9]+$ ]] && (( now - seen < STALE && seen <= now + 60 )); then
               echo "$system=[\"self-hosted\",\"runshed-$system\"]" >> "$GITHUB_OUTPUT"
               echo "$system: local runner (heartbeat $(( now - seen )) s ago)"
               rows+="| $system | local runner | heartbeat $(age $(( now > seen ? now - seen : 0 ))) old |"$'\n'
               return 0
             fi
-            echo "$system=\"$hosted\"" >> "$GITHUB_OUTPUT"
             if [[ -z "$seen" ]]; then
               why="no local runner serves this repo"
             elif [[ "$seen" == 0 ]]; then
@@ -113,6 +120,14 @@ jobs:
             else
               why="the local runner's heartbeat is $(age $(( now - seen ))) old (over $STALE s)"
             fi
+            if [[ -n "$seen" && "$fallback" == false ]]; then
+              echo "$system=[\"self-hosted\",\"runshed-$system\"]" >> "$GITHUB_OUTPUT"
+              echo "$system: local runner, waiting for it ($why; the fallback to GitHub's runners is off)"
+              waited=$(( waited + 1 ))
+              rows+="| $system | waiting for the local runner | $why; the fallback to GitHub's runners is off |"$'\n'
+              return 0
+            fi
+            echo "$system=\"$hosted\"" >> "$GITHUB_OUTPUT"
             echo "$system: GitHub runner $hosted ($why)"
             if [[ -n "$seen" ]]; then  # a system the repo isn't set up for says nothing more
               fell=$(( fell + 1 ))
@@ -120,9 +135,9 @@ jobs:
             fi
             return 0
           }
-          pick linux "$LINUX_SEEN" "$LINUX_HOSTED"
-          pick windows "$WINDOWS_SEEN" "$WINDOWS_HOSTED"
-          pick macos "$MACOS_SEEN" "$MACOS_HOSTED"
+          pick linux "$LINUX_SEEN" "$LINUX_HOSTED" "$LINUX_FALLBACK"
+          pick windows "$WINDOWS_SEEN" "$WINDOWS_HOSTED" "$WINDOWS_FALLBACK"
+          pick macos "$MACOS_SEEN" "$MACOS_HOSTED" "$MACOS_FALLBACK"
           [[ -n "$rows" ]] || exit 0
 
           table="| System | Ran on | Why |"$'\n'"|---|---|---|"$'\n'"$rows"
@@ -131,11 +146,14 @@ jobs:
           if (( fell > 0 )); then
             state=fallback
             title="**Some jobs ran on GitHub runners instead of local runners**, which costs paid minutes."
+          elif (( waited > 0 )); then
+            state=waiting
+            title="**Some jobs are waiting for a local runner that is off**: their fallback to GitHub runners is off."
           else
             state=back
             title="**The jobs run on local runners again.** Earlier runs fell back to GitHub runners."
           fi
-          if (( fell > 0 )); then
+          if (( fell + waited > 0 )); then
             printf '### runshed\n\n%s\n\n%s\n%s\n' "$title" "$table" "$help" >> "$GITHUB_STEP_SUMMARY"
           fi
 
@@ -150,16 +168,19 @@ jobs:
           }
           found=$(gh api --paginate "repos/$REPO/issues/$PR/comments?per_page=100" --jq ".[]
                   | select(.user.login == \"github-actions[bot]\" and (.body | startswith(\"$marker\")))
-                  | \"\(.id) \(.body | startswith(\"$marker fallback\"))\"") || no_access
-          read -r id was_fallback <<< "$(head -n 1 <<< "$found")"
-          if [[ "$state" == back && "$was_fallback" != true ]]; then
-            exit 0  # nothing fell back, now or before: no comment
+                  | \"\(.id) \(.body | ltrimstr(\"$marker \") | split(\" \")[0])\"") || no_access
+          read -r id was <<< "$(head -n 1 <<< "$found")"
+          if [[ "$state" == back && "$was" != fallback && "$was" != waiting ]]; then
+            exit 0  # nothing fell back or waited, now or before: no comment
+          fi
+          if [[ "$state" == back && "$was" == waiting ]]; then
+            title="**The jobs run on local runners again.** Earlier runs waited for one."
           fi
           body="$marker $state -->
           $title As of [run $GITHUB_RUN_ID]($RUN_URL), commit ${SHA:0:7}:
 
           $table"
-          if (( fell > 0 )); then
+          if (( fell + waited > 0 )); then
             body+=$'\n'"$help This comment is updated on later runs."
           fi
           if [[ -n "$id" ]]; then

@@ -268,6 +268,14 @@ class Runshed:
         repos = ", ".join(self.settings.repos)
         return f"the private repos the App is installed on, narrowed to {repos} ([github] repos)"
 
+    def fallback_words(self) -> str:
+        """Where the served systems' jobs go while this computer is off, in words."""
+        go = [s.value for s in self.settings.serve if self.settings.fallback(s)]
+        wait = [s.value for s in self.settings.serve if not self.settings.fallback(s)]
+        parts = ([f"{', '.join(go)} jobs go to GitHub's runners"] if go else []) + (
+            [f"{', '.join(wait)} jobs wait for it (fallback = false)"] if wait else [])
+        return "while this computer is off, " + "; ".join(parts)
+
     def _can_start(self) -> dict[System, str]:
         """What start would stop on: no App, or no system ready. Returns why each system that isn't ready isn't: the
         service runs the others, and the pick job sends its jobs to GitHub's runners until it is."""
@@ -376,6 +384,7 @@ class Runshed:
             "repos": state.get("repos", []) if fresh else [],
             "repos_from": self.repos_from(),
             "ready": state.get("ready", {}),
+            "fallback": self.fallback_words(),
             "slots": state.get("slots", []),
             "log": str(_service.log_file(folder)),
         }
@@ -387,6 +396,7 @@ class Runshed:
         probe_repo through GitHub, on the running service."""
         report.section("Settings")
         report.good(f"serves {', '.join(s.value for s in self.settings.serve)} jobs of {self.repos_from()}")
+        report.good(self.fallback_words())
         report.section("GitHub App")
         github = self.github()
         slug = github.slug()

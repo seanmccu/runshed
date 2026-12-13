@@ -33,7 +33,8 @@ Why it works this way, and the decisions behind it, are in [docs/design.md](docs
 4. **The pick job** decides where each job runs. Each workflow starts with this small job on GitHub's `ubuntu-slim`
    runner (`.github/workflows/pick.yml`). It reads the heartbeats:
    - **under 3 minutes old:** the job goes to your machine;
-   - **older:** it goes to GitHub's runner.
+   - **older:** it goes to GitHub's runner, unless you turned the fallback off for that system (Settings): then it
+     goes to your machine anyway, and waits for it.
 
    A job can't be moved once it's queued, so this choice is made first. It costs about one `ubuntu-slim` minute
    ($0.002) per workflow run.
@@ -328,6 +329,17 @@ The main ones:
 | `[macos] max` | 1 | macOS VMs at once (Apple allows 2) |
 | `[macos] memory_mb`, `cpus` | 8192, 4 | memory and CPUs per macOS VM |
 | `[macos] warm` | 0 | macOS VMs kept started before a job comes (about 30 s faster; holds their memory) |
+| `[windows]`, `[linux]`, `[macos] fallback` | true | while this computer is off, the system's jobs go to GitHub's runners; `false`: they wait for it (below) |
+
+**Turning the fallback off.** By default, while a machine is off, asleep or stopped, its systems' jobs go to
+GitHub's runners, which costs paid minutes. `fallback = false` under a system's table makes them wait for the
+machine instead, so CI waits too. The service writes it to every repo it serves as `RUNSHED_<SYSTEM>_FALLBACK`
+(a repo added later gets it within 5 minutes), and the pick job reads it there: your workflows don't change. An
+organization can set the variable once for all its repos instead. A waiting job runs when the machine comes back;
+GitHub cancels one that has waited 24 hours. A repo that has never had a heartbeat for a system still goes to
+GitHub's runners, so a repo no machine serves never waits forever. `runshed status` and `test` say which systems
+wait. To stop using runshed on a machine for good, set `fallback = true` and `runshed restart` first, or delete
+the variables, or that system's jobs keep waiting for it.
 
 The pins (each `version`, `image` and `*sha256`) stay in the defaults: your `config.toml` and the variables can't
 change them.

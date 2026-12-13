@@ -140,6 +140,18 @@ job can't be moved once it's queued, so where it runs is chosen before it's queu
   gets the job summary instead. The caller gives its pick job `pull-requests: write`: a called workflow can't ask
   for more than its caller grants without failing to start, so a repo that grants nothing gets no comment and keeps
   working. The write token is safe there because the pick job runs only runshed's script, never the PR's code.
+- **Turning the fallback off** (runshed#21): `[<system>] fallback = false` makes a system's jobs wait for its machine
+  instead, for someone who would rather wait than pay, or whose jobs only work on their own machines. The default
+  stays on: an update changes nothing, and CI never sits waiting for a machine that's asleep with nothing on the PR
+  but a comment. The service writes the setting to each repo it serves as `RUNSHED_<SYSTEM>_FALLBACK` (only when
+  it's off; the variable is deleted otherwise), once per repo while it runs, so the pick job reads it through the
+  same `toJSON(vars)` and callers' workflows don't change. An organization can set it once as an organization
+  variable instead. Per system, because each `config.toml` belongs to one machine and normally one machine serves
+  each system, so two machines don't overwrite each other's setting. The pick job applies it only to a system the
+  repo has a heartbeat for: one no machine has served still goes to GitHub, or its jobs would wait forever. The
+  rescue above skips a system whose variable is false, since a re-run would only wait again. A repo that leaves
+  the served list gets the variable deleted along with its heartbeat set to 0, so it never waits for a machine
+  that no longer serves it. The PR comment says the jobs are waiting, and when they're back.
 
 ## Keeping the pins current
 
