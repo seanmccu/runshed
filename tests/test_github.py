@@ -150,3 +150,28 @@ def test_variables_runs_cancel_and_rerun(app: _github.StoredApp) -> None:
 def test_queued_at_is_read_from_the_job() -> None:
     assert _github._timestamp("2026-12-12T21:00:00Z") == 1797109200.0
     assert _github._timestamp(None) == 0.0 and _github._timestamp("soon") == 0.0
+
+
+def test_installed_repos_reads_every_page(app: _github.StoredApp, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(_github, "REPOS_PAGE", 2)   # a full page asks for the next; a short one ends the list
+    pages = {"1": [{"full_name": "me/a", "private": True}, {"full_name": "me/b", "private": False}],
+             "2": [{"full_name": "me/c", "private": True},
+                   {"full_name": "me/old", "private": True, "archived": True}], "3": []}
+    http = github_http().on("GET", r"/installation/repositories\?", lambda _m, url, _j: reply(200, {
+        "repositories": pages[url.rsplit("page=", 1)[1]]}))
+    assert gh(http, app).installed_repos() == {"me/a": True, "me/b": False, "me/c": True}
+    assert len(http.calls("GET", r"/installation/repositories\?")) == 3
+
+
+def test_installed_repos_fails_on_an_odd_answer(app: _github.StoredApp) -> None:
+    http = github_http().on("GET", r"/installation/repositories\?", reply(200, {"total_count": 1}))
+    with pytest.raises(GitHubError, match="not what it should be"):
+        gh(http, app).installed_repos()
+
+
+def test_served_keeps_private_repos_narrowed_by_the_list() -> None:
+    installed = {"me/b": True, "me/A": True, "me/open": False}
+    assert _github.served(installed, ()) == _github.Served(("me/A", "me/b"), ("me/open",), ())
+    assert _github.served(installed, ("me/a", "me/open", "me/x")) == _github.Served(("me/A",), ("me/open",),
+                                                                                   ("me/x",))
+    assert _github.install_url("runshed") == "https://github.com/apps/runshed/installations/new"

@@ -100,6 +100,52 @@ def test_setup_says_to_elevate(tmp_path: Path) -> None:
         make(tmp_path, runner).setup(Report())
 
 
+def test_setup_elevate_asks_windows_for_permission_to_turn_windows_sandbox_on(tmp_path: Path) -> None:
+    runner = FakeRunner().on(["wsb"], missing("wsb")).on(["powershell.exe"], done("False"))
+    elevated = FakeRunner().on(["wsb"], missing("wsb")).on(["powershell.exe"], lambda args: done(
+        "" if "Start-Process" in args[-1] else "False"))
+    report = Report()
+    assert make(tmp_path, elevated).setup(report, elevate=True) is True
+    command = next(c[-1] for c in elevated.calls if "Start-Process" in c[-1])
+    assert "-Verb RunAs -Wait -PassThru" in command and "Containers-DisposableClientVM" in command
+    assert "turning on Windows Sandbox: Windows asks for your permission" in texts(report)
+    declined = FakeRunner().on(["wsb"], missing("wsb")).on(["powershell.exe"], lambda args: done(
+        "", 1, "The operation was canceled by the user.") if "Start-Process" in args[-1] else done("False"))
+    with pytest.raises(RunshedError, match=r"wasn't turned on \(was the prompt declined\?\): The operation was"):
+        make(tmp_path, declined).setup(Report(), elevate=True)
+    assert not [c for c in runner.calls if "Start-Process" in " ".join(c)]
+
+
+def test_setup_keep_going_sets_up_the_systems_it_can(tmp_path: Path) -> None:
+    settings = make_settings(RUNSHED_SERVICE_SYSTEMS="windows linux")
+    runner = FakeRunner().on(["sbx"], missing("sbx")).on(["wsb"], missing("wsb")).on(["powershell.exe"],
+                                                                                     done("False"))
+    report = Report()
+    assert make(tmp_path, runner, settings=settings).setup(report, keep_going=True) is False
+    failed = texts(report, Level.FAIL)
+    assert failed[0].startswith("windows jobs can't run here yet, so they go to GitHub's runners: Windows Sandbox is")
+    assert failed[1].startswith("linux jobs can't run here yet, so they go to GitHub's runners: sbx isn't installed")
+
+
+def test_setup_elevate_on_a_mac_runs_the_sudo_commands_for_softnet(tmp_path: Path,
+                                                                    monkeypatch: pytest.MonkeyPatch) -> None:
+    vms = Vms(tmp_path, [base_name(make_settings(platform="darwin").macos)])
+    app = macos_app(tmp_path, monkeypatch, vms)
+    owned: list[bool] = [False]
+    monkeypatch.setattr(_macos, "setuid_root", lambda path: owned[0])
+    vms.runner.interactive = lambda args: (vms.runner.calls.append(tuple(args)), owned.__setitem__(0, True), 0)[2]  # type: ignore[method-assign]
+    report = Report()
+    assert app.setup(report, elevate=True) is False
+    softnet = str(app.macos().softnet)
+    assert [c for c in vms.runner.calls if c[0] == "sudo"] == [("sudo", "chown", "root:wheel", softnet),
+                                                                ("sudo", "chmod", "u+s", softnet)]
+    assert "softnet can filter the VMs' network" in texts(report, Level.OK)
+    vms.runner.interactive = lambda args: 1  # type: ignore[method-assign]
+    owned[0] = False
+    with pytest.raises(RunshedError, match="sudo chown root:wheel ... failed"):
+        app.setup(Report(), elevate=True)
+
+
 def test_setup_needs_a_system_to_serve(tmp_path: Path) -> None:
     with pytest.raises(RunshedError, match="serves no system"):
         make(tmp_path, settings=make_settings(platform="linux"), platform="linux").setup(Report())
@@ -118,7 +164,7 @@ def test_start_on_a_mac_loads_the_launch_agent(tmp_path: Path, pem: str, monkeyp
     clock = Clock()
     app = make(tmp_path, vms.runner, settings=make_settings(platform="darwin"), platform="darwin", clock=clock)
     clock.on_sleep.append(lambda: _service.write_state(tmp_path, {"running": True, "updated": clock.now,
-                                                                  "serve": ["macos"]}))
+                                                                  "serve": ["macos"], "repos": ["me/one", "me/two"]}))
     report = Report()
     app.start(report)
     plist = tmp_path / "home" / "Library" / "LaunchAgents" / "runshed.plist"
@@ -217,9 +263,7 @@ def test_serve_runs_ticks_writes_state_and_stops_cleanly(tmp_path: Path, pem: st
     assert "serving windows jobs" in _service.log_file(tmp_path).read_text(encoding="utf-8")
 
 
-def test_start_needs_repos_the_app_and_the_tools(tmp_path: Path, pem: str) -> None:
-    with pytest.raises(SettingsError, match=r"\[github\] repos is empty"):
-        make(tmp_path, settings=make_settings(RUNSHED_GITHUB_REPOS="")).start(Report())
+def test_start_needs_the_app_and_the_tools(tmp_path: Path, pem: str) -> None:
     with pytest.raises(SettingsError, match="runshed github"):
         make(tmp_path).start(Report())
     _github.store(tmp_path, 5, pem)
@@ -241,6 +285,21 @@ def test_start_installs_and_starts_the_task_and_waits_for_serve(tmp_path: Path, 
     app.start(report)
     assert any("serving windows jobs" in t for t in texts(report, Level.OK))
     assert len([c for c in runner_calls.calls if c[0] == "powershell.exe"]) == 2  # install, start
+
+
+def test_start_serves_the_systems_that_are_ready_and_warns_about_the_rest(tmp_path: Path, pem: str) -> None:
+    _github.store(tmp_path, 5, pem)
+    settings, http = with_tools(tmp_path)
+    settings = replace(settings, serve=(System.WINDOWS, System.LINUX))
+    clock = Clock()
+    make(tmp_path, http=http, settings=settings, clock=clock).setup(Report(), keep_going=True)
+    clock.on_sleep.append(lambda: _service.write_state(tmp_path, {"running": True, "updated": clock.now,
+                                                                  "serve": ["windows", "linux"], "repos": []}))
+    report = Report()
+    make(tmp_path, FakeRunner().on(["sbx"], missing("sbx")), http, settings, clock=clock).start(report)
+    assert [t for t in texts(report, Level.WARN) if t.startswith(
+        "not serving linux jobs, which go to GitHub's runners: sbx isn't installed")]
+    assert any("serving windows, linux jobs" in t for t in texts(report, Level.OK))
 
 
 def test_start_reports_a_service_that_doesnt_come_up(tmp_path: Path, pem: str) -> None:
@@ -301,6 +360,43 @@ def probe_http() -> FakeHttp:
     return http
 
 
+def windows_ready(tmp_path: Path, settings: Settings) -> None:
+    from runshed import _tools
+    folder = _tools.tools_dir(tmp_path, settings.windows)
+    folder.mkdir(parents=True)
+    (folder / _tools.DONE).write_text("ok", encoding="utf-8")
+
+
+def test_test_boots_a_fresh_vm_on_each_system_checks_it_and_deletes_it(tmp_path: Path, pem: str) -> None:
+    _github.store(tmp_path, 5, pem)
+    settings = replace(make_settings(), windows=pinned(b"x"))
+    windows_ready(tmp_path, settings)
+    sid = "0b7f6c2e-1111-2222-3333-444455556666"
+    runner = FakeRunner().on(["wsb", "start"], done(f'{{"Id": "{sid}"}}'))
+    runner.on(["wsb", "exec"], lambda args: done('{"ExitCode": 68}' if "-Probe" in " ".join(args)
+                                                 else '{"ExitCode": 0}'))
+    report = Report()
+    make(tmp_path, runner, probe_http(), settings).test(report)
+    assert [t for t in texts(report, Level.FAIL) if t.startswith("windows:")] == [
+        "windows: no private address: not the host, the home network, the tailnet or 169.254.169.254"]
+    assert "windows: a standard user, not an administrator" in texts(report, Level.OK)
+    assert [t for t in texts(report) if t.startswith("windows: booted, checked and deleted a VM in")]
+    assert ("wsb", "stop", "--id", sid) in runner.calls
+
+
+def test_a_vm_that_doesnt_boot_fails_the_test_and_no_probe_skips_the_vms(tmp_path: Path, pem: str) -> None:
+    _github.store(tmp_path, 5, pem)
+    settings = replace(make_settings(), windows=pinned(b"x"))
+    windows_ready(tmp_path, settings)
+    runner = FakeRunner().on(["wsb", "start"], done("nothing"))
+    report = Report()
+    make(tmp_path, runner, probe_http(), settings).test(report)
+    assert [t for t in texts(report, Level.FAIL) if t.startswith("windows: a VM didn't boot: wsb start didn't say")]
+    report = Report()
+    make(tmp_path, runner, probe_http(), settings).test(report, probe=False)
+    assert not [t for t in texts(report) if t.startswith("windows:") and "VM" in t]
+
+
 def test_test_checks_everything_and_runs_the_probe(tmp_path: Path, pem: str) -> None:
     _github.store(tmp_path, 5, pem)
     clock = Clock()
@@ -312,7 +408,7 @@ def test_test_checks_everything_and_runs_the_probe(tmp_path: Path, pem: str) -> 
     folder.mkdir(parents=True)
     (folder / _tools.DONE).write_text("ok", encoding="utf-8")
     report = Report()
-    make(tmp_path, FakeRunner(), probe_http(), settings, clock=clock).test(report)
+    make(tmp_path, FakeRunner(), probe_http(), settings, clock=clock).test(report, probe=False, workflow=True)
     assert report.ok, [line.render() for line in report.failures]
     assert "windows: probe passed on r1 (u)" in texts(report, Level.OK)
     assert "Actions runner 2.338.2 is the newest" in texts(report, Level.OK)
@@ -400,19 +496,179 @@ def test_test_reports_what_is_wrong(tmp_path: Path, pem: str) -> None:
     _github.store(tmp_path, 5, pem)
     http = probe_http()
     http.on("GET", r"/app$", reply(200, {"slug": "x", "permissions": {"administration": "read"}}))
-    http.on("GET", r"/repos/me/one$", reply(200, {"private": False}))
-    http.on("GET", r"/repos/me/two$", reply(404))
+    http.on("GET", r"/installation/repositories\?", reply(200, {"repositories": [
+        {"full_name": "me/one", "private": False}]}))
     http.on("GET", r"api\.github\.com/repos/actions/runner/releases", reply(200, [
         {"tag_name": "v2.400.0", "published_at": "2026-09-01T00:00:00Z"}]))
     clock = Clock()
     clock.now = 1_797_000_000.0  # 2026-12
     report = Report()
-    make(tmp_path, FakeRunner().on(["wsb"], missing("wsb")), http, clock=clock).test(report)
+    make(tmp_path, FakeRunner().on(["wsb"], missing("wsb")), http, clock=clock).test(report, workflow=True)
     failed = " | ".join(texts(report, Level.FAIL))
-    for expected in ("needs administration: write", "me/one is public", "me/two:", "after 63 days",
-                     "isn't turned on", "isn't running"):
+    for expected in ("needs administration: write", "me/one is public",
+                     "me/two is in [github] repos, but the App isn't installed on it: "
+                     "https://github.com/apps/x/installations/new",
+                     "no repos to serve", "after 63 days", "isn't turned on", "isn't running"):
         assert expected in failed
-    assert "[github] probe_repo is empty: no job was run" in texts(report, Level.WARN)
+    assert "--workflow needs [github] probe_repo: a private repo with the probe workflow" in texts(report, Level.FAIL)
+
+
+def test_test_serves_every_private_repo_the_app_is_installed_on(tmp_path: Path, pem: str) -> None:
+    _github.store(tmp_path, 5, pem)
+    http = probe_http()
+    http.on("GET", r"/installation/repositories\?", reply(200, {"repositories": [
+        {"full_name": "me/one", "private": True}, {"full_name": "me/open", "private": False}]}))
+    report = Report()
+    settings = make_settings(RUNSHED_GITHUB_REPOS="")
+    make(tmp_path, FakeRunner(), http, settings).test(report, probe=False)
+    assert "serves windows jobs of the private repos the App is installed on" in texts(report, Level.OK)
+    assert "me/one: private, and the App can manage its runners" in texts(report, Level.OK)
+    assert "App runshed; pick its repos at https://github.com/apps/runshed/installations/new" in texts(report, Level.OK)
+    # Installed on all repos, a public one is only skipped: it's not a mistake to fix
+    assert "me/open is public: runshed never serves it" in texts(report, Level.WARN)
+    assert not [t for t in texts(report, Level.FAIL) if "me/" in t or "no repos" in t]
+
+
+def test_start_with_no_repos_yet_says_where_to_add_them(tmp_path: Path, pem: str) -> None:
+    _github.store(tmp_path, 5, pem)
+    settings, http = with_tools(tmp_path)
+    clock = Clock()
+    make(tmp_path, http=http, settings=settings, clock=clock).setup(Report())
+    clock.on_sleep.append(lambda: _service.write_state(tmp_path, {"running": True, "updated": clock.now,
+                                                                  "serve": ["windows"], "repos": []}))
+    report = Report()
+    make(tmp_path, FakeRunner(), http, settings, clock=clock).start(report)
+    assert "serving windows jobs of 0 repos (scheduled task runshed, at your sign-in)" in texts(report, Level.OK)
+    assert [t for t in texts(report, Level.WARN) if "install the App on your private repos" in t]
+
+
+def clone(tmp_path: Path, workflow: str) -> tuple[Path, FakeRunner]:
+    folder = tmp_path / "clone"
+    (folder / ".github" / "workflows").mkdir(parents=True)
+    (folder / ".github" / "workflows" / "ci.yml").write_text(workflow, encoding="utf-8")
+    runner = FakeRunner().on(["git", "-C", str(folder), "remote", "-v"],
+                             done("origin\thttps://github.com/me/one.git (fetch)\n"))
+    return folder, runner
+
+
+PICKED = ("jobs:\n  pick:\n    uses: seanmccu/runshed/.github/workflows/pick.yml@abc\n"
+          "  test:\n    needs: pick\n    runs-on: ${{ fromJSON(needs.pick.outputs.linux) }}\n"
+          "  gate:\n    runs-on: ubuntu-latest\n")
+
+
+def test_repo_check_passes_a_repo_set_up_to_run_here(tmp_path: Path, pem: str) -> None:
+    _github.store(tmp_path, 5, pem)
+    folder, runner = clone(tmp_path, PICKED)
+    report = Report()
+    make(tmp_path, runner).repo_check(report, "ME/one", folder)
+    assert report.ok, texts(report, Level.FAIL)
+    assert texts(report, Level.OK) == ["me/one: private, and served here",
+                                       "the pick workflow (seanmccu/runshed) is public: any repo can call it",
+                                       "ci.yml: pick is the pick job", "ci.yml: test runs where the pick job says"]
+    assert "ci.yml: gate always runs on GitHub's runners (ubuntu-latest)" in texts(report)
+
+
+@pytest.mark.parametrize(("listed", "settings", "expected"), [
+    ([], None, "me/one: the App isn't installed on it (or it's archived, or not there): install it from "
+               "https://github.com/apps/runshed/installations/new"),
+    ([{"full_name": "me/one", "private": False}], None, "me/one is public: runshed never serves it"),
+    ([{"full_name": "me/one", "private": True}], "me/two",
+     "me/one isn't in [github] repos, which narrows the repos served here"),
+])
+def test_repo_check_says_why_a_repo_isnt_served(tmp_path: Path, pem: str, listed: list[dict[str, object]],
+                                                settings: str | None, expected: str) -> None:
+    _github.store(tmp_path, 5, pem)
+    folder, runner = clone(tmp_path, PICKED)
+    http = github_http().on("GET", r"/installation/repositories\?", reply(200, {"repositories": listed}))
+    report = Report()
+    chosen = make_settings(RUNSHED_GITHUB_REPOS=settings) if settings else None
+    make(tmp_path, runner, http, chosen).repo_check(report, "me/one", folder)
+    assert [t for t in texts(report, Level.FAIL) if t.startswith(expected)]
+
+
+def test_repo_check_fails_without_a_pick_job_and_warns_on_other_runners(tmp_path: Path, pem: str) -> None:
+    _github.store(tmp_path, 5, pem)
+    folder, runner = clone(tmp_path, "jobs:\n  old:\n    runs-on: [self-hosted, ci-runners-linux]\n")
+    report = Report()
+    make(tmp_path, runner).repo_check(report, "me/one", folder)
+    assert texts(report, Level.FAIL) == ["no workflow calls the pick job, so every job runs on GitHub's runners: "
+                                         "runshed repo add me/one prints what to add"]
+    assert texts(report, Level.WARN) == ["ci.yml: old always waits for a self-hosted runner that isn't runshed's "
+                                         "([self-hosted, ci-runners-linux])"]
+
+
+def test_repo_check_skips_workflows_outside_a_clone_of_the_repo(tmp_path: Path, pem: str) -> None:
+    _github.store(tmp_path, 5, pem)
+    folder, _ = clone(tmp_path, PICKED)
+    other = FakeRunner().on(["git"], done("origin\thttps://github.com/me/two.git (fetch)\n"))
+    report = Report()
+    make(tmp_path, other).repo_check(report, "me/one", folder)
+    assert report.ok and texts(report, Level.WARN) == [
+        f"workflows not checked: {folder} isn't a clone of me/one (run it in one, or give --path)"]
+    report = Report()
+    make(tmp_path, FakeRunner().on(["git"], missing("git"))).repo_check(report, "me/one", folder)
+    assert [t for t in texts(report, Level.WARN) if t.startswith("workflows not checked: git isn't there")]
+
+
+@pytest.mark.parametrize(("pick", "access", "owner", "expected"), [
+    ({"private": True}, {"access_level": "user"}, "seanmccu", (Level.OK, "seanmccu's private repos can call")),
+    ({"private": True}, {"access_level": "none"}, "seanmccu", (Level.FAIL, "seanmccu's other private repos can't")),
+    ({"private": True}, None, "seanmccu", (Level.FAIL, "seanmccu's other private repos can't")),
+    (None, None, "me", (Level.FAIL, "the pick workflow (seanmccu/runshed) is private: me's repos can't call it")),
+])
+def test_the_pick_workflow_can_be_called_while_private_only_by_its_owners_repos(
+        tmp_path: Path, pem: str, pick: dict[str, object] | None, access: dict[str, object] | None, owner: str,
+        expected: tuple[Level, str]) -> None:
+    _github.store(tmp_path, 5, pem)
+    http = github_http()
+    http.on("GET", r"/repos/seanmccu/runshed$", reply(200, pick) if pick else reply(404))
+    http.on("GET", r"/repos/seanmccu/runshed/actions/permissions/access$",
+            reply(200, access) if access else reply(403))
+    report = Report()
+    make(tmp_path, FakeRunner().on(["git"], done("")), http).repo_check(report, f"{owner}/one", tmp_path)
+    assert [t for t in texts(report, expected[0]) if t.startswith(expected[1])]
+
+
+def test_repo_add_prints_the_changes_pinned_to_runsheds_main_from_git(tmp_path: Path, pem: str) -> None:
+    _github.store(tmp_path, 5, pem)
+    folder, runner = clone(tmp_path, "jobs:\n  test:\n    runs-on: ubuntu-latest\n")
+    runner.on(["git", "ls-remote"], done("abc123\trefs/heads/main\n"))
+    report = Report()
+    printed = make(tmp_path, runner).repo_add(report, "me/one", folder)
+    assert report.ok, texts(report, Level.FAIL)   # no pick job yet is what repo add is for
+    assert "no workflow calls the pick job yet, so every job runs on GitHub's runners" in texts(report)
+    assert "uses: seanmccu/runshed/.github/workflows/pick.yml@abc123 # main" in printed
+    assert "runs-on: ${{ fromJSON(needs.pick.outputs.linux) }}" in printed
+    ls = next(c for c in runner.calls if c[:2] == ("git", "ls-remote"))
+    assert ls == ("git", "ls-remote", "https://github.com/seanmccu/runshed.git", "refs/heads/main")
+
+
+def test_repo_add_keeps_the_pin_the_repo_uses_and_says_when_git_cant_tell(tmp_path: Path, pem: str) -> None:
+    _github.store(tmp_path, 5, pem)
+    folder, runner = clone(tmp_path, PICKED)
+    report = Report()
+    printed = make(tmp_path, runner).repo_add(report, "me/one", folder)
+    assert "gate:   # now runs-on: ubuntu-latest" in printed and "Add the pick job" not in printed
+    (folder / ".github" / "workflows" / "ci.yml").write_text("jobs:\n  a:\n    runs-on: ubuntu-latest\n",
+                                                            encoding="utf-8")
+    runner.on(["git", "ls-remote"], missing("git"))
+    printed = make(tmp_path, runner).repo_add(Report(), "me/one", folder)
+    assert "pick.yml@<commit>  # a commit of its main" in printed
+
+
+def test_repo_add_prints_nothing_outside_a_clone(tmp_path: Path, pem: str) -> None:
+    _github.store(tmp_path, 5, pem)
+    assert make(tmp_path, FakeRunner().on(["git"], done(""))).repo_add(Report(), "me/one", tmp_path) == ""
+
+
+def test_test_checks_the_pick_workflow_for_each_owner_served(tmp_path: Path, pem: str) -> None:
+    _github.store(tmp_path, 5, pem)
+    http = probe_http()
+    http.on("GET", r"/installation/repositories\?", reply(200, {"repositories": [
+        {"full_name": "me/one", "private": True}, {"full_name": "Me/two", "private": True}]}))
+    report = Report()
+    make(tmp_path, FakeRunner(), http).test(report, probe=False)
+    assert texts(report, Level.OK).count("the pick workflow (seanmccu/runshed) is public: any repo can call it") == 1
 
 
 def test_pin_writes_the_newest_pins(tmp_path: Path) -> None:
@@ -484,7 +740,8 @@ def test_restart_stops_then_starts(tmp_path: Path, pem: str) -> None:
             _service.stop_file(tmp_path).unlink()
             _service.write_state(tmp_path, {"running": False})
         else:
-            _service.write_state(tmp_path, {"running": True, "updated": clock.now, "serve": ["windows"]})
+            _service.write_state(tmp_path, {"running": True, "updated": clock.now, "serve": ["windows"],
+                                            "repos": ["me/one", "me/two"]})
     clock.on_sleep.append(service)
     report = Report()
     make(tmp_path, FakeRunner(), http, settings, clock=clock).restart(report)
@@ -519,6 +776,6 @@ def test_start_needs_the_linux_template(tmp_path: Path, pem: str) -> None:
     with pytest.raises(SettingsError, match="sbx isn't installed"):
         make(tmp_path, FakeRunner().on(["sbx"], missing("sbx")), settings=settings).start(Report())
     app = make(tmp_path, linux_runner(template_tag(settings.linux)), settings=settings)
-    app._can_start()  # no error: the template is there
+    assert app._can_start() == {}
     assert list(app.backends()) == [System.LINUX]
 

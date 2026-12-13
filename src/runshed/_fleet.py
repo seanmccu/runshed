@@ -18,13 +18,15 @@ from dataclasses import dataclass, field
 from typing import Any, Protocol
 
 from ._errors import RunshedError
-from ._github import GitHub, QueuedJob
+from ._github import GitHub, QueuedJob, served
+from ._runner import Check
 from ._settings import Settings, System
 
 HEARTBEAT_SECONDS = 60       # the pick workflow treats a heartbeat older than 180 seconds as "off"
 STRANDED_SECONDS = 300       # a job queued this long, for a system whose heartbeat is this old, is moved
 RERUN_WAIT_SECONDS = 600     # how long a cancelled run may take to finish before it's re-run
-PRIVATE_CHECK_SECONDS = 600  # how often each repo's visibility is checked again
+REPOS_SECONDS = 300          # how often the App's repos (and whether each is private) are listed again
+REPOS_RETRY_SECONDS = 60     # after the list failed, when to try again
 BACKOFF_SECONDS = (60, 600)   # after a VM fails, no new one for 1 minute, doubling up to 10, until one works
 RUNNER_CHECK_SECONDS = (6 * 3600, 600)  # how often the runner's age is checked; after a failure, sooner
 
@@ -45,6 +47,10 @@ class Backend(Protocol):
     def run(self, handle: str, jit_config: str, timeout: float) -> int:
         """Runs the runner in the VM with the JIT config until it exits (after one job); returns non-zero when
         starting it failed (the job's own result is on GitHub)."""
+        ...
+
+    def probe(self, handle: str, timeout: float) -> list[Check]:
+        """runshed test's checks in the VM, as a job's user would run them: what it can and can't reach."""
         ...
 
     def destroy(self, handle: str) -> None:
@@ -108,7 +114,8 @@ class Fleet:
         self.last_heartbeat = 0.0
         self.last_tick = 0.0
         self.stopping = False
-        self._private: dict[str, tuple[bool, float]] = {}
+        self.repos: tuple[str, ...] = ()       # the repos served now
+        self._repos_next = 0.0                 # when to list them again
         self._warned: set[str] = set()
         self._failures: dict[System, int] = {}
         self.paused_until: dict[System, float] = {}
@@ -139,14 +146,14 @@ class Fleet:
                 self._once(f"ready-{system}-{why}", "warn", f"{system} jobs can't run here: {why}")
         if self.stopping:
             return
+        self._list_repos(now)
         if now - self.last_heartbeat >= HEARTBEAT_SECONDS:
             self._heartbeat(now)
-        for repo in self._settings.repos:
+        for repo in self.repos:
             try:
-                if self._serves(repo, now):
-                    jobs = self._github.queued_jobs(repo)
-                    self._fill(repo, jobs, now)
-                    self._move_stranded(repo, jobs, now)
+                jobs = self._github.queued_jobs(repo)
+                self._fill(repo, jobs, now)
+                self._move_stranded(repo, jobs, now)
             except RunshedError as e:
                 self._log("error", f"{repo}: {e}")
         self._rerun_cancelled(now)
@@ -176,15 +183,38 @@ class Fleet:
             self._warned.add(key)
             self._log(level, text)
 
-    def _serves(self, repo: str, now: float) -> bool:
-        known = self._private.get(repo)
-        if known is None or now - known[1] > PRIVATE_CHECK_SECONDS:
-            known = (self._github.is_private(repo), now)
-            self._private[repo] = known
-        if not known[0]:
+    def _list_repos(self, now: float) -> None:
+        """Every few minutes, the repos to serve: the private ones the App is installed on, narrowed by [github]
+        repos when it's set. So installing the App on a repo, or removing it, needs no restart. A repo that leaves
+        the list but can still be reached (it went public) gets its heartbeat turned off at once, so the pick job
+        sends its jobs to GitHub's runners."""
+        if now < self._repos_next:
+            return
+        try:
+            installed = self._github.installed_repos()
+        except RunshedError as e:
+            self._repos_next = now + REPOS_RETRY_SECONDS
+            self._log("error", f"can't list the App's repos ({e}): serving the last list")
+            return
+        self._repos_next = now + REPOS_SECONDS
+        chosen = served(installed, self._settings.repos)
+        for repo in chosen.public:
             self._once(f"public-{repo}", "warn", f"{repo} is public: its jobs don't run here (anyone can open a "
                                                  "pull request there)")
-        return known[0]
+        for repo in chosen.missing:
+            self._once(f"missing-{repo}", "warn", f"{repo} is in [github] repos, but the App isn't installed on it")
+        if chosen.repos == self.repos:
+            return
+        for repo in self.repos:
+            if repo not in chosen.repos and repo in installed:
+                for system in self._backends:
+                    try:
+                        self._github.set_variable(repo, system.seen_variable, "0")
+                    except RunshedError as e:
+                        self._log("error", f"{repo}: heartbeat: {e}")
+        self.repos = chosen.repos
+        self._log("info", f"serving {', '.join(self.repos)}" if self.repos else
+                  "no repos to serve: install the App on your private repos")
 
     def _systems_up(self) -> list[System]:
         """Systems that can run jobs now: ready, and not waiting after a failure. A long wait stops the heartbeat,
@@ -208,7 +238,7 @@ class Fleet:
         if value is None and self.sleeping:
             return
         systems = list(self._backends) if value == "0" else self._systems_up()
-        for repo in self._settings.repos:
+        for repo in self.repos:
             for system in systems:
                 try:
                     self._github.set_variable(repo, system.seen_variable, value or str(int(now)))
@@ -426,7 +456,8 @@ class Fleet:
                     backend.destroy(handle)
                 except RunshedError as e:
                     self._log("warn", f"left from an earlier run: {handle}: {e}")
-        for repo in self._settings.repos:
+        self._list_repos(self._clock())
+        for repo in self.repos:
             try:
                 for runner in self._github.runners(repo):
                     if runner.name.startswith(self.prefix) and not runner.busy:

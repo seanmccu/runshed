@@ -75,3 +75,21 @@ class SubprocessRunner:
 
 def _text(data: bytes | None) -> str:
     return (data or b"").decode("utf-8", errors="replace").replace("\r\n", "\n")
+
+
+Check = tuple[bool, str]   # one of runshed test's checks in a VM: passed, and what it says
+
+
+def checks(done: Completed) -> list[Check]:
+    """A probe script's checks from its output: each "ok: ..." or "fail: ..." line. One that exited non-zero
+    without saying why is a failed check too."""
+    found: list[Check] = []
+    for line in done.stdout.splitlines():
+        if line.startswith("ok: "):
+            found.append((True, line[4:].strip()))
+        elif line.startswith("fail: "):
+            found.append((False, line[6:].strip()))
+    if not done.ok and all(ok for ok, _ in found):
+        tail = (done.stderr.strip() or done.stdout.strip())[-300:]
+        found.append((False, f"the checks exited {done.returncode}: {tail or 'no output'}"))
+    return found

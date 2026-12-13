@@ -15,13 +15,19 @@ from pathlib import Path
 from xml.sax.saxutils import escape
 
 from ._errors import CommandFailed, NotRunning, RunshedError
-from ._runner import Runner
+from ._runner import Check, Runner
 from ._settings import System
 
 SANDBOX_TOOLS = r"C:\ci-tools"
 _ID = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
 _JIT = re.compile(r"[A-Za-z0-9+/=]+")
 BOOT_SECONDS = 300
+# payload/windows/probe.ps1's checks: wsb exec returns no output, so it exits 64 + a bit for each check that failed
+PROBE_BASE = 64
+PROBE_CHECKS = ((1, "a standard user, not an administrator"), (2, "the internet answers (api.github.com)"),
+                (4, "no private address: not the host, the home network, the tailnet or 169.254.169.254"),
+                (8, "no host folders but the read-only tools"), (16, "the tools are on the PATH (git, pwsh, uv, "
+                                                                     "node, bash)"))
 
 
 def config_xml(tools: Path, memory_mb: int) -> str:
@@ -116,6 +122,20 @@ class WindowsSandbox:
         if code is None:
             raise RunshedError(f"sandbox {handle}: the bootstrap didn't start")
         return code
+
+    def probe(self, handle: str, timeout: float) -> list[Check]:
+        """runshed test's checks in the sandbox, as a job's user behind a job's network rules (bootstrap.ps1
+        -Probe)."""
+        command = (f"powershell.exe -NoProfile -ExecutionPolicy Bypass -File {SANDBOX_TOOLS}\\bootstrap.ps1 -Probe "
+                   f"-Dns {','.join(self._dns)}")
+        try:
+            code = self._exec(handle, command, timeout)
+        except CommandFailed as e:  # the timeout
+            raise RunshedError(f"sandbox {handle}: the checks ran over {timeout / 60:g} minutes") from e
+        if code is None or not PROBE_BASE <= code < 2 * PROBE_BASE:
+            return [(False, f"the checks didn't run (bootstrap.ps1 -Probe exited {code})")]
+        failed = code - PROBE_BASE
+        return [(not failed & bit, text) for bit, text in PROBE_CHECKS]
 
     def destroy(self, handle: str) -> None:
         self._runner.run(["wsb", "stop", "--id", handle], check=False, timeout=120)

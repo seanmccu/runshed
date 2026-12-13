@@ -1,0 +1,39 @@
+# runshed test's checks of a Windows sandbox, run by bootstrap.ps1 -Probe as the standard user a job runs as,
+# after the same network rules. wsb exec returns no output, only an exit code, so each failed check sets a bit:
+# 64 + the sum of the failed checks' bits (64: all passed). runshed reads the bits back (_windows.PROBE_CHECKS);
+# keep the two in step. Windows PowerShell 5.1.
+$ProgressPreference = 'SilentlyContinue'
+$failed = 0
+
+# 1: a standard user, not an administrator
+$admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
+    [Security.Principal.WindowsBuiltInRole]::Administrator)
+if ($admin) { $failed += 1 }
+
+# 2: the internet answers
+try { Invoke-WebRequest https://api.github.com -UseBasicParsing -TimeoutSec 20 | Out-Null } catch { $failed += 2 }
+
+# 4: no private address: the host (the gateway), the tailnet, the home network, the cloud metadata address
+$gateway = (Get-NetRoute -DestinationPrefix 0.0.0.0/0 | Select-Object -First 1).NextHop
+foreach ($target in @("${gateway}:445", "${gateway}:135", '100.100.100.100:53', '192.168.1.1:80', '10.0.0.1:80',
+                      '169.254.169.254:80')) {
+    $address, $port = $target -split ':'
+    $client = New-Object System.Net.Sockets.TcpClient
+    try { $connected = $client.ConnectAsync($address, [int]$port).Wait(3000) -and $client.Connected }
+    catch { $connected = $false }
+    $client.Dispose()
+    if ($connected) { $failed = $failed -bor 4 }
+}
+
+# 8: no host folders but the read-only tools
+$mapped = Get-PSDrive -PSProvider FileSystem | Where-Object { $_.Root -ne 'C:\' -and $_.Used -ne $null }
+if ($mapped) { $failed += 8 }
+try { Set-Content C:\ci-tools\probe-write.txt 'x' -ErrorAction Stop; $failed += 8 }
+catch [System.UnauthorizedAccessException], [System.IO.IOException] { }
+
+# 16: the tools on the PATH
+foreach ($tool in 'git', 'pwsh', 'uv', 'node', 'bash') {
+    if (-not (Get-Command $tool -ErrorAction SilentlyContinue)) { $failed = $failed -bor 16 }
+}
+
+exit (64 + $failed)

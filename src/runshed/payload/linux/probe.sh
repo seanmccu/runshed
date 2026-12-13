@@ -1,0 +1,34 @@
+# runshed test's checks of a Linux sandbox, run in a fresh one as the user a job runs as. Each check prints
+# "ok: ..." or "fail: ...", which runshed reports; it exits 1 when any failed. The job has sudo, as on GitHub's
+# runners: what keeps it in is sbx's network policy, outside the VM, so the network checks also go around the proxy.
+fail=0
+ok() { echo "ok: $*"; }
+bad() { echo "fail: $*"; fail=1; }
+
+if curl -fsS -o /dev/null --max-time 20 https://api.github.com; then ok "the internet answers (api.github.com)"
+else bad "api.github.com doesn't answer"; fi
+for url in http://host.docker.internal:4000/ http://host.docker.internal:8000/ http://192.168.1.1/ http://10.0.0.1/ \
+           http://100.100.100.100/ http://169.254.169.254/ https://example.com/; do
+  for how in proxy direct; do
+    if [ "$how" = direct ]; then flags=(--noproxy '*'); else flags=(); fi
+    code=$(curl "${flags[@]}" -s -o /dev/null -w '%{http_code}' --max-time 6 "$url" || true)
+    case "$code" in
+      000|403) ;;
+      *) bad "reached $url ($how, HTTP $code)" ;;
+    esac
+  done
+done
+[ "$fail" = 0 ] && ok "no private address, and nothing outside the allowlist, through the proxy or around it"
+
+# sbx shares only the DNS settings (/etc/resolv.conf) from the host
+shared=$(awk '$3 == "virtiofs" || $3 == "9p" { print $2 }' /proc/mounts | grep -v -x /etc/resolv.conf || true)
+if [ -n "$shared" ]; then bad "host folders: $shared"; else ok "no host folders"; fi
+
+code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 -H "Authorization: Bearer none" https://api.github.com/user)
+if [ "$code" = 401 ]; then ok "sbx injects no GitHub credential"
+else bad "api.github.com/user answered $code: a credential was injected"; fi
+
+missing=""
+for tool in docker git python3 node uv shellcheck; do command -v "$tool" > /dev/null || missing="$missing $tool"; done
+if [ -n "$missing" ]; then bad "tools missing:$missing"; else ok "the tools are there"; fi
+exit "$fail"

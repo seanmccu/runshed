@@ -13,8 +13,11 @@ Why it works this way, and the decisions behind it, are in [docs/design.md](docs
 
 ## How it works
 
-1. **The service** (`runshed serve`, started at your sign-in) looks for queued jobs in the repos it serves every
-   15 seconds.
+1. **The service** (`runshed serve`, started at your sign-in) looks for queued jobs every 15 seconds in the repos it
+   serves: the private repos the App is installed on, listed again every 5 minutes. Every minute it writes each
+   served repo a heartbeat, one variable per system it serves, which the pick job reads. That's a write a minute
+   per repo, per system, per machine: past about 25 repos it nears the App's limit of 5,000 calls an hour, and
+   jobs fall back to GitHub's runners when it's reached. `[github] repos` narrows the list.
 2. **A single-use runner per job:** for each job whose `runs-on` is `[self-hosted, runshed-<system>]`, it:
    - asks GitHub for a just-in-time runner config, good for one runner and one job;
    - starts a fresh VM;
@@ -78,8 +81,9 @@ CI runs code from pull requests, some written by agents. So:
     to reach the Mac.
 - **The stack on the PC** listens on localhost only, which no VM can reach.
 - **Never a public repo.** The service skips one, and `test` fails on it.
-- **No secrets** but the job's `GITHUB_TOKEN`. Don't give these repos Actions secrets: a job sees them. The probe
-  workflow checks this.
+- **No secrets** but the job's `GITHUB_TOKEN`. Don't install the App on a repo whose workflows use secrets (Actions,
+  environment or Dependabot secrets): its jobs would bring them onto your machine. runshed doesn't check this. The
+  probe workflow checks that its own job sees none.
 - **Limits.**
   - Windows Sandbox has no network allowlist, only on or off: a Windows job reaches the whole internet. So does a
     macOS job: softnet filters by address, not by site name.
@@ -91,19 +95,37 @@ CI runs code from pull requests, some written by agents. So:
 
 ## Install
 
+1. **Install it:** `uv tool install runshed`. Until its first release on PyPI:
+   `uv tool install git+https://github.com/seanmccu/runshed`. Use a real terminal, not one inside an app that keeps
+   its own copy of your profile.
+2. **`runshed init`.** It sets this computer up, makes runshed's GitHub App in your browser, starts the service and
+   checks a fresh VM on each system. On Windows it asks for permission to turn on Windows Sandbox, then for a
+   reboot: run it again after, and it picks up where it stopped.
+3. **Install the App on your private repos**, from its install page (`init` prints the link). Not on a repo whose
+   workflows use secrets: see [Security](#security).
+4. **In a clone of each repo, `runshed repo add <owner/name>`**, and paste in the changes it prints.
+5. **On another computer of yours** (a Mac, for macOS jobs): `runshed init --join`. It uses the same App, with a key
+   of that computer's own: GitHub makes the key in your browser, and `init` picks up the download.
+
+What it needs: Windows 11 Pro for Windows and Linux jobs, with sbx (Docker Sandboxes, signed in) for Linux jobs; a
+Mac with Apple silicon, at least as new as the image's macOS 26 (tested on macOS 27), with about 80 GB free, for macOS
+jobs. The rest of this section is what each step does, and how to run them one at a time.
+
 **The home folder** is `~/.runshed` (`%USERPROFILE%\.runshed` on Windows), or the folder `RUNSHED_HOME`
 names. It holds your `config.toml`, the App's key, the tools, the Linux template's files, the macOS VMs, and the
 service's state and log. Secrets are files only you can read there, not in a keychain.
 
-**The PC** (Windows 11 Pro). Use a real terminal, not one inside an app that keeps its own copy of your profile:
+**The PC.** `init` runs these, which you can also run one at a time:
 
 ```powershell
-uv tool install git+https://github.com/seanmccu/runshed@v0.6.0
 runshed setup      # elevated the first time: turns on Windows Sandbox; then reboot and run it again
-runshed github     # once: creates the App in your browser; install it on the repos to serve
+runshed github     # once: creates the App in your browser; install it on the private repos to serve
 runshed start      # the scheduled task "runshed", at your sign-in, started now
-runshed test       # settings, App, repos, this computer, and the probe workflow
+runshed test       # settings, App, repos, this computer, and a fresh VM on each system, checked
 ```
+
+A system it can't set up yet (sbx not installed or not signed in, say) is reported, and the others are set up and
+served all the same: its jobs go to GitHub's runners until you fix it and run `init` again.
 
 The second `setup` downloads the tools for the sandboxes, each checked against its pinned sha256: the Actions runner,
 Git for Windows (with Git Bash, for `shell: bash`), PowerShell 7, uv, Node.js 22, and the NuGet provider that `Install-Module` in
@@ -120,10 +142,9 @@ in (`sbx login`). Without sbx, serve Windows only: `systems = ["windows"]` under
 and while one runs (or `[windows] warm = 1` keeps one started) you can't open Windows Sandbox yourself. Run
 `runshed stop` first when you want it. Linux jobs run side by side, up to `[linux] max`.
 
-**A Mac** with Apple silicon, at least as new as the image's macOS 26 (tested on macOS 27), and about 80 GB free:
+**A Mac.** `init --join` runs these, which you can also run one at a time:
 
 ```sh
-uv tool install git+https://github.com/seanmccu/runshed@v0.6.0
 runshed setup      # Tart, softnet, and the base VM (downloads a 27 GB macOS image the first time)
 runshed github --app-id <id> --key <file>      # the App made on the PC, with a key of its own for this Mac
 runshed start      # the LaunchAgent "runshed", at your sign-in, started now
@@ -131,8 +152,8 @@ runshed test
 ```
 
 `setup` downloads Tart (the VMs) and softnet (their network filter), each checked against its sha256. softnet can
-only filter as root, so the first `setup` stops and prints two `sudo` commands that make it owned by root with the
-setuid bit; run them, then `setup` again. It then pulls the pinned macOS image (Cirrus Labs' macOS 26 image, with
+only filter as root, so it must be owned by root with the setuid bit: `init` runs the two `sudo` commands for that
+(`sudo` asks for your password), and `setup` on its own stops and prints them for you to run, then `setup` again. It then pulls the pinned macOS image (Cirrus Labs' macOS 26 image, with
 Homebrew and git) and builds the base VM from it: `payload/macos/build.sh` sets public DNS, adds the Actions runner
 (checked against its sha256) and turns off SSH and screen sharing. Each job's VM is a clone of the base VM, which
 takes no extra space until the job writes.
@@ -147,10 +168,12 @@ allowed, and each release becomes Apache 2.0 two years on. softnet is under the 
 where you like (the owner keeps it in a settings repo) and copy it in. For example:
 
 ```toml
-[github]
-repos = ["you/repo-a", "you/repo-b"]
-probe_repo = "you/runshed-probe"
+[linux]
+max = 3
 ```
+
+Which repos it serves is where the App is installed, not a setting: each private repo it's installed on. `[github]
+repos` narrows that, for a computer that should serve only some of them.
 
 `--config <file>` or `RUNSHED_CONFIG` reads another file instead, which must exist; `start` hands it to the service
 on its command line, since the service gets no terminal's environment. One setting can also come from a variable,
@@ -158,8 +181,10 @@ on its command line, since the service gets no terminal's environment. One setti
 file for that command only. A key nothing reads, a string where the defaults have a list, a pin, or an unknown
 `RUNSHED_*` variable is an error.
 
-**Another computer** uses the same App with a key of its own. Generate one on the App's settings page, then run
-there: `runshed github --app-id <id> --key <file>`.
+**Another computer** uses the same App with a key of its own: `runshed init --join` opens GitHub's list of your
+Apps, where you open runshed's App and click Generate a private key under Private keys; it picks the `.pem` up from
+your Downloads folder, asks for the App's ID (on the same page), checks the key and deletes the download. By hand:
+generate the key there, then `runshed github --app-id <id> --key <file>`.
 
 **Updating:** stop the service first: its program is in the folder the install replaces (on Windows, a running
 program can't even be deleted). `stop` deletes the VMs, so a job running in one fails: check `runshed status` first. Then
@@ -198,10 +223,14 @@ while no job runs, on each machine.
 
 ## Using it in a repo
 
-1. Install the App on the repo, and add it to `[github] repos`.
-2. Allow other private repos of yours to call this repo's workflows: Settings, Actions, General, Access,
-   "Accessible from repositories owned by the user".
-3. In the repo's workflows, add the pick job and take each job's `runs-on` from it:
+1. Install the App on the repo, from its install page (`runshed test` prints the link). The service serves it within
+   5 minutes, with no restart.
+2. Allow other private repos of yours to call runshed's workflows: on `seanmccu/runshed`, Settings, Actions,
+   General, Access, "Accessible from repositories owned by the user". Only while runshed is private: then only its
+   owner's repos can use it.
+3. In the repo's workflows, add the pick job and take each job's `runs-on` from it. In a clone of the repo,
+   `runshed repo add <owner/name>` checks the steps above and prints these changes for its workflows, pinned to a
+   commit; it edits nothing. For example:
 
 ```yaml
 jobs:
@@ -228,17 +257,31 @@ runner to fall back to (default `ubuntu-24.04`, `windows-latest`, `macos-latest`
 - **Only for the systems the repo is set up for**: a system with no heartbeat variable in the repo (no machine has
   served it) gets neither.
 
-The probe workflow (`examples/runshed-probe.yml`) goes in the repo `[github] probe_repo` names. `runshed
-test` starts it for each system this computer serves and waits for it to pass. It fails when a job:
+**`runshed test` checks a fresh VM** on each system this computer serves: it boots one, runs in it the checks a
+job would (on Windows, as the job's standard user behind the job's network rules), and deletes it. No repo, no
+runner, no workflow; it takes about a minute. It fails when a job there:
 - on Windows, is an administrator;
 - can reach a private address (on Linux also a site outside the allowlist, through sbx's proxy or around it);
 - sees a host folder (on Windows, other than the read-only tools, or the tools folder is writable);
-- has a secret, or on Linux gets a GitHub credential from sbx;
-- on macOS, isn't in a VM, has an IPv6 address beyond its link, or has SSH or screen sharing on.
+- on Linux gets a GitHub credential from sbx;
+- on macOS, isn't in a VM, has an IPv6 address beyond its link, or has SSH or screen sharing on;
+- doesn't reach the internet, or misses the tools (git, and the others each system has).
+
+The same checks run in a real job with `runshed test --workflow`: copy the probe workflow
+(`examples/runshed-probe.yml`) to a private repo, set `[github] probe_repo` to it, and start the service. That also
+checks a job sees no secret. Windows Sandbox gives back only an exit code, so on Windows `runshed test` says which
+check failed but not what it saw; the workflow's log has that.
+
+**Check a repo** with `runshed repo check <owner/name>`, in a clone of it: it says what's missing of the steps above.
+Jobs that always run on GitHub's runners (a gate job, a release) are listed, not failed. It reads the workflow
+files from the clone, so the App needs no access to your code.
 
 ## Commands
 
 ```powershell
+runshed init               # setup, github, start and test in order, asking for the rights it needs; again
+                              # after the reboot, or to pick up where it stopped (--join: another computer,
+                              # with the App one of yours made)
 runshed setup              # what this computer needs (Windows: elevated once to turn on Windows Sandbox;
                               # Linux: builds the sbx template; macOS: Tart, softnet and the base VM)
 runshed github             # create the App in your browser (--app-id and --key: one you have)
@@ -248,7 +291,12 @@ runshed stop               # stop it: heartbeat off (jobs go to GitHub's runners
 runshed restart            # after changing a setting (a service that couldn't start again keeps running)
 runshed status             # the service, its heartbeat and its VMs (--json for scripts; "service" says
                               # which kind)
-runshed test               # everything, then the probe workflow (--no-probe to skip it)
+runshed test               # everything, then a fresh VM on each system, checked (--no-probe to skip the
+                              # VMs; --workflow to also run the probe workflow through GitHub)
+runshed repo check <owner/name>  # one repo: private, served here, can call the pick workflow, and (in a
+                              # clone of it, or --path) each job's runs-on from the pick job; changes nothing
+runshed repo add <owner/name>    # repo check, then the pick job and runs-on changes to paste into each
+                              # workflow; edits nothing
 runshed config             # the settings it reads, checked (--json: "defaults" and "config" are the files)
 runshed pin                # maintainers, in a checkout: newest tools and base images at least 14 days old
                               # (--dry-run; --checksums: the sha256s for the versions pinned)
@@ -267,8 +315,8 @@ The main ones:
 
 | Setting | Default | What |
 |---|---|---|
-| `[github] repos` | empty | the private repos to serve |
-| `[github] probe_repo` | empty | where the probe workflow is |
+| `[github] repos` | empty: all | narrows the private repos the App is installed on to these |
+| `[github] probe_repo` | empty | where the probe workflow is, for `test --workflow` |
 | `[github] app_name` | runshed | the App's name, for `github` |
 | `[service] systems` | empty: all it can | the systems this computer serves (`windows`, `linux` on Windows, `macos` on a Mac) |
 | `[service] job_timeout_minutes` | 120 | a longer job's VM is deleted |

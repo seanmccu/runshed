@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import io
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -9,6 +10,8 @@ from fakes import FakeHttp, FakeRunner, done, github_http, missing, reply
 
 from runshed import _app, _service, cli
 from runshed._app import Runshed
+from runshed._errors import RunshedError, SettingsError
+from runshed._report import Report
 from runshed._settings import Settings
 
 
@@ -100,3 +103,179 @@ def test_pin_refuses_an_installed_copy_of_the_defaults(tmp_path: Path, monkeypat
 def test_quiet_prints_only_problems(tmp_path: Path) -> None:
     code, out, _ = run(tmp_path, "--quiet", "stop")
     assert code == 0 and "ok not running" not in out
+
+
+def test_repo_check_takes_owner_name_and_a_clone(tmp_path: Path, pem: str) -> None:
+    from runshed import _github
+    _github.store(tmp_path / "data", 5, pem)
+    runner = FakeRunner().on(["git"], done("origin\thttps://github.com/me/one.git (fetch)\n"))
+    code, out, _ = run(tmp_path, "repo", "check", "me/one", "--path", str(tmp_path), runner=runner)
+    assert code == 1 and "no workflow jobs in" in out   # a clone, but no workflows in it
+    assert "ok me/one: private, and served here" in out
+
+
+def test_repo_check_refuses_a_name_that_isnt_owner_name(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit) as stopped:
+        run(tmp_path, "repo", "check", "not-a-repo")
+    assert stopped.value.code == 2 and "'not-a-repo' is not owner/name" in capsys.readouterr().err
+
+
+def test_repo_add_prints_the_changes_after_the_check(tmp_path: Path, pem: str) -> None:
+    from runshed import _github
+    _github.store(tmp_path / "data", 5, pem)
+    flows = tmp_path / ".github" / "workflows"
+    flows.mkdir(parents=True)
+    (flows / "ci.yml").write_text("jobs:\n  test:\n    runs-on: windows-latest\n", encoding="utf-8")
+    runner = FakeRunner().on(["git", "-C"], done("origin\thttps://github.com/me/one.git (fetch)\n"))
+    runner.on(["git", "ls-remote"], done("abc\trefs/heads/main\n"))
+    code, out, _ = run(tmp_path, "repo", "add", "me/one", "--path", str(tmp_path), runner=runner)
+    assert code == 0 and out.index("==> Workflows") < out.index("Leave alone any job")
+    assert out.endswith("    runs-on: ${{ fromJSON(needs.pick.outputs.windows) }}\n")
+    flows.joinpath("ci.yml").write_text("jobs:\n  t:\n    runs-on: [self-hosted, runshed-linux]\n", encoding="utf-8")
+    code, out, _ = run(tmp_path, "repo", "add", "me/one", "--path", str(tmp_path), runner=runner)
+    assert out.endswith("Nothing to change: no job is left on GitHub's runners.\n")
+
+
+class InitApp:
+    """Records the steps init takes."""
+
+    def __init__(self, tmp_path: Path, *, reboot: bool = False, running: bool = False) -> None:
+        self.data_dir = tmp_path
+        self.steps: list[str] = []
+        self._reboot = reboot
+        self._running = running
+
+    def setup(self, report: Report, *, elevate: bool = False, keep_going: bool = False) -> bool:
+        self.steps.append(f"setup elevate={elevate} keep_going={keep_going}")
+        return self._reboot
+
+    def github(self) -> object:
+        return type("G", (), {"slug": lambda self: "runshed"})()
+
+    def running(self) -> bool:
+        return self._running
+
+    def start(self, report: Report) -> None:
+        self.steps.append("start")
+
+    def test(self, report: Report) -> None:
+        self.steps.append("test")
+        report.good("all good")
+
+
+def test_init_stops_for_the_reboot_and_says_to_run_it_again(tmp_path: Path) -> None:
+    app = InitApp(tmp_path, reboot=True)
+    out = io.StringIO()
+    assert cli._init(app, out, Report()) == 0   # type: ignore[arg-type]
+    assert app.steps == ["setup elevate=True keep_going=True"]
+    assert "Reboot, then run runshed init again" in out.getvalue()
+
+
+def test_init_makes_the_app_starts_and_tests_then_says_what_next(tmp_path: Path,
+                                                                  monkeypatch: pytest.MonkeyPatch) -> None:
+    app = InitApp(tmp_path)
+    made: list[str] = []
+    monkeypatch.setattr(cli, "_github", lambda a, args, out: made.append("app") or 0)
+    out = io.StringIO()
+    assert cli._init(app, out, Report()) == 0   # type: ignore[arg-type]
+    assert made == ["app"] and app.steps == ["setup elevate=True keep_going=True", "start", "test"]
+    assert "1. Install the App on it: https://github.com/apps/runshed/installations/new" in out.getvalue()
+    assert "runshed repo add <owner/name>" in out.getvalue()
+
+
+def test_init_run_again_skips_what_is_done(tmp_path: Path, pem: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    from runshed import _github
+    _github.store(tmp_path, 5, pem)
+    app = InitApp(tmp_path, running=True)
+    monkeypatch.setattr(cli, "_github", lambda *_: pytest.fail("the App is there"))
+    report = Report()
+    assert cli._init(app, io.StringIO(), report) == 0   # type: ignore[arg-type]
+    assert app.steps == ["setup elevate=True keep_going=True", "test"]
+    assert "running (runshed restart after changing a setting)" in [line.text for line in report.lines]
+
+
+def join_app(tmp_path: Path, http: FakeHttp | None = None) -> Runshed:
+    from conftest import make_settings
+    return Runshed(make_settings(), FakeRunner(), http or github_http(), tmp_path / "home", platform="win32",
+                   sleep=lambda _: None)
+
+
+class Waiting:
+    """A clock and a sleep for _join: the key lands in downloads on the first sleep."""
+
+    def __init__(self, downloads: Path, pem: str | None) -> None:
+        self.now = 1_000.0
+        self.downloads = downloads
+        self.pem = pem
+        self.opened: list[str] = []
+
+    def clock(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.now += seconds
+        if self.pem is not None:
+            key = self.downloads / "runshed.2026-12-13.private-key.pem"
+            key.write_text(self.pem, encoding="utf-8")
+            os.utime(key, (self.now, self.now))
+            self.pem = None
+
+
+def run_join(app: Runshed, downloads: Path, waiting: Waiting, answer: str) -> str:
+    out = io.StringIO()
+    cli._join(app, out, ask=lambda _: answer, downloads=downloads, open_url=waiting.opened.append,
+              clock=waiting.clock, sleep=waiting.sleep)
+    return out.getvalue()
+
+
+def test_join_stores_the_downloaded_key_checks_it_and_deletes_the_download(tmp_path: Path, pem: str) -> None:
+    from runshed import _github
+    downloads = tmp_path / "Downloads"
+    downloads.mkdir()
+    old = downloads / "old.private-key.pem"   # from before: not this one
+    old.write_text(pem, encoding="utf-8")
+    os.utime(old, (1.0, 1.0))
+    waiting = Waiting(downloads, pem)
+    app = join_app(tmp_path)
+    out = run_join(app, downloads, waiting, " 5 ")
+    assert waiting.opened == ["https://github.com/settings/apps"]
+    stored = _github.stored(app.data_dir)
+    assert stored is not None and stored.app_id == 5
+    assert "ok stored this computer's key of App runshed (ID 5)" in out
+    assert [p.name for p in downloads.iterdir()] == ["old.private-key.pem"]
+
+
+def test_join_forgets_a_key_that_isnt_the_apps(tmp_path: Path, pem: str) -> None:
+    from runshed import _github
+    downloads = tmp_path / "Downloads"
+    downloads.mkdir()
+    http = github_http().on("GET", r"/app$", reply(401, {"message": "A JSON web token could not be decoded"}))
+    app = join_app(tmp_path, http)
+    with pytest.raises(RunshedError, match="401"):
+        run_join(app, downloads, Waiting(downloads, pem), "5")
+    assert _github.stored(app.data_dir) is None
+    assert len(list(downloads.glob("*.pem"))) == 1   # kept, to try again
+
+
+def test_join_waits_for_the_key_then_says_what_else_to_do(tmp_path: Path) -> None:
+    downloads = tmp_path / "Downloads"
+    downloads.mkdir()
+    with pytest.raises(RunshedError, match="no .pem came to .* within 30 minutes: run runshed github --app-id"):
+        run_join(join_app(tmp_path), downloads, Waiting(downloads, None), "5")
+
+
+def test_join_wants_a_number_for_the_app_id(tmp_path: Path, pem: str) -> None:
+    downloads = tmp_path / "Downloads"
+    downloads.mkdir()
+    with pytest.raises(SettingsError, match="'runshed' isn't an App ID"):
+        run_join(join_app(tmp_path), downloads, Waiting(downloads, pem), "runshed")
+
+
+def test_init_join_joins_instead_of_making_an_app(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    app = InitApp(tmp_path)
+    used: list[str] = []
+    monkeypatch.setattr(cli, "_join", lambda a, out: used.append("join"))
+    monkeypatch.setattr(cli, "_github", lambda *_: pytest.fail("joining makes no App"))
+    out = io.StringIO()
+    assert cli._init(app, out, Report(), join=True) == 0   # type: ignore[arg-type]
+    assert used == ["join"] and "On another computer of yours: runshed init --join." in out.getvalue()

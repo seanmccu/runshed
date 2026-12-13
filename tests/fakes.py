@@ -90,6 +90,9 @@ def github_http() -> FakeHttp:
     http = FakeHttp()
     http.on("GET", r"/app/installations$", reply(200, [{"id": 7}]))
     http.on("POST", r"/app/installations/7/access_tokens$", reply(201, {"token": "tok"}))
+    http.on("GET", r"/installation/repositories\?", reply(200, {"repositories": [
+        {"full_name": "me/one", "private": True}, {"full_name": "me/two", "private": True}]}))
+    http.on("GET", r"/repos/seanmccu/runshed$", reply(200, {"private": False}))   # the pick workflow's repo
     http.on("GET", r"/app$", reply(200, {"slug": "runshed", "permissions": {
         "administration": "write", "actions": "write", "actions_variables": "write", "metadata": "read"}}))
     return http

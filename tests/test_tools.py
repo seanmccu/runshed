@@ -55,7 +55,7 @@ def test_prepare_checks_and_unpacks_each_tool_once(tmp_path: Path) -> None:
     folder = _tools.prepare(http, tmp_path, w, Report())
     assert (folder / "runner" / "run.cmd").is_file() and (folder / "uv" / "run.cmd").is_file()
     assert (folder / "nuget" / _tools.NUGET_PROVIDER).read_bytes() == data  # a file, not unpacked
-    assert (folder / _tools.BOOTSTRAP).read_bytes() == _tools.bootstrap_script()
+    assert (folder / _tools.BOOTSTRAP).read_bytes() == _tools.script()
     assert _tools.ready(tmp_path, w) == folder
     _tools.prepare(http, tmp_path, w, Report())
     assert len(http.requests) == 3  # the tools here share one file: kept once as each kind (zip, tar.bz2, dll)
@@ -100,8 +100,9 @@ def test_a_failed_download_and_a_bad_archive(tmp_path: Path) -> None:
         _tools.prepare(http, tmp_path, pinned(evil), Report())
 
 
-def test_the_bootstrap_is_ascii_for_windows_powershell() -> None:
-    _tools.bootstrap_script().decode("ascii")
+def test_the_scripts_are_ascii_for_windows_powershell() -> None:
+    for name in _tools.SCRIPTS:
+        _tools.script(name).decode("ascii")
 
 
 def test_the_folder_name_doesnt_depend_on_the_scripts_line_endings(monkeypatch: pytest.MonkeyPatch,
@@ -110,7 +111,7 @@ def test_the_folder_name_doesnt_depend_on_the_scripts_line_endings(monkeypatch: 
     names = set()
     for text in (b"a\r\nb\r\n", b"a\nb\n"):
         monkeypatch.setattr(_tools.resources, "files", lambda _, t=text: _Files(t))
-        assert _tools.bootstrap_script() == b"a\r\nb\r\n"
+        assert _tools.script() == b"a\r\nb\r\n"
         names.add(_tools.tools_dir(tmp_path, w))
     assert len(names) == 1
 

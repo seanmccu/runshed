@@ -5,7 +5,9 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
+import time
 import webbrowser
 from collections.abc import Callable, Sequence
 from dataclasses import fields, is_dataclass
@@ -55,6 +57,11 @@ def build_parser() -> argparse.ArgumentParser:
             kwargs["description"] = help[0].upper() + help[1:] + "."
         return sub.add_parser(name, **kwargs)
 
+    c = cmd("init", "set this computer up, start to end: setup (asking for the rights it needs), the GitHub App in "
+                    "your browser, start and test; run it again after the reboot it asks for, or to pick up where it "
+                    "stopped")
+    c.add_argument("--join", action="store_true",
+                   help="for another computer: use the App one of yours made, with a key of this computer's own")
     cmd("setup", "install what this computer needs: for Windows jobs, Windows Sandbox (elevated, once; then reboot) "
                "and the tools; for Linux jobs, the sbx template; for macOS jobs, Tart and its base VM")
     c = cmd("github", "create runshed's GitHub App in your browser, or store one you have")
@@ -67,9 +74,30 @@ def build_parser() -> argparse.ArgumentParser:
                    "couldn't start again keeps running")
     c = cmd("status", "the service, its heartbeat and its VMs")
     c.add_argument("--json", action="store_true", help="as JSON")
-    c = cmd("test", f"check the settings, the App, the repos and this computer, then run the probe workflow "
-                    f"({PROBE_WORKFLOW})")
-    c.add_argument("--no-probe", action="store_true", help="skip the probe workflow")
+    c = cmd("test", "check the settings, the App, the repos and this computer, then boot a fresh VM on each "
+                    "system and check what a job in it can and can't reach")
+    c.add_argument("--no-probe", action="store_true", help="skip the VMs: only the settings, the App and the repos")
+    c.add_argument("--workflow", action="store_true",
+                   help=f"also run the probe workflow ({PROBE_WORKFLOW}) in [github] probe_repo, through GitHub")
+    c = cmd("repo", "check a repo is set up to run its jobs here, or print what to change so it is")
+    repo = c.add_subparsers(dest="repo_command", metavar="<repo command>", required=True)
+    r = repo.add_parser("check", help="check a repo is private, served here and able to call the pick workflow, "
+                                      "and (in a local clone) that each job's runs-on comes from the pick job; "
+                                      "it changes nothing",
+                        description="Check a repo is private, served here and able to call the pick workflow, and "
+                                    "(in a local clone) that each job's runs-on comes from the pick job. It changes "
+                                    "nothing.")
+    r.add_argument("repo", type=_repo_name, metavar="OWNER/NAME", help="the repo on GitHub")
+    r.add_argument("--path", type=Path, default=Path("."), metavar="CLONE",
+                   help="a local clone of it, for its workflow files (default: this folder)")
+    r = repo.add_parser("add", help="repo check, then print what to change in each workflow for its jobs to run "
+                                    "here: the pick job and each job's runs-on; it edits nothing",
+                        description="Run repo check, then print what to change in each workflow for its jobs to "
+                                    "run here: the pick job to add and each job's needs and runs-on. It edits "
+                                    "nothing: paste the changes in yourself.")
+    r.add_argument("repo", type=_repo_name, metavar="OWNER/NAME", help="the repo on GitHub")
+    r.add_argument("--path", type=Path, default=Path("."), metavar="CLONE",
+                   help="a local clone of it, whose workflow files to read (default: this folder)")
     c = cmd("config", "print the settings this tool reads, checked")
     c.add_argument("--json", action="store_true", help="as JSON")
     c = cmd("pin", "for maintainers: pin each tool's newest release and each base image's newest build, each at "
@@ -81,6 +109,12 @@ def build_parser() -> argparse.ArgumentParser:
     cmd("serve", None)  # the service itself, run by the scheduled task or the LaunchAgent
     sub._choices_actions = [a for a in sub._choices_actions if a.help != argparse.SUPPRESS]
     return p
+
+
+def _repo_name(text: str) -> str:
+    if not re.fullmatch(r"[\w.-]+/[\w.-]+", text):
+        raise argparse.ArgumentTypeError(f"'{text}' is not owner/name")
+    return text
 
 
 class Printer:
@@ -122,7 +156,8 @@ def _print_status(status: dict[str, Any], out: TextIO) -> None:
     beat = status["heartbeat_seconds_ago"]
     print(f"heartbeat     {f'{beat} s ago' if beat is not None else 'none'} "
           f"(older than 180 s: jobs go to GitHub's runners)", file=out)
-    print(f"serves        {', '.join(status['serve'])} jobs of {', '.join(status['repos']) or 'no repos'}", file=out)
+    print(f"serves        {', '.join(status['serve'])} jobs of {status['repos_from']}", file=out)
+    print(f"repos         {', '.join(status['repos']) or 'none now'}", file=out)
     for system, why in status["ready"].items():
         print(f"{system:<13} {'ready' if why is None else why}", file=out)
     for slot in status["slots"]:
@@ -159,10 +194,78 @@ name ({name}; names are global, so change it there if it's taken) and click Crea
         webbrowser.open(page.url)
         page.wait(timeout=30 * 60)
     print(f"""    ok created the App (ID {created[0]}) and stored its key in {app.data_dir}
-Your browser is on its install page now: install it on your account with Only select repositories, and pick the
-repos in [github] repos (and probe_repo). Another computer gets its own key: generate one on the App's
-settings page, then run there: runshed github --app-id {created[0]} --key <file>""", file=out)
+Your browser is on its install page now: install it on your account, on the private repos whose jobs should run
+here (and probe_repo); come back to that page to add or remove one. Another computer gets its own key: generate
+one on the App's settings page, then run there: runshed github --app-id {created[0]} --key <file>""", file=out)
     return 0
+
+
+APPS_URL = "https://github.com/settings/apps"
+JOIN_WAIT_SECONDS = 30 * 60
+
+
+def _join(app: Runshed, out: TextIO, *, ask: Callable[[str], str] = input,
+          downloads: Path | None = None, open_url: Callable[[str], object] = webbrowser.open,
+          clock: Callable[[], float] = time.time, sleep: Callable[[float], None] = time.sleep) -> None:
+    """Gives this computer its own key of an App another computer made. GitHub makes a key only in the browser, so
+    this opens the page, picks up the .pem it downloads, stores it, checks it, and deletes the download."""
+    folder = downloads or Path.home() / "Downloads"
+    started = clock()
+    print(f"""This computer uses the App one of your other computers made, with a key of its own. Your browser opens
+GitHub's list of your Apps ({APPS_URL}): open runshed's App, and under Private keys click Generate a private
+key. runshed picks up the .pem your browser downloads to {folder}.""", file=out, flush=True)
+    open_url(APPS_URL)
+    key: Path | None = None
+    while key is None:
+        found = [p for p in folder.glob("*.pem") if p.is_file() and p.stat().st_mtime >= started - 2]
+        if found:
+            key = max(found, key=lambda p: p.stat().st_mtime)
+            sleep(1)   # the browser may still be writing it
+        elif clock() - started > JOIN_WAIT_SECONDS:
+            raise RunshedError(f"no .pem came to {folder} within {JOIN_WAIT_SECONDS // 60} minutes: run runshed "
+                               "github --app-id <id> --key <file> with one you have")
+        else:
+            sleep(1)
+    print(f"    ok found {key.name}", file=out, flush=True)
+    text = ask("The App's ID (on the same page, under About): ").strip()
+    if not text.isdigit():
+        raise SettingsError([f"'{text}' isn't an App ID: it's a number, on the App's page under About"])
+    try:
+        slug = app.connect_app(int(text), key)
+    except RunshedError:
+        _github_store.forget(app.data_dir)
+        raise
+    key.unlink(missing_ok=True)
+    print(f"    ok stored this computer's key of App {slug} (ID {text}) in {app.data_dir}, and deleted the download",
+          file=out)
+
+
+def _init(app: Runshed, out: TextIO, report: Report, *, join: bool = False) -> int:
+    """setup, github, start and test, in order. Each step skips what's done, so it picks up where it stopped.
+    join: the App comes from another computer of yours, with a key of this one's own."""
+    if app.setup(report, elevate=True, keep_going=True):
+        print("\nReboot, then run runshed init again: it picks up from here.", file=out)
+        return 0
+    report.section("GitHub App")
+    if _github_store.stored(app.data_dir) is None and join:
+        _join(app, out)
+    elif _github_store.stored(app.data_dir) is None:
+        _github(app, argparse.Namespace(app_id=None, key=None, name=None), out)
+    else:
+        report.good(f"App {app.github().slug()}, stored in {app.data_dir}")
+    if app.running():
+        report.section("Service")
+        report.good("running (runshed restart after changing a setting)")
+    else:
+        app.start(report)
+    app.test(report)
+    slug = app.github().slug()
+    print(f"""
+Next, for each private repo whose jobs should run here:
+  1. Install the App on it: {_github_store.install_url(slug)}
+  2. In a clone of it: runshed repo add <owner/name>, and paste in what it prints.
+On another computer of yours: runshed init --join.""", file=out)
+    return 0 if report.ok else 1
 
 
 Factory = Callable[[Settings, Path], Runshed]   # the settings and the home folder
@@ -185,6 +288,8 @@ def run(args: argparse.Namespace, out: TextIO, factory: Factory) -> int:
     show = Printer(out, args.quiet)
     report = Report(show)
     match args.command:
+        case "init":
+            return _init(app, out, report, join=args.join)
         case "setup":
             if app.setup(report):
                 return 0
@@ -206,7 +311,15 @@ def run(args: argparse.Namespace, out: TextIO, factory: Factory) -> int:
                 _print_status(status, out)
             return 0
         case "test":
-            app.test(report, probe=not args.no_probe)
+            app.test(report, probe=not args.no_probe, workflow=args.workflow)
+        case "repo" if args.repo_command == "check":
+            app.repo_check(report, args.repo, args.path.resolve())
+        case "repo":
+            text = app.repo_add(report, args.repo, args.path.resolve())
+            if text:
+                print(f"\n{text}", end="", file=out)
+            elif report.ok:
+                print("\nNothing to change: no job is left on GitHub's runners.", file=out)
         case "pin":
             target = _config.pin_target(DEFAULTS, PROG)
             # GITHUB_TOKEN: CI's, so its requests to GitHub's API aren't limited by the runner's address
