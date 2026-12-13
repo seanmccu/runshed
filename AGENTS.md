@@ -61,7 +61,9 @@ Loosening any of these needs the owner's OK, said in the commit and the README.
 
 CI (`.github/workflows/ci.yml`) runs on GitHub's hosted runners, never on runshed's own: ruff, mypy and pytest on
 Linux, Windows and macOS (coverage floor on Linux), the package installed from its wheel, `tests/check_repo.py`, each sha256
-in the defaults checked against its version (Linux), the pick workflow's own test and a secret scan. Run before pushing, from the top folder:
+in the defaults checked against its version (Linux), the pick workflow's own test and a secret scan. Its last job, `runshed: all checks`, passes only when every
+other job passed or was skipped; it's the one check main's ruleset requires, so a new job goes in its `needs`.
+Run before pushing, from the top folder:
 
 ```
 uv run ruff check
