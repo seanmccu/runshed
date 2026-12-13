@@ -28,6 +28,11 @@ app_name = "runshed"
 systems = []
 # Seconds between looks for queued jobs. Apply with runshed restart.
 poll_seconds = 15
+# Seconds between heartbeats: each is a write to every served repo, for each system, which the App's limit of 5,000
+# calls an hour counts (about 25 repos at 60). A heartbeat 3 times this old counts as off, so after a crash jobs go
+# to GitHub's runners within 3 heartbeats; runshed stop and a Mac going to sleep say so at once whatever this is.
+# runshed writes RUNSHED_<SYSTEM>_STALE_SECONDS to each repo it serves when this isn't 60. Apply with runshed restart.
+heartbeat_seconds = 60
 # A job still running after this many minutes has its VM deleted. Apply with runshed restart.
 job_timeout_minutes = 120
 # A runner that hasn't been given a job after this many minutes (the job was cancelled, or taken by another

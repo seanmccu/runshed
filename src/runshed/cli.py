@@ -155,7 +155,7 @@ def _print_status(status: dict[str, Any], out: TextIO) -> None:
     print(f"service       {running} ({status['service'] or 'service'}: {status['task'] or 'none'})", file=out)
     beat = status["heartbeat_seconds_ago"]
     print(f"heartbeat     {f'{beat} s ago' if beat is not None else 'none'} "
-          f"(older than 180 s: jobs go to GitHub's runners)", file=out)
+          f"(older than {status['stale_seconds']} s: jobs go to GitHub's runners)", file=out)
     print(f"serves        {', '.join(status['serve'])} jobs of {status['repos_from']}", file=out)
     print(f"repos         {', '.join(status['repos']) or 'none now'}", file=out)
     print(f"fallback      {status['fallback']}", file=out)

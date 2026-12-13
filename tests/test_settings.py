@@ -128,3 +128,12 @@ def test_fallback_is_on_by_default_and_can_be_turned_off_for_a_system() -> None:
     assert System.LINUX.fallback_variable == "RUNSHED_LINUX_FALLBACK"
     with pytest.raises(SettingsError, match="macos.fallback must be true or false, not 'no'"):
         make_settings(RUNSHED_MACOS_FALLBACK="no")
+
+
+def test_heartbeat_seconds_is_between_30_and_600_and_sets_the_stale_limit() -> None:
+    assert make_settings().heartbeat_seconds == 60 and make_settings().stale_seconds == 180
+    assert make_settings(RUNSHED_SERVICE_HEARTBEAT_SECONDS="120").stale_seconds == 360
+    assert System.MACOS.stale_variable == "RUNSHED_MACOS_STALE_SECONDS"
+    for wrong in ("29", "601"):
+        with pytest.raises(SettingsError, match="service.heartbeat_seconds must be a whole number of at least 30"):
+            make_settings(RUNSHED_SERVICE_HEARTBEAT_SECONDS=wrong)

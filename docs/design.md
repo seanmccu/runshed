@@ -140,6 +140,15 @@ job can't be moved once it's queued, so where it runs is chosen before it's queu
   gets the job summary instead. The caller gives its pick job `pull-requests: write`: a called workflow can't ask
   for more than its caller grants without failing to start, so a repo that grants nothing gets no comment and keeps
   working. The write token is safe there because the pick job runs only runshed's script, never the PR's code.
+- **The heartbeat's pace** (runshed#22): `[service] heartbeat_seconds`, 60 by default. Every heartbeat is a write
+  the App's rate limit counts (polling isn't: it's cached with ETags, and GitHub doesn't count a 304), so the pace
+  sets how many repos fit: about 25 at 60 seconds. The stale limit (3 heartbeats) and the rescue's wait (5) follow
+  from it instead of being settings of their own, so they can't disagree. Each machine writes its stale limit to the
+  repos it serves as `RUNSHED_<SYSTEM>_STALE_SECONDS`, per system like the fallback, and only when it isn't the
+  default; the pick job reads it there, with its `stale-seconds` input for a repo without one. A machine moving a
+  stranded job uses the stale limit of the job's system from the repo, since the other machine may beat at another
+  pace. The default stays 60: at a few repos it takes a small share of the limit, and it notices a crash within 3
+  minutes. `runshed test` warns past half the limit.
 - **Turning the fallback off** (runshed#21): `[<system>] fallback = false` makes a system's jobs wait for its machine
   instead, for someone who would rather wait than pay, or whose jobs only work on their own machines. The default
   stays on: an update changes nothing, and CI never sits waiting for a machine that's asleep with nothing on the PR
