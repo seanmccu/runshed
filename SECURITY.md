@@ -1,7 +1,7 @@
 # Security
 
-runshed runs code from pull requests on your own machines, so its isolation is the point of it. The README's
-Security section says what each system isolates and what it doesn't, and `docs/design.md` says why.
+runshed runs your private repos' GitHub Actions jobs on your own machines, each in a fresh VM. The README's Security
+section says what each system isolates and what it doesn't, and `docs/design.md` says why.
 
 ## Reporting a vulnerability
 
