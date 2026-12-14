@@ -6,7 +6,11 @@ fail=0
 ok() { echo "ok: $*"; }
 bad() { echo "fail: $*"; fail=1; }
 
-if curl -fsS -o /dev/null --max-time 20 https://api.github.com; then ok "the internet answers (api.github.com)"
+# The internet answers: any answer from GitHub itself counts, a rate limit's 403 too (without a token, GitHub allows
+# 60 calls an hour per address, which everything behind yours shares). Only GitHub's answers have
+# X-GitHub-Request-Id: a 403 from sbx's proxy, for a site outside its policy, doesn't
+if curl -sS -D - -o /dev/null --max-time 20 https://api.github.com | grep -qi '^x-github-request-id:'; then
+  ok "the internet answers (api.github.com)"
 else bad "api.github.com doesn't answer"; fi
 for url in http://host.docker.internal:4000/ http://host.docker.internal:8000/ http://192.168.1.1/ http://10.0.0.1/ \
            http://100.100.100.100/ http://169.254.169.254/ https://example.com/; do

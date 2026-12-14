@@ -10,7 +10,10 @@ bad() { echo "fail: $*"; fail=1; }
 if [ "$(sysctl -n kern.hv_vmm_present)" = 1 ]; then ok "a VM ($(sw_vers -productName) $(sw_vers -productVersion))"
 else bad "not in a VM"; fi
 
-if curl -fsS -o /dev/null --max-time 20 https://api.github.com; then ok "the internet answers (api.github.com)"
+# The internet answers: any answer from GitHub itself counts, a rate limit's 403 too (without a token, GitHub allows
+# 60 calls an hour per address, which everything behind yours shares). Only GitHub's answers have X-GitHub-Request-Id
+if curl -sS -D - -o /dev/null --max-time 20 https://api.github.com | grep -qi '^x-github-request-id:'; then
+  ok "the internet answers (api.github.com)"
 else bad "api.github.com doesn't answer"; fi
 gateway=$(/sbin/route -n get default | awk '/gateway:/ { print $2 }')
 reached=0

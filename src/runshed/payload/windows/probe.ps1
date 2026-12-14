@@ -10,8 +10,10 @@ $admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdenti
     [Security.Principal.WindowsBuiltInRole]::Administrator)
 if ($admin) { $failed += 1 }
 
-# 2: the internet answers
-try { Invoke-WebRequest https://api.github.com -UseBasicParsing -TimeoutSec 20 | Out-Null } catch { $failed += 2 }
+# 2: the internet answers: any answer from GitHub itself counts, a rate limit's 403 too (without a token, GitHub allows
+# 60 calls an hour per address, which everything behind yours shares). Only GitHub's answers have X-GitHub-Request-Id
+try { Invoke-WebRequest https://api.github.com -UseBasicParsing -TimeoutSec 20 | Out-Null }
+catch { if ("$($_.Exception.Response.Headers)" -notmatch 'X-GitHub-Request-Id') { $failed += 2 } }
 
 # 4: no private address: the host (the gateway), the tailnet, the home network, the cloud metadata address
 $gateway = (Get-NetRoute -DestinationPrefix 0.0.0.0/0 | Select-Object -First 1).NextHop
