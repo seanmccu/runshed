@@ -146,6 +146,8 @@ job can't be moved once it's queued, so where it runs is chosen before it's queu
   gets the job summary instead. The caller gives its pick job `pull-requests: write`: a called workflow can't ask
   for more than its caller grants without failing to start, so a repo that grants nothing gets no comment and keeps
   working. The write token is safe there because the pick job runs only runshed's script, never the PR's code.
+  The comment is tested with a fake `gh` (`tests/test_pick.py`), not on this repo's own PRs: CI's call to the
+  pick job gets no write token, since a comment there would read as news about runners this repo doesn't use.
 - **The heartbeat's pace** (runshed#22): `[service] heartbeat_seconds`, 60 by default. Every heartbeat is a write
   the App's rate limit counts (polling isn't: it's cached with ETags, and GitHub doesn't count a 304), so the pace
   sets how many repos fit: about 25 at 60 seconds. The stale limit (3 heartbeats) and the rescue's wait (5) follow
