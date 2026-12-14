@@ -9,7 +9,7 @@ a fresh VM that is deleted afterwards. When a machine is off or asleep, jobs fal
 | Linux | the same Windows PC, or an x64 Linux computer | Docker Sandboxes (sbx): a microVM per job |
 | macOS | a Mac with Apple silicon | Tart: a clone of a base VM per job |
 
-[Getting started](#getting-started) · [Commands](#commands) · [Settings](#settings) ·
+[Getting started](#getting-started) · [Commands](#commands) · [Settings](#settings) · [Security](#security) ·
 [What changed](CHANGELOG.md) · [Why it works this way](docs/design.md)
 
 ## How it works
@@ -38,58 +38,6 @@ a fresh VM that is deleted afterwards. When a machine is off or asleep, jobs fal
 5. **It tells you when jobs fall back.** On a pull request, the pick job keeps one comment saying which systems ran
    on GitHub's runners (paid minutes) or waited, and why, and edits it when they're back. On a push, it writes the
    same to the run's summary. A system no machine has served in that repo gets neither.
-
-## Security
-
-CI runs whatever code a push or pull request brings, some of it written by agents. So:
-
-- **One job per VM.** A VM and its runner are never reused.
-- **Windows jobs:**
-  - run as a standard user, not an administrator;
-  - can't reach private addresses (`10/8`, `172.16/12`, `192.168/16`, `169.254/16`, `100.64/10`, `fc00::/7`,
-    `fe80::/10`), so neither the host, nor your home network, nor a tailnet. The rules are in the sandbox's
-    firewall, and a standard user can't change them;
-  - use public DNS servers (`[windows] dns`);
-  - have no clipboard, printers, audio, video or GPU from the host;
-  - get nothing from the host but the tools, read-only.
-- **Linux jobs:**
-  - reach only what sbx's network policy allows (GitHub, package and container registries, OS packages): never
-    the host, your home network, a tailnet or any other site. The policy is enforced outside the VM, by sbx's
-    proxy, so the job may have `sudo`, as on GitHub's runners;
-  - get nothing from the host but its DNS settings: no folder;
-  - get no sbx secret: the service runs no Linux job while sbx has a secret for every sandbox (one scoped to a
-    sandbox, like an agent's GitHub token, stays there).
-- **macOS jobs:**
-  - run as the image's `admin` user, with `sudo`, as on GitHub's macOS runners, rather than as a standard user
-    ([docs/design.md](docs/design.md)): jobs that install with `sudo` or Homebrew work as they do on GitHub. It
-    gives nothing outside the VM, because what keeps a job in is outside it: Tart and softnet run on the Mac, and
-    the job can change anything in its own VM, which is deleted afterwards;
-  - can't reach private addresses: softnet, a program on the Mac that carries the VM's network, drops anything to
-    `10/8`, `172.16/12`, `192.168/16`, `100.64/10`, `169.254/16`, `127/8`, `0/8`, `192.0.0/24`, `198.18/15` and
-    multicast. So not the Mac (the VM's gateway), your home network, the tailnet or a metadata address. softnet
-    filters IPv4 only; the VM gets no IPv6 address beyond its link, and the probe checks that;
-  - use public DNS servers (`[macos] dns`): the Mac's own DNS is blocked too;
-  - get nothing from the host: no shared folder, clipboard, audio or screen. The base VM has SSH and screen
-    sharing off, and each VM gets a random MAC address and serial number;
-  - runshed reaches into the VM through Tart's guest agent, to start the runner; nothing in the VM can use it
-    to reach the Mac.
-- **A service on the host** that listens on localhost only is out of every VM's reach.
-- **Never a public repo.** The service skips one, and `test` fails on it.
-- **No secrets** but the job's `GITHUB_TOKEN`. Don't install the App on a repo whose workflows use secrets (Actions,
-  environment or Dependabot secrets): its jobs would bring them onto your machine. runshed doesn't check this. The
-  probe workflow checks that its own job sees none.
-- **Limits.**
-  - Windows Sandbox has no network allowlist, only on or off: a Windows job reaches the whole internet. So does a
-    macOS job: softnet filters by address, not by site name.
-  - Linux jobs share sbx's global rules with every other sandbox on the computer (an agent's too): a global allow
-    you add for one reaches CI jobs as well.
-  - A job's writes outside the VM are what its `GITHUB_TOKEN` allows.
-- **The GitHub App** has Administration, Actions and Variables (write), and is installed only on the repos you pick.
-  Its key stays in the home folder (`~/.runshed`), one per machine, never in a VM or a repo.
-- **Runner names** carry the computer's name (`runshed-<computer>-<system>-<id>`), which the served repos' job logs
-  and runner lists show.
-
-`runshed test` checks a fresh VM on each system against this list; `runshed test --workflow` does it in a real job.
 
 ## Getting started
 
@@ -280,3 +228,55 @@ repo it serves as `RUNSHED_<SYSTEM>_FALLBACK` (an organization can set that vari
 waiting job runs when the machine comes back; GitHub cancels one that has waited 24 hours. A repo that has never had
 a heartbeat for a system still goes to GitHub's runners. To stop using runshed on a machine for good, set
 `fallback = true` and `runshed restart` first, or delete the variables, or that system's jobs keep waiting for it.
+
+## Security
+
+CI runs whatever code a push or pull request brings, some of it written by agents. So:
+
+- **One job per VM.** A VM and its runner are never reused.
+- **Windows jobs:**
+  - run as a standard user, not an administrator;
+  - can't reach private addresses (`10/8`, `172.16/12`, `192.168/16`, `169.254/16`, `100.64/10`, `fc00::/7`,
+    `fe80::/10`), so neither the host, nor your home network, nor a tailnet. The rules are in the sandbox's
+    firewall, and a standard user can't change them;
+  - use public DNS servers (`[windows] dns`);
+  - have no clipboard, printers, audio, video or GPU from the host;
+  - get nothing from the host but the tools, read-only.
+- **Linux jobs:**
+  - reach only what sbx's network policy allows (GitHub, package and container registries, OS packages): never
+    the host, your home network, a tailnet or any other site. The policy is enforced outside the VM, by sbx's
+    proxy, so the job may have `sudo`, as on GitHub's runners;
+  - get nothing from the host but its DNS settings: no folder;
+  - get no sbx secret: the service runs no Linux job while sbx has a secret for every sandbox (one scoped to a
+    sandbox, like an agent's GitHub token, stays there).
+- **macOS jobs:**
+  - run as the image's `admin` user, with `sudo`, as on GitHub's macOS runners, rather than as a standard user
+    ([docs/design.md](docs/design.md)): jobs that install with `sudo` or Homebrew work as they do on GitHub. It
+    gives nothing outside the VM, because what keeps a job in is outside it: Tart and softnet run on the Mac, and
+    the job can change anything in its own VM, which is deleted afterwards;
+  - can't reach private addresses: softnet, a program on the Mac that carries the VM's network, drops anything to
+    `10/8`, `172.16/12`, `192.168/16`, `100.64/10`, `169.254/16`, `127/8`, `0/8`, `192.0.0/24`, `198.18/15` and
+    multicast. So not the Mac (the VM's gateway), your home network, the tailnet or a metadata address. softnet
+    filters IPv4 only; the VM gets no IPv6 address beyond its link, and the probe checks that;
+  - use public DNS servers (`[macos] dns`): the Mac's own DNS is blocked too;
+  - get nothing from the host: no shared folder, clipboard, audio or screen. The base VM has SSH and screen
+    sharing off, and each VM gets a random MAC address and serial number;
+  - runshed reaches into the VM through Tart's guest agent, to start the runner; nothing in the VM can use it
+    to reach the Mac.
+- **A service on the host** that listens on localhost only is out of every VM's reach.
+- **Never a public repo.** The service skips one, and `test` fails on it.
+- **No secrets** but the job's `GITHUB_TOKEN`. Don't install the App on a repo whose workflows use secrets (Actions,
+  environment or Dependabot secrets): its jobs would bring them onto your machine. runshed doesn't check this. The
+  probe workflow checks that its own job sees none.
+- **Limits.**
+  - Windows Sandbox has no network allowlist, only on or off: a Windows job reaches the whole internet. So does a
+    macOS job: softnet filters by address, not by site name.
+  - Linux jobs share sbx's global rules with every other sandbox on the computer (an agent's too): a global allow
+    you add for one reaches CI jobs as well.
+  - A job's writes outside the VM are what its `GITHUB_TOKEN` allows.
+- **The GitHub App** has Administration, Actions and Variables (write), and is installed only on the repos you pick.
+  Its key stays in the home folder (`~/.runshed`), one per machine, never in a VM or a repo.
+- **Runner names** carry the computer's name (`runshed-<computer>-<system>-<id>`), which the served repos' job logs
+  and runner lists show.
+
+`runshed test` checks a fresh VM on each system against this list; `runshed test --workflow` does it in a real job.
