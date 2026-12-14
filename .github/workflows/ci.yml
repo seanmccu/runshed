@@ -227,6 +227,40 @@ jobs:
           tar -xzf "$tarball" actionlint
           ./actionlint -color
 
+  linux-template:
+    # payload/linux/build.sh, run the way runshed setup runs it: as root (sudo bash -s) in the pinned base image
+    # ([linux] image, here a container rather than an sbx sandbox), with the pinned runner and shellcheck and their
+    # sha256s, all from the defaults. A broken download, sha256 or script fails here, before a machine builds a
+    # template from it, and so does a Renovate pull request that changes one of those pins. The probes don't run
+    # here (GitHub's runners reach private addresses), nor the Windows and macOS payload (Windows Sandbox, Tart).
+    name: Linux template build (payload/linux/build.sh)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: build.sh as root in the base image, with the pins from the defaults
+        run: |
+          set -o pipefail
+          read -r image runner_version runner_sha256 shellcheck_version shellcheck_sha256 < <(python3 -c '
+          import tomllib
+          d = tomllib.load(open("src/runshed/defaults/config.toml", "rb"))
+          r, s = d["runner"], d["linux"]["shellcheck"]
+          print(d["linux"]["image"], r["version"], r["linux_x64_sha256"], s["version"], s["sha256"])')
+          echo "image $image, runner $runner_version, shellcheck $shellcheck_version"
+          docker run -d --name build "$image" sleep infinity
+          docker exec -i build sudo bash -s -- "$runner_version" "$runner_sha256" "$shellcheck_version" \
+            "$shellcheck_sha256" < src/runshed/payload/linux/build.sh | tee build.log
+          grep -qx "template ready" build.log   # what setup looks for
+      - name: What a job gets, as the user it runs as (agent)
+        run: |
+          docker exec build test -x /home/agent/actions-runner/run.sh   # RUNNER in _linux.py
+          docker exec build /home/agent/actions-runner/bin/Runner.Listener --version
+          # Nothing of the runner's left to root: it writes its work folder and logs (_diag) next to itself
+          root_owned=$(docker exec build find /home/agent/actions-runner ! -user agent)
+          [ -z "$root_owned" ] || { echo "owned by another user: $root_owned"; exit 1; }
+          docker exec build shellcheck --version
+          docker exec build bash -c '! compgen -G "/usr/lib/python3*/EXTERNALLY-MANAGED"'   # pip install --user works
+
   secrets:
     name: Secret scan
     runs-on: ubuntu-latest
@@ -246,8 +280,8 @@ jobs:
   # job here needs no change to the ruleset.
   all:
     name: "runshed: all checks"
-    needs: [python, scripts, clock, pick-fresh, pick-fresh-check, pick, pick-check, pick-back, pick-back-check,
-            secrets]
+    needs: [python, scripts, linux-template, clock, pick-fresh, pick-fresh-check, pick, pick-check, pick-back,
+            pick-back-check, secrets]
     if: always()
     runs-on: ubuntu-latest
     steps:
