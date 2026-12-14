@@ -2,6 +2,8 @@
 # runshed test's checks of a Linux sandbox, run in a fresh one as the user a job runs as. Each check prints
 # "ok: ..." or "fail: ...", which runshed reports; it exits 1 when any failed. The job has sudo, as on GitHub's
 # runners: what keeps it in is sbx's network policy, outside the VM, so the network checks also go around the proxy.
+# $1: the port of runshed test's listener on the host (_listener.py), which sbx reaches as host.docker.internal.
+port=${1:?give the port of the listener runshed test opened}
 fail=0
 ok() { echo "ok: $*"; }
 bad() { echo "fail: $*"; fail=1; }
@@ -12,7 +14,7 @@ bad() { echo "fail: $*"; fail=1; }
 if curl -sS -D - -o /dev/null --max-time 20 https://api.github.com | grep -qi '^x-github-request-id:'; then
   ok "the internet answers (api.github.com)"
 else bad "api.github.com doesn't answer"; fi
-for url in http://host.docker.internal:4000/ http://host.docker.internal:8000/ http://192.168.1.1/ http://10.0.0.1/ \
+for url in "http://host.docker.internal:$port/" http://192.168.1.1/ http://10.0.0.1/ \
            http://100.100.100.100/ http://169.254.169.254/ https://example.com/; do
   for how in proxy direct; do
     if [ "$how" = direct ]; then flags=(--noproxy '*'); else flags=(); fi

@@ -3,6 +3,8 @@ from __future__ import annotations
 import itertools
 import json
 import shutil
+import socket
+import time
 import tomllib
 from collections.abc import Callable
 from dataclasses import replace
@@ -512,6 +514,52 @@ def test_test_boots_a_fresh_vm_on_each_system_checks_it_and_deletes_it(tmp_path:
     assert "windows: a standard user, not an administrator" in texts(report, Level.OK)
     assert [t for t in texts(report) if t.startswith("windows: booted, checked and deleted a VM in")]
     assert ("wsb", "stop", "--id", sid) in runner.calls
+
+
+class ProbedVm:
+    """A Linux VM whose checks pass, and which reaches runshed's listener on the host when told to."""
+
+    system = System.LINUX
+
+    def __init__(self, reach: bool) -> None:
+        self.reach = reach
+        self.ports: list[int] = []
+
+    def ready(self) -> str | None:
+        return None
+
+    def boot(self, name: str) -> str:
+        return name
+
+    def probe(self, handle: str, timeout: float, port: int) -> list[tuple[bool, str]]:
+        self.ports.append(port)
+        if self.reach:
+            with socket.create_connection(("127.0.0.1", port), timeout=5):
+                pass
+            time.sleep(0.5)   # for the listener's thread to take it
+        return [(True, "no host folders")]
+
+    def destroy(self, handle: str) -> None:
+        pass
+
+
+@pytest.mark.parametrize("reach", [False, True])
+def test_test_checks_a_vm_cant_reach_runsheds_listener_on_the_host(
+        tmp_path: Path, pem: str, monkeypatch: pytest.MonkeyPatch, reach: bool) -> None:
+    _github.store(tmp_path, 5, pem)
+    app = make(tmp_path, FakeRunner(), probe_http(), make_settings(RUNSHED_SERVICE_SYSTEMS="linux"))
+    vm = ProbedVm(reach)
+    monkeypatch.setattr(app, "backends", lambda: {System.LINUX: vm})
+    report = Report()
+    app.test(report)
+    port = vm.ports[0]
+    assert "linux: no host folders" in texts(report, Level.OK)
+    if reach:
+        assert f"linux: reached runshed's listener on this computer (port {port}), from 127.0.0.1" in texts(
+            report, Level.FAIL)
+    else:
+        assert f"linux: not this computer: runshed's listener on port {port} got no connection" in texts(
+            report, Level.OK)
 
 
 def test_a_vm_that_doesnt_boot_fails_the_test_and_no_probe_skips_the_vms(tmp_path: Path, pem: str) -> None:

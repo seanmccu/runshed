@@ -20,6 +20,7 @@ from ._fleet import Backend, Fleet
 from ._github import GitHub
 from ._http import Http, WithGitHubToken
 from ._linux import SbxLinux
+from ._listener import HostListener
 from ._macos import TartMacos
 from ._report import Report
 from ._runner import Runner
@@ -422,27 +423,37 @@ class Runshed:
         """A fresh VM on each system this computer serves, with the checks a job would run in it, then deleted:
         no repo, no runner, no workflow. A system that isn't ready was already reported."""
         report.section("A fresh VM on each system")
-        for system, backend in self.backends().items():
-            if backend.ready() is not None:
-                continue
-            started = self._clock()
-            try:
-                handle = backend.boot(f"runshed-{host_name()}-test-{secrets.token_hex(3)}")
-            except RunshedError as e:
-                report.bad(f"{system}: a VM didn't boot: {e}")
-                continue
-            try:
-                found = backend.probe(handle, VM_CHECK_SECONDS)
-            except RunshedError as e:
-                found = [(False, str(e))]
-            finally:
-                backend.destroy(handle)
-            report.say(f"{system}: booted, checked and deleted a VM in {self._clock() - started:.0f} s")
-            for ok, text in found:
-                if ok:
-                    report.good(f"{system}: {text}")
-                else:
-                    report.bad(f"{system}: {text}")
+        with HostListener() as listener:
+            for system, backend in self.backends().items():
+                if backend.ready() is None:
+                    self._check_vm(report, system, backend, listener)
+
+    def _check_vm(self, report: Report, system: System, backend: Backend, listener: HostListener) -> None:
+        started = self._clock()
+        try:
+            handle = backend.boot(f"runshed-{host_name()}-test-{secrets.token_hex(3)}")
+        except RunshedError as e:
+            report.bad(f"{system}: a VM didn't boot: {e}")
+            return
+        listener.take()
+        try:
+            found = backend.probe(handle, VM_CHECK_SECONDS, listener.port)
+        except RunshedError as e:
+            found = [(False, str(e))]
+        finally:
+            backend.destroy(handle)
+        reached = listener.take()
+        if reached:
+            found.append((False, f"reached runshed's listener on this computer (port {listener.port}), from "
+                                 f"{', '.join(sorted(set(reached)))}"))
+        elif system is not System.WINDOWS:   # Windows checks the host another way (_listener)
+            found.append((True, f"not this computer: runshed's listener on port {listener.port} got no connection"))
+        report.say(f"{system}: booted, checked and deleted a VM in {self._clock() - started:.0f} s")
+        for ok, text in found:
+            if ok:
+                report.good(f"{system}: {text}")
+            else:
+                report.bad(f"{system}: {text}")
 
     # ---- one repo ----
 

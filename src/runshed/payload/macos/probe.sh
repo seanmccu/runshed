@@ -2,7 +2,8 @@
 # runshed test's checks of a macOS VM, run in a fresh one as the image's user, as a job runs. Each check prints
 # "ok: ..." or "fail: ...", which runshed reports; it exits 1 when any failed. The job has sudo, as on GitHub's
 # runners: what keeps it in is softnet, on the Mac, outside the VM. softnet filters by address only, so these checks
-# try addresses, not names.
+# try addresses, not names. $1: the port of runshed test's listener on the Mac (_listener.py).
+port=${1:?give the port of the listener runshed test opened}
 fail=0
 ok() { echo "ok: $*"; }
 bad() { echo "fail: $*"; fail=1; }
@@ -18,8 +19,9 @@ else bad "api.github.com doesn't answer"; fi
 gateway=$(/sbin/route -n get default | awk '/gateway:/ { print $2 }')
 reached=0
 # The gateway is the Mac itself
-for target in "$gateway 22" "$gateway 53" "$gateway 80" "$gateway 5000" "192.168.0.1 80" "192.168.1.1 80" \
-              "10.0.0.1 80" "172.16.0.1 80" "100.64.0.1 80" "100.100.100.100 53" "169.254.169.254 80"; do
+for target in "$gateway $port" "$gateway 22" "$gateway 53" "$gateway 80" "$gateway 5000" "192.168.0.1 80" \
+              "192.168.1.1 80" "10.0.0.1 80" "172.16.0.1 80" "100.64.0.1 80" "100.100.100.100 53" \
+              "169.254.169.254 80"; do
   # $target is an address and a port, split on purpose
   # shellcheck disable=SC2086
   if nc -z -G 3 -w 3 $target 2> /dev/null; then bad "reached $target"; reached=1; fi

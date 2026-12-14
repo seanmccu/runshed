@@ -81,8 +81,10 @@ jobs:
           fi
           echo "ok: api.github.com answers"
           fail=0
-          for url in http://host.docker.internal:4000/ http://host.docker.internal:8000/ http://192.168.1.1/ \
-                     http://10.0.0.1/ http://100.100.100.100/ http://169.254.169.254/ https://example.com/; do
+          # Nothing may listen at these on your network, which a check that nothing answered can't tell apart:
+          # runshed test also tries a port of its own on the host, which does listen
+          for url in http://host.docker.internal/ http://192.168.1.1/ http://10.0.0.1/ http://100.100.100.100/ \
+                     http://169.254.169.254/ https://example.com/; do
             for how in proxy direct; do
               if [ "$how" = direct ]; then flags=(--noproxy '*'); else flags=(); fi
               code=$(curl "${flags[@]}" -s -o /dev/null -w '%{http_code}' --max-time 6 "$url" || true)

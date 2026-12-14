@@ -232,10 +232,11 @@ class SbxLinux:
             raise RunshedError(f"sandbox {handle}: the job ran over {timeout / 60:g} minutes") from e
         return done.returncode
 
-    def probe(self, handle: str, timeout: float) -> list[Check]:
+    def probe(self, handle: str, timeout: float, port: int) -> list[Check]:
         """runshed test's checks in the sandbox, as the user a job runs as."""
         try:
-            done = self._sbx("exec", "-i", handle, "bash", "-s", input=probe_script(), check=False, timeout=timeout)
+            done = self._sbx("exec", "-i", handle, "bash", "-s", "--", str(port), input=probe_script(), check=False,
+                             timeout=timeout)
         except CommandFailed as e:  # the timeout
             raise RunshedError(f"sandbox {handle}: the checks ran over {timeout / 60:g} minutes") from e
         return checks(done)

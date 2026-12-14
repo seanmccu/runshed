@@ -1,0 +1,63 @@
+"""A port of runshed's own on this computer, open while runshed test checks the VMs, that no VM may reach.
+
+The checks in a VM also try ports that happened to have services on the first machine, the home network's usual
+router addresses and the like; on another machine nothing may listen there, and a check that nothing answered
+proves nothing. This port listens for sure, so a VM that can't reach it shows the host is out of its reach.
+
+On Windows it listens on localhost only: listening on the network would make Windows Firewall ask whether Python may
+accept connections. That still serves Linux jobs, which reach the host's localhost through sbx's
+host.docker.internal; Windows jobs check the host another way (payload/windows/bootstrap.ps1)."""
+
+from __future__ import annotations
+
+import socket
+import sys
+import threading
+from types import TracebackType
+
+
+class HostListener:
+    """Accepts and closes every connection, keeping where each came from, until closed. Use it in a with block."""
+
+    def __init__(self, *, everywhere: bool | None = None) -> None:
+        everywhere = sys.platform != "win32" if everywhere is None else everywhere
+        self._socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self._socket.bind(("0.0.0.0" if everywhere else "127.0.0.1", 0))
+        self._socket.listen(8)
+        self._socket.settimeout(0.2)
+        self.port: int = self._socket.getsockname()[1]
+        self._reached: list[str] = []
+        self._lock = threading.Lock()
+        self._closing = threading.Event()
+        self._thread = threading.Thread(target=self._accept, name="runshed-listener", daemon=True)
+        self._thread.start()
+
+    def _accept(self) -> None:
+        while not self._closing.is_set():
+            try:
+                connection, (address, _) = self._socket.accept()
+            except TimeoutError:
+                continue
+            except OSError:   # closed
+                return
+            connection.close()
+            with self._lock:
+                self._reached.append(address)
+
+    def take(self) -> list[str]:
+        """The addresses that connected since the last take."""
+        with self._lock:
+            reached, self._reached = self._reached, []
+        return reached
+
+    def close(self) -> None:
+        self._closing.set()
+        self._thread.join(2)
+        self._socket.close()
+
+    def __enter__(self) -> HostListener:
+        return self
+
+    def __exit__(self, kind: type[BaseException] | None, error: BaseException | None,
+                 trace: TracebackType | None) -> None:
+        self.close()
