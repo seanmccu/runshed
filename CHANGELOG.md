@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.0 - 2026-12-14
 
 - Several computers can run jobs for the same operating system (Windows, Linux or macOS). Before starting a runner,
   each computer counts the runners already able to take the job, including those started by other computers, so
