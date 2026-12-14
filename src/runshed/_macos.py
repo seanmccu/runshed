@@ -298,7 +298,11 @@ class TartMacos:
             if vm.done.is_set():
                 out = (vm.result.stderr.strip() or vm.result.stdout.strip()) if vm.result else ""
                 raise RunshedError(f"VM {name} stopped while starting: {out[-400:]}")
-            if self._tart("exec", name, "true", check=False, timeout=30).ok:
+            try:
+                answered = self._tart("exec", name, "true", check=False, timeout=30).ok
+            except CommandFailed:   # tart exec waits for the guest agent, and a slow boot outlasts one try
+                answered = False
+            if answered:
                 return
             if self._clock() > deadline:
                 raise RunshedError(f"VM {name} didn't answer within {BOOT_SECONDS} s")
