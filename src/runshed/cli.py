@@ -152,7 +152,8 @@ def _say_settings(settings: Settings, out: TextIO) -> None:
 
 
 def _print_status(status: dict[str, Any], out: TextIO) -> None:
-    running = "running" if status["running"] else "not running"
+    running = ("not running" if not status["running"] else
+               "running, starting: its first pass over the repos" if status["phase"] == "starting" else "running")
     print(f"service       {running} ({status['service'] or 'service'}: {status['task'] or 'none'})", file=out)
     beat = status["heartbeat_seconds_ago"]
     print(f"heartbeat     {f'{beat} s ago' if beat is not None else 'none'} "

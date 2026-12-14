@@ -1,11 +1,14 @@
 from __future__ import annotations
 
+import itertools
 import json
 import shutil
 import tomllib
+from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 import pytest
 from conftest import make_settings
@@ -15,8 +18,9 @@ from test_macos import pinned as macos_pinned
 from test_tools import pinned, zipped
 
 from runshed import _github, _macos, _pin, _service, _windows
-from runshed._app import Runshed, host_name
+from runshed._app import STATE_SECONDS, Runshed, host_name
 from runshed._errors import RunshedError, SettingsError
+from runshed._http import Response
 from runshed._linux import template_tag
 from runshed._macos import TartMacos, base_name
 from runshed._power import NoPower
@@ -343,6 +347,88 @@ def test_start_reports_a_service_that_doesnt_come_up(tmp_path: Path, pem: str) -
     assert "didn't start within 30 seconds" in texts(report, Level.FAIL)[0]
 
 
+def many_repos(clock: Clock, *, each_call: Callable[[], None] = lambda: None) -> FakeHttp:
+    """GitHub with the App on 12 repos and no [github] repos to narrow them, where every call takes a second: the
+    first tick takes over a minute (#42)."""
+    http = github_http()
+    http.on("GET", r"/installation/repositories\?", reply(200, {"repositories": [
+        {"full_name": f"me/r{i}", "private": True} for i in range(12)]}))
+    http.on("GET", r"/actions/runs\?", reply(200, {"workflow_runs": []}))
+    http.on("GET", r"/actions/runners\?", reply(200, {"runners": []}))
+    for method in ("PATCH", "DELETE"):
+        http.on(method, r"/actions/variables/", reply(204))
+    answer = http.request
+
+    def slow(method: str, url: str, **kwargs: Any) -> Response:
+        clock.now += 1
+        each_call()
+        return answer(method, url, **kwargs)
+
+    http.request = slow  # type: ignore[method-assign]
+    return http
+
+
+def states_written(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
+    written: list[dict[str, Any]] = []
+    write = _service.write_state
+
+    def record(folder: Path, state: dict[str, Any]) -> None:
+        written.append(state)
+        write(folder, state)
+
+    monkeypatch.setattr(_service, "write_state", record)
+    return written
+
+
+def test_start_succeeds_while_a_slow_first_tick_runs(tmp_path: Path, pem: str,
+                                                    monkeypatch: pytest.MonkeyPatch) -> None:
+    clock = Clock()
+    every = make_settings(RUNSHED_GITHUB_REPOS="")
+    serving = tmp_path / "serving"
+    _github.store(serving, 5, pem)
+    write = _service.write_state
+    written = states_written(monkeypatch)
+    began = clock.now
+    make(serving, FakeRunner(), many_repos(clock), every, clock=clock).serve(ticks=1)
+    first, *_ = written
+    assert first["running"] and first["phase"] == "starting" and len(first["repos"]) == 12
+    assert first["updated"] - began < 10   # before the pass over each repo's runners
+    ticked = next(w for w in written if w["phase"] == "serving")
+    assert ticked["updated"] - began > 60   # the first tick is slow, ...
+    times = [w["updated"] for w in written if w["running"]]
+    assert max(b - a for a, b in itertools.pairwise(times)) <= STATE_SECONDS + 2   # ... but the state stays fresh
+
+    # start, from the same moment, sees what serve wrote by then: up after a few seconds, not after the tick
+    _github.store(tmp_path, 5, pem)
+    settings, http = with_tools(tmp_path)
+    settings = replace(settings, repos=())
+    make(tmp_path, http=http, settings=settings).setup(Report())
+    clock.now = began
+    clock.on_sleep.append(lambda: [write(tmp_path, w) for w in written[:1] if w["updated"] <= clock.now])
+    report = Report()
+    make(tmp_path, FakeRunner(), http, settings, clock=clock).start(report)
+    assert texts(report, Level.OK)[-1].startswith("serving windows jobs of 12 repos")
+    assert clock.now - began < 10 and not texts(report, Level.FAIL)
+
+
+def test_stop_during_a_slow_first_tick_ends_it_between_repos(tmp_path: Path, pem: str) -> None:
+    _github.store(tmp_path, 5, pem)
+    clock = Clock()
+    began = clock.now
+    stop = _service.stop_file(tmp_path)
+
+    def stop_after_20_seconds() -> None:
+        if clock.now - began == 20:
+            stop.write_text("stop\n", encoding="utf-8")
+
+    http = many_repos(clock, each_call=stop_after_20_seconds)
+    make(tmp_path, FakeRunner(), http, make_settings(RUNSHED_GITHUB_REPOS=""), clock=clock).serve()
+    state = _service.read_state(tmp_path)
+    assert state is not None and state["running"] is False and state["phase"] == "stopped"
+    assert clock.now - began < 45   # well within stop's 90 seconds, though the first tick alone takes over 60
+    assert len(http.calls("GET", r"/actions/runs\?")) < 24   # it didn't look at every repo's jobs
+
+
 def test_stop(tmp_path: Path) -> None:
     clock = Clock()
     report = Report()
@@ -369,8 +455,12 @@ def test_status(tmp_path: Path) -> None:
                                     "slots": [{"name": "x"}], "ready": {"windows": None}})
     status = make(tmp_path, runner, clock=clock).status()
     assert status["running"] and status["task"] == "Running" and status["heartbeat_seconds_ago"] == 20
+    assert status["phase"] == "serving"   # a state from before the phase was written
+    _service.write_state(tmp_path, {"running": True, "phase": "starting", "updated": clock.now - 10})
+    assert make(tmp_path, runner, clock=clock).status()["phase"] == "starting"
     clock.now += 600
-    assert not make(tmp_path, runner, clock=clock).status()["running"]
+    status = make(tmp_path, runner, clock=clock).status()
+    assert not status["running"] and status["phase"] is None
 
 
 def test_fallback_words_say_where_each_systems_jobs_go_while_this_computer_is_off(tmp_path: Path) -> None:
@@ -567,6 +657,12 @@ def test_test_serves_every_private_repo_the_app_is_installed_on(tmp_path: Path, 
     # Installed on all repos, a public one is only skipped: it's not a mistake to fix
     assert "me/open is public: runshed never serves it" in texts(report, Level.WARN)
     assert not [t for t in texts(report, Level.FAIL) if "me/" in t or "no repos" in t]
+    # init runs test right after start, which no longer waits for the first tick: that's fine
+    _service.write_state(tmp_path, {"running": True, "phase": "starting", "updated": Clock().now,
+                                    "repos": ["me/one"]})
+    report = Report()
+    make(tmp_path, FakeRunner(), http, settings).test(report, probe=False)
+    assert "the service runs, starting: its first pass over 1 repos (no heartbeat yet)" in texts(report, Level.OK)
 
 
 def test_start_with_no_repos_yet_says_where_to_add_them(tmp_path: Path, pem: str) -> None:

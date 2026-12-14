@@ -337,10 +337,12 @@ runshed --config F test    # any command: read F instead of ~/.runshed/config.to
 **Exit codes:** 0 when everything passed, 1 when something failed (a FAIL line says what), 2 for a usage mistake,
 130 when stopped with Ctrl+C.
 
-**`status --json`** has `running`, `task` (the state of the scheduled task, LaunchAgent or systemd service) and
-`service` (which of the three), `heartbeat_seconds_ago`, `stale_seconds` (older than this, jobs go to GitHub's runners), `systems`,
-`repos` (served now), `repos_filter` (`[github] repos`; empty: all), `fallback` (each system's setting), `ready`
-(each system: `null`, or why it isn't), `slots` (each VM: `name`, `phase`, `repo`) and `log`.
+**`status --json`** has `running`, `phase` (while running: `starting` until its first pass over the repos ends,
+which takes several GitHub calls a repo, then `serving`; else `null`), `task` (the state of the scheduled task,
+LaunchAgent or systemd service) and `service` (which of the three), `heartbeat_seconds_ago`, `stale_seconds` (older
+than this, jobs go to GitHub's runners), `systems`, `repos` (served now), `repos_filter` (`[github] repos`; empty:
+all), `fallback` (each system's setting), `ready` (each system: `null`, or why it isn't), `slots` (each VM: `name`,
+`phase`, `repo`) and `log`.
 
 **Logs:** the service writes to `logs/serve.log` in the home folder, and its state (what `status` reads) to
 `state.json` beside it.

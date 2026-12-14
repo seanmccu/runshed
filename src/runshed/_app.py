@@ -32,6 +32,7 @@ APP_CALLS_AN_HOUR = 5000   # a GitHub App installation's rate limit, which every
 RUNNER_WARN_DAYS = 40   # GitHub stops sending jobs to a runner 63 days after a newer release (_pin.RUNNER_LIFE)
 UPDATE_RUNNER = ("update runshed, then run runshed setup and runshed restart; Renovate's pull request has "
                  "the new runner")
+STATE_SECONDS = 10   # how often a long pass over the repos rewrites the service's state, well within _running's limit
 VM_CHECK_SECONDS = 600   # the checks in a fresh VM (booting it has its own limit)
 _LEVELS = {"info": 20, "warn": 30, "error": 40}
 
@@ -160,9 +161,25 @@ class Runshed:
         log = _service.logger(self.data_dir)
         stop = _service.stop_file(self.data_dir)
         stop.unlink(missing_ok=True)
+        phase = "starting"   # until the first tick ends: it calls GitHub several times for each repo
+        written = 0.0
+
+        def progress() -> bool:
+            """Between repos of a long pass: keeps the state fresh, so start, status and stop see the service up,
+            and ends the pass when stop asks."""
+            nonlocal written
+            if self._clock() - written >= STATE_SECONDS:
+                write(running=True)
+            return not stop.exists()
+
+        def write(*, running: bool) -> None:
+            nonlocal written
+            self._write_state(fleet, running=running, phase=phase if running else "stopped")
+            written = self._clock()
+
         fleet = Fleet(self.settings, self.github(), self.backends(), host_name(),
                       lambda level, text: log.log(_LEVELS.get(level, 20), text), clock=self._clock,
-                      runner_check=self.runner_check)
+                      runner_check=self.runner_check, progress=progress)
         # launchd stops a LaunchAgent with SIGTERM (bootout, signing out): stop as stop does, heartbeat off first
         previous = signal.signal(signal.SIGTERM, lambda *_: stop.write_text("stop\n", encoding="utf-8"))
         power = self._power or _power.for_platform(self._platform)
@@ -173,8 +190,10 @@ class Runshed:
         old = (_service.read_state(self.data_dir) or {}).get("handles", {})
         fleet.clean_up({System(k): list(v) for k, v in old.items() if k in System._value2member_map_})
         log.info(f"serving {', '.join(s.value for s in self.settings.serve)} jobs of {self.repos_from()}")
+        write(running=True)   # up, with its repos: what start waits for, before the slow first pass
         count = 0
         try:
+            fleet.remove_old_runners()
             while not stop.exists() and (ticks is None or count < ticks):
                 count += 1
                 try:
@@ -182,7 +201,8 @@ class Runshed:
                     power.keep_awake(fleet.working)
                 except Exception as e:  # noqa: BLE001 (the service keeps going; the log says why)
                     log.exception(f"tick failed: {e}")
-                self._write_state(fleet, running=True)
+                phase = "serving"
+                write(running=True)
                 for _ in range(self.settings.poll_seconds):
                     if stop.exists() or (ticks is not None and count >= ticks):
                         break
@@ -191,14 +211,14 @@ class Runshed:
             log.info("stopping: heartbeat off, deleting VMs")
             fleet.stop(sleep=self._sleep)
             power.keep_awake(False)
-            self._write_state(fleet, running=False)
+            write(running=False)
             stop.unlink(missing_ok=True)
             signal.signal(signal.SIGTERM, previous)
             lock.release()
 
-    def _write_state(self, fleet: Fleet, *, running: bool) -> None:
+    def _write_state(self, fleet: Fleet, *, running: bool, phase: str) -> None:
         _service.write_state(self.data_dir, {
-            "pid": os.getpid(), "running": running, "updated": self._clock(),
+            "pid": os.getpid(), "running": running, "phase": phase, "updated": self._clock(),
             "serve": [s.value for s in self.settings.serve], "repos": list(fleet.repos),
             "handles": fleet.handles(), **fleet.view()})
 
@@ -317,6 +337,7 @@ class Runshed:
             "task": self._task.state() if self._task is not None else None,
             "service": self._task.kind if self._task is not None else None,
             "running": fresh,
+            "phase": state.get("phase", "serving") if fresh else None,
             "updated_seconds_ago": round(now - updated) if updated else None,
             "heartbeat_seconds_ago": round(now - float(state["last_heartbeat"])) if state.get("last_heartbeat")
             else None,
@@ -385,7 +406,11 @@ class Runshed:
                            f"enable-linger {host.user} (runshed setup does it)")
         status = self.status()
         if status["running"]:
-            report.good(f"the service runs (heartbeat {status['heartbeat_seconds_ago']} s ago)")
+            beat = status["heartbeat_seconds_ago"]
+            starting = (f", starting: its first pass over {len(status['repos'])} repos"
+                        if status["phase"] == "starting" else "")
+            report.good(f"the service runs{starting} "
+                        f"({'no heartbeat yet' if beat is None else f'heartbeat {beat} s ago'})")
         else:
             report.bad("the service isn't running: runshed start")
         if probe:
