@@ -142,7 +142,7 @@ Sandbox once from the Start menu: it updates itself from the Microsoft Store in 
 For Linux jobs, `setup` also builds the template their sandboxes are made from (a minute or two): a throwaway sbx
 sandbox from the pinned base image (sbx's shell image, with Docker inside), where `payload/linux/build.sh` adds the
 Actions runner and shellcheck, each checked against its sha256. It needs sbx (Docker Sandboxes) installed and signed
-in (`sbx login`). Without sbx, serve Windows only: `systems = ["windows"]` under `[service]` in your
+in (`sbx login`), with its network policy set up (`sbx policy init balanced`). Without sbx, serve Windows only: `systems = ["windows"]` under `[service]` in your
 `config.toml`.
 
 **One sandbox at a time:** Windows Sandbox runs one sandbox on a computer, so Windows jobs run one after another,
@@ -173,12 +173,15 @@ allowed, and each release becomes Apache 2.0 two years on. softnet is under the 
 
 **A Linux computer** serves Linux jobs, in sbx as Windows does. sbx supports Ubuntu 24.04 or later, on a computer
 with virtualization (Intel VT-x or AMD-V) turned on in its firmware, or nested virtualization in a VM. runshed needs
-x64: the runner it pins is the x64 build. Install sbx (Docker's install page for Ubuntu), and sign in:
+x64: the runner it pins is the x64 build. Install sbx (Docker's install page for Ubuntu), sign in, and set up its
+network policy: `balanced`, sbx's recommended one, lets sandboxes reach GitHub, package registries and AI services
+and nothing else (Security). runshed never sets sbx's rules itself.
 
 ```sh
 curl -fsSL https://get.docker.com | sudo REPO_ONLY=1 sh
 sudo apt install docker-sbx
 sbx login
+sbx policy init balanced
 ```
 
 Then `runshed init --join` runs these, which you can also run one at a time:

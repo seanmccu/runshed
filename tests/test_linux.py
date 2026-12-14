@@ -8,7 +8,17 @@ from conftest import make_settings
 from fakes import FakeRunner, done, missing
 
 from runshed._errors import CommandFailed, RunshedError
-from runshed._linux import REGISTRY, LinuxHost, SbxLinux, build_script, host_setup, probe_script, setup, template_tag
+from runshed._linux import (
+    NO_POLICY,
+    REGISTRY,
+    LinuxHost,
+    SbxLinux,
+    build_script,
+    host_setup,
+    probe_script,
+    setup,
+    template_tag,
+)
 from runshed._report import Report
 
 LINUX = make_settings(RUNSHED_SERVICE_SYSTEMS="windows linux").linux
@@ -217,3 +227,11 @@ def test_setup_on_a_linux_computer_checks_it_then_sbx_then_builds(tmp_path: Path
         setup(SbxLinux(runner(TAG).on(["sbx", "ls"], done("not signed in", 1)), LINUX, host(tmp_path)), Report())
     with pytest.raises(RunshedError, match="isn't installed"):
         setup(SbxLinux(FakeRunner().on(["sbx"], missing("sbx")), LINUX, host(tmp_path)), Report())
+
+
+def test_sbx_without_a_network_policy_isnt_ready_and_setup_says_what_to_run(tmp_path: Path) -> None:
+    unset = done("", 1, "error: global network policy has not been initialized\n  try: sbx policy init ...")
+    assert SbxLinux(runner(TAG).on(["sbx", "policy", "ls"], unset), LINUX).ready() == NO_POLICY
+    for h in (None, host(tmp_path)):
+        with pytest.raises(RunshedError, match="sbx policy init balanced"):
+            setup(SbxLinux(runner(TAG).on(["sbx", "policy", "ls"], unset), LINUX, h), Report())

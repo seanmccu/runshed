@@ -39,6 +39,8 @@ REGISTRY = "docker.io/library/"  # where sbx keeps saved templates
 RUNNER = "/home/agent/actions-runner/run.sh"
 BUILD_SECONDS = 1800
 _JIT = re.compile(r"[A-Za-z0-9+/=]+")
+NO_POLICY = ("sbx's global network policy isn't set up: run sbx policy init balanced (what Linux jobs may reach: "
+             "GitHub, package registries; runshed never sets sbx's rules)")
 X64 = ("x86_64", "amd64")   # the runner's pin is the x64 build
 KVM = Path("/dev/kvm")
 
@@ -153,6 +155,9 @@ class SbxLinux:
             return "sbx isn't installed (install Docker Sandboxes, then run sbx login)"
         except CommandFailed as e:
             return f"sbx ls failed (run sbx login?): {e.output.strip()[:200]}"
+        done = self._sbx("policy", "ls", check=False, timeout=60)
+        if "not been initialized" in done.stdout + done.stderr:
+            return NO_POLICY
         return None
 
     def ready(self) -> str | None:
@@ -283,7 +288,7 @@ def setup(linux: SbxLinux, report: Report, *, elevate: bool = False) -> bool:
     if linux.host is not None and host_setup(linux.host, report, elevate=elevate):
         return True
     report.section("Linux template (sbx)")
-    if linux.host is not None and (why := linux.sbx_problem()) is not None:
+    if (why := linux.sbx_problem()) is not None and (linux.host is not None or why == NO_POLICY):
         raise RunshedError(why)
     try:
         linux.build(report)
