@@ -1,8 +1,10 @@
-"""runshed's GitHub App and the API calls the service makes with it.
+"""runshed's GitHub Apps and the API calls the service makes with them.
 
-The App's ID and private key live in the home folder (github-app/), never in a repo or a VM. It is installed on the
-repos to serve, and its permissions are only what the service needs: Administration (write) to make single-use
-runners, Actions (write) for queued jobs and the probe workflow, Variables (write) for the heartbeat.
+One App per account: yours, and each organization whose repos it serves. Each App is private, so GitHub lets only
+the account that owns it install it, and runshed refuses one installed anywhere else. Each App's ID and private
+key live in the home folder (github-app/), never in a repo or a VM. An App is installed on the repos to serve, and
+its permissions are only what the service needs: Administration (write) to make single-use runners, Actions (write)
+for queued jobs and the probe workflow, Variables (write) for the heartbeat.
 """
 
 from __future__ import annotations
@@ -28,6 +30,7 @@ from ._keys import private_dir, write_private
 
 API = "https://api.github.com"
 NEW_APP_URL = "https://github.com/settings/apps/new"
+APPS_URL = "https://github.com/settings/apps"
 REPOS_PAGE = 100   # repos per page of the installation's list
 PERMISSIONS = {"administration": "write", "actions": "write", "actions_variables": "write", "metadata": "read"}
 # The same, in the words of GitHub's form, for an App made by hand
@@ -36,8 +39,18 @@ _CODE = re.compile(r"[A-Za-z0-9_-]{1,200}")
 _HEADERS = {"Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"}
 
 
+def new_app_url(org: str | None = None) -> str:
+    """Where GitHub creates an App from a manifest: one your account owns, or (org) one the organization owns."""
+    return NEW_APP_URL if org is None else f"https://github.com/organizations/{org}/settings/apps/new"
+
+
+def apps_url(org: str | None = None) -> str:
+    """The list of the Apps your account owns, or (org) the organization owns."""
+    return APPS_URL if org is None else f"https://github.com/organizations/{org}/settings/apps"
+
+
 def manifest(name: str, redirect_url: str) -> dict[str, Any]:
-    """The App's manifest: PERMISSIONS, no webhook, no events, installable only on your account."""
+    """The App's manifest: PERMISSIONS, no webhook, no events, installable only on the account that owns it."""
     return {
         "name": name,
         "url": "https://github.com/seanmccu/runshed",   # the App's homepage: required, and unused
@@ -100,36 +113,61 @@ def app_dir(data_dir: Path) -> Path:
     return data_dir / "github-app"
 
 
-def stored(data_dir: Path) -> StoredApp | None:
-    """The App stored on this computer, or None."""
-    folder = app_dir(data_dir)
+def _first_layout(folder: Path) -> StoredApp | None:
+    """The App stored before there was one per account: github-app/app-id and github-app/key.pem. It stays there
+    (a running service reads its key from there), and a new key of the same App replaces it in place."""
     try:
         app_id = (folder / "app-id").read_text(encoding="utf-8").strip()
     except FileNotFoundError:
         return None
     key = folder / "key.pem"
-    if not app_id.isdigit() or not key.is_file():
+    if not app_id.isdigit() or int(app_id) <= 0 or not key.is_file():
         return None
     return StoredApp(int(app_id), key)
 
 
+def stored(data_dir: Path) -> list[StoredApp]:
+    """The Apps stored on this computer, by ID: each in github-app/<ID>/key.pem, and one in the first layout."""
+    folder = app_dir(data_dir)
+    found: dict[int, StoredApp] = {}
+    first = _first_layout(folder)
+    if first is not None:
+        found[first.app_id] = first
+    if folder.is_dir():
+        for sub in folder.iterdir():
+            if sub.name.isdigit() and int(sub.name) > 0 and (sub / "key.pem").is_file():
+                found.setdefault(int(sub.name), StoredApp(int(sub.name), sub / "key.pem"))
+    return [found[app_id] for app_id in sorted(found)]
+
+
 def store(data_dir: Path, app_id: int, pem: str) -> StoredApp:
-    """Keeps the App's ID and private key (only you can read them)."""
+    """Keeps an App's ID and private key (only you can read them), next to the Apps of other accounts. A new key
+    of an App already stored replaces its old one."""
     if app_id <= 0:
         raise SettingsError(["the App ID is a number (the App's settings page, About)"])
     if "PRIVATE KEY-----" not in pem:
         raise SettingsError(["that is not a private key (a .pem from the App's settings page)"])
     load_key(pem)
-    folder = private_dir(app_dir(data_dir))
-    write_private(folder / "app-id", f"{app_id}\n")
-    write_private(folder / "key.pem", pem.replace("\r\n", "\n"))
-    return StoredApp(app_id, folder / "key.pem")
+    root = private_dir(app_dir(data_dir))
+    first = _first_layout(root)
+    key = first.key_file if first is not None and first.app_id == app_id else (
+        private_dir(root / str(app_id)) / "key.pem")
+    write_private(key, pem.replace("\r\n", "\n"))
+    return StoredApp(app_id, key)
 
 
-def forget(data_dir: Path) -> None:
-    """Deletes the stored App ID and key (a key that turned out not to be the App's)."""
-    for name in ("app-id", "key.pem"):
-        (app_dir(data_dir) / name).unlink(missing_ok=True)
+def forget(data_dir: Path, app_id: int) -> None:
+    """Deletes a stored App's ID and key (a key that turned out not to be the App's)."""
+    root = app_dir(data_dir)
+    first = _first_layout(root)
+    if first is not None and first.app_id == app_id:
+        for name in ("app-id", "key.pem"):
+            (root / name).unlink(missing_ok=True)
+    (root / str(app_id) / "key.pem").unlink(missing_ok=True)
+    try:
+        (root / str(app_id)).rmdir()
+    except OSError:
+        pass   # not there, or holds something else
 
 
 def load_key(pem: str) -> rsa.RSAPrivateKey:
@@ -180,69 +218,141 @@ class Jit:
     config: str  # the encoded JIT config the runner starts with: one runner, one job
 
 
+@dataclass(frozen=True)
+class AppInfo:
+    """A stored App as GitHub knows it."""
+    app_id: int
+    slug: str
+    owner: str                  # the account that owns it: the only one it may be installed on, whose repos it serves
+    organization: bool          # whether that account is an organization
+    permissions: dict[str, str]
+
+
+_REPO_PATH = re.compile(r"/repos/([^/?]+)/")
+
+
 class GitHub:
-    """GitHub's API as runshed's App, through its installation on your account. Safe to use from several threads.
+    """GitHub's API as runshed's Apps, one per account, each through its one installation, on the account that owns
+    it. A repo's calls go through the App of the repo's owner. Safe to use from several threads.
     GET answers are cached with their ETag: GitHub doesn't count a 304 against the rate limit."""
 
-    def __init__(self, http: Http, app: StoredApp, api: str = API, clock: Callable[[], float] = time.time) -> None:
+    def __init__(self, http: Http, apps: Sequence[StoredApp], api: str = API,
+                 clock: Callable[[], float] = time.time) -> None:
+        if not apps:
+            raise SettingsError(["no GitHub App on this computer yet: run runshed app"])
         self._http = http
-        self._app = app
+        self._apps = tuple(apps)
         self._api = api
         self._clock = clock
         self._lock = threading.Lock()
-        self._token: tuple[str, float] | None = None
-        self._etags: dict[str, tuple[str, Any]] = {}
+        self._infos: dict[int, AppInfo] = {}
+        self._tokens: dict[int, tuple[str, float]] = {}
+        self._etags: dict[tuple[int, str], tuple[str, Any]] = {}
 
     # ---- signing in ----
 
-    def _jwt(self) -> str:
-        return app_jwt(self._app.app_id, self._app.key_file.read_text(encoding="utf-8"), self._clock())
+    def _jwt(self, app: StoredApp) -> str:
+        return app_jwt(app.app_id, app.key_file.read_text(encoding="utf-8"), self._clock())
 
-    def _as_app(self, method: str, path: str) -> Any:
+    def _as_app(self, app: StoredApp, method: str, path: str) -> Any:
         answer = self._http.request(method, self._api + path, timeout=30,
-                                    headers={**_HEADERS, "Authorization": f"Bearer {self._jwt()}"})
+                                    headers={**_HEADERS, "Authorization": f"Bearer {self._jwt(app)}"})
         if not answer.ok:
-            raise GitHubError(f"GitHub, {method} {path}: HTTP {answer.status} {answer.text[:300]}")
+            raise GitHubError(f"GitHub, {method} {path} as App {app.app_id}: HTTP {answer.status} "
+                              f"{answer.text[:300]}")
         return answer.json()
 
-    def slug(self) -> str:
-        """The App's name on GitHub."""
-        data = self._as_app("GET", "/app")
-        if not isinstance(data, dict) or not data.get("slug"):
-            raise GitHubError("GitHub didn't name the App")
-        return str(data["slug"])
-
-    def granted(self) -> dict[str, str]:
-        """The permissions the App has on GitHub."""
-        data = self._as_app("GET", "/app")
-        perms = data.get("permissions") if isinstance(data, dict) else None
-        return {str(k): str(v) for k, v in perms.items()} if isinstance(perms, dict) else {}
-
-    def _installation_token(self) -> str:
+    def info(self, app: StoredApp) -> AppInfo:
+        """The App's name, owner and permissions on GitHub (read once)."""
         with self._lock:
-            if self._token is not None and self._token[1] > self._clock() + 300:
-                return self._token[0]
-        installs = self._as_app("GET", "/app/installations")
+            known = self._infos.get(app.app_id)
+        if known is not None:
+            return known
+        data = self._as_app(app, "GET", "/app")
+        owner = data.get("owner") if isinstance(data, dict) else None
+        login = owner.get("login") if isinstance(owner, dict) else None
+        if not isinstance(data, dict) or not data.get("slug") or not isinstance(login, str) or not login:
+            raise GitHubError(f"GitHub didn't name App {app.app_id} or the account that owns it")
+        perms = data.get("permissions")
+        found = AppInfo(app.app_id, str(data["slug"]), login, isinstance(owner, dict) and
+                        owner.get("type") == "Organization",
+                        {str(k): str(v) for k, v in perms.items()} if isinstance(perms, dict) else {})
+        with self._lock:
+            self._infos[app.app_id] = found
+        return found
+
+    def apps(self) -> list[AppInfo]:
+        """Each stored App as GitHub knows it. Raises GitHubError when one can't sign in."""
+        return [self.info(app) for app in self._apps]
+
+    def app_for(self, owner: str) -> StoredApp | None:
+        """The App the account owner (yours, or an organization) owns, or None: the one its repos' calls go
+        through. When two are stored for one account, the first. Raises GitHubError when none matches and one
+        couldn't say who owns it."""
+        failed: list[str] = []
+        for app in self._apps:
+            try:
+                if self.info(app).owner.lower() == owner.lower():
+                    return app
+            except GitHubError as e:
+                failed.append(str(e))
+        if failed:
+            raise GitHubError("; ".join(failed))
+        return None
+
+    def _serving(self) -> list[tuple[StoredApp, AppInfo]]:
+        """The App each account's repos are served through: the first stored for it."""
+        found: dict[str, tuple[StoredApp, AppInfo]] = {}
+        for app in self._apps:
+            info = self.info(app)
+            found.setdefault(info.owner.lower(), (app, info))
+        return list(found.values())
+
+    def _route(self, path: str) -> StoredApp:
+        """The App a call goes through: for a repo's path, its owner's App; else (or for a repo of an account with
+        no App here, such as a public one it only reads) the first."""
+        match = _REPO_PATH.match(path)
+        app = self.app_for(match.group(1)) if match else None
+        return app or self._apps[0]
+
+    def _installation_token(self, app: StoredApp) -> str:
+        with self._lock:
+            token = self._tokens.get(app.app_id)
+            if token is not None and token[1] > self._clock() + 300:
+                return token[0]
+        info = self.info(app)
+        installs = self._as_app(app, "GET", "/app/installations")
         if not isinstance(installs, list) or len(installs) != 1 or not isinstance(installs[0], dict):
             count = len(installs) if isinstance(installs, list) else "no"
-            raise GitHubError(f"the App has {count} installations; install it once, on your account, on the repos "
-                              "to serve")
-        answer = self._as_app("POST", f"/app/installations/{int(installs[0]['id'])}/access_tokens")
-        token = answer.get("token") if isinstance(answer, dict) else None
-        if not token:
+            raise GitHubError(f"App {info.slug} has {count} installations; install it once, on {info.owner}, on "
+                              "the repos to serve")
+        account = installs[0].get("account")
+        login = account.get("login") if isinstance(account, dict) else None
+        if not isinstance(login, str) or login.lower() != info.owner.lower():
+            # A private App can't be installed elsewhere; one made public could be, by anyone. Never serve that.
+            where = login if isinstance(login, str) and login else "an account GitHub didn't name"
+            raise GitHubError(f"App {info.slug} is installed on {where}, not on "
+                              f"{info.owner}, which owns it: runshed serves only the owner's repos (uninstall it "
+                              "there, and keep the App private)")
+        answer = self._as_app(app, "POST", f"/app/installations/{int(installs[0]['id'])}/access_tokens")
+        token_text = answer.get("token") if isinstance(answer, dict) else None
+        if not token_text:
             raise GitHubError("GitHub returned no installation token")
         with self._lock:
-            self._token = (str(token), self._clock() + 3600)  # valid an hour; renewed 5 minutes early
-        return str(token)
+            # valid an hour; renewed 5 minutes early
+            self._tokens[app.app_id] = (str(token_text), self._clock() + 3600)
+        return str(token_text)
 
-    def call(self, method: str, path: str, body: Any = None, *, ok_statuses: tuple[int, ...] = ()) -> Any:
-        """A request as the App's installation. Raises GitHubError unless it succeeds (or its status is in
-        ok_statuses, which returns None)."""
+    def call(self, method: str, path: str, body: Any = None, *, ok_statuses: tuple[int, ...] = (),
+             app: StoredApp | None = None) -> Any:
+        """A request as an App's installation: app's, else the one _route picks. Raises GitHubError unless it
+        succeeds (or its status is in ok_statuses, which returns None)."""
+        app = app or self._route(path)
         cached = None
         if method == "GET":
             with self._lock:
-                cached = self._etags.get(path)
-        answer = self.send(method, path, body, etag=cached[0] if cached else None)
+                cached = self._etags.get((app.app_id, path))
+        answer = self.send(method, path, body, etag=cached[0] if cached else None, app=app)
         if answer.status == 304 and cached is not None:
             return cached[1]
         if answer.status in ok_statuses:
@@ -253,12 +363,15 @@ class GitHub:
         etag = {k.lower(): v for k, v in answer.headers.items()}.get("etag")
         if method == "GET" and etag:
             with self._lock:
-                self._etags[path] = (etag, data)
+                self._etags[(app.app_id, path)] = (etag, data)
         return data
 
-    def send(self, method: str, path: str, body: Any = None, *, etag: str | None = None) -> Response:
-        """The request as the App's installation, and GitHub's answer as it came."""
-        headers = {**_HEADERS, "Authorization": f"Bearer {self._installation_token()}"}
+    def send(self, method: str, path: str, body: Any = None, *, etag: str | None = None,
+             app: StoredApp | None = None) -> Response:
+        """The request as an App's installation (app's, else the one _route picks), and GitHub's answer as it
+        came."""
+        app = app or self._route(path)
+        headers = {**_HEADERS, "Authorization": f"Bearer {self._installation_token(app)}"}
         if etag:
             headers["If-None-Match"] = etag
         return self._http.request(method, self._api + path, json=body, headers=headers, timeout=30)
@@ -275,21 +388,27 @@ class GitHub:
         return bool(self.repo(repo).get("private"))
 
     def installed_repos(self) -> dict[str, bool]:
-        """The repos the App is installed on: each one's owner/name, and whether it's private. An archived repo is
-        left out: it runs no jobs, and its variables can't be written."""
+        """The repos the Apps are installed on, each through the App of its owner: each one's owner/name, and
+        whether it's private. An archived repo is left out: it runs no jobs, and its variables can't be written.
+        Raises GitHubError when an App can't list them, so a repo is never dropped because of a failed call."""
         found: dict[str, bool] = {}
-        page = 1
-        while True:
-            data = self.call("GET", f"/installation/repositories?per_page={REPOS_PAGE}&page={page}")
-            repos = data.get("repositories") if isinstance(data, dict) else None
-            if not isinstance(repos, list):
-                raise GitHubError("GitHub's list of the App's repos is not what it should be")
-            for repo in repos:
-                if isinstance(repo, dict) and repo.get("full_name") and not repo.get("archived"):
-                    found[str(repo["full_name"])] = bool(repo.get("private"))
-            if len(repos) < REPOS_PAGE:
-                return found
-            page += 1
+        for app, info in self._serving():
+            page = 1
+            while True:
+                data = self.call("GET", f"/installation/repositories?per_page={REPOS_PAGE}&page={page}", app=app)
+                repos = data.get("repositories") if isinstance(data, dict) else None
+                if not isinstance(repos, list):
+                    raise GitHubError(f"GitHub's list of App {info.slug}'s repos is not what it should be")
+                for repo in repos:
+                    name = repo.get("full_name") if isinstance(repo, dict) else None
+                    # Only the owner's repos: an installation on the owner has no others
+                    if (isinstance(name, str) and name.split("/")[0].lower() == info.owner.lower()
+                            and not repo.get("archived")):
+                        found[name] = bool(repo.get("private"))
+                if len(repos) < REPOS_PAGE:
+                    break
+                page += 1
+        return found
 
     def queued_jobs(self, repo: str) -> list[QueuedJob]:
         """The repo's queued jobs. A run is in progress once its first job (the pick job) has started, so queued

@@ -96,9 +96,13 @@ def test_github_with_an_app_you_have(tmp_path: Path, pem: str) -> None:
     key = tmp_path / "k.pem"
     key.write_text(pem, encoding="utf-8")
     code, out, _ = run(tmp_path, "app", "--app-id", "5", "--key", str(key))
-    assert code == 0 and "stored App runshed (ID 5)" in out
+    assert code == 0 and "stored App runshed of me (ID 5)" in out
     code, _, err = run(tmp_path, "app", "--app-id", "5")
     assert code == 1 and "both --app-id and --key" in err
+    code, _, err = run(tmp_path, "app", "--app-id", "5", "--key", str(key), "--org", "acme")
+    assert code == 1 and "--org is for creating an App" in err
+    code, _, err = run(tmp_path, "app", "--org", "not an org")
+    assert code == 1 and "not an organization's name" in err
 
 
 def test_setup_and_its_next_step(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -165,7 +169,9 @@ class InitApp:
         return self._reboot
 
     def github(self) -> object:
-        return type("G", (), {"slug": lambda self: "runshed"})()
+        from runshed._github import AppInfo
+        apps = [AppInfo(5, "runshed", "me", False, {})]
+        return type("G", (), {"apps": lambda self: apps})()
 
     def running(self) -> bool:
         return self._running
@@ -194,7 +200,9 @@ def test_init_makes_the_app_starts_and_tests_then_says_what_next(tmp_path: Path,
     out = io.StringIO()
     assert cli._init(app, out, Report()) == 0   # type: ignore[arg-type]
     assert made == ["app"] and app.steps == ["setup elevate=True keep_going=True", "start", "test"]
-    assert "1. Install the App on it: https://github.com/apps/runshed/installations/new" in out.getvalue()
+    assert "1. Install its owner's App on it:\n     me's: https://github.com/apps/runshed/installations/new" in (
+        out.getvalue())
+    assert "runshed app --org <organization>" in out.getvalue()
     assert "runshed repo add <owner/name>" in out.getvalue()
 
 
@@ -254,9 +262,8 @@ def test_join_stores_the_downloaded_key_checks_it_and_deletes_the_download(tmp_p
     app = join_app(tmp_path)
     out = run_join(app, downloads, waiting, " 5 ")
     assert waiting.opened == ["https://github.com/settings/apps"]
-    stored = _github.stored(app.data_dir)
-    assert stored is not None and stored.app_id == 5
-    assert "ok stored this computer's key of App runshed (ID 5)" in out
+    assert [a.app_id for a in _github.stored(app.data_dir)] == [5]
+    assert "ok stored this computer's key of App runshed of me (ID 5)" in out
     assert [p.name for p in downloads.iterdir()] == ["old.private-key.pem"]
 
 
@@ -268,7 +275,7 @@ def test_join_forgets_a_key_that_isnt_the_apps(tmp_path: Path, pem: str) -> None
     app = join_app(tmp_path, http)
     with pytest.raises(RunshedError, match="401"):
         run_join(app, downloads, Waiting(downloads, pem), "5")
-    assert _github.stored(app.data_dir) is None
+    assert _github.stored(app.data_dir) == []
     assert len(list(downloads.glob("*.pem"))) == 1   # kept, to try again
 
 

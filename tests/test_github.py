@@ -12,7 +12,7 @@ from runshed._github import GitHub
 
 def gh(http: FakeHttp, app: _github.StoredApp, now: list[float] | None = None) -> GitHub:
     clock = now or [1_000_000.0]
-    return GitHub(http, app, clock=lambda: clock[0])
+    return GitHub(http, [app], clock=lambda: clock[0])
 
 
 def test_manifest_asks_only_for_what_the_service_needs() -> None:
@@ -35,9 +35,13 @@ def test_convert_manifest(pem: str) -> None:
 
 
 def test_store_and_read_back(tmp_path: Path, pem: str) -> None:
-    assert _github.stored(tmp_path) is None
+    assert _github.stored(tmp_path) == []
     app = _github.store(tmp_path, 9, pem.replace("\n", "\r\n"))
-    assert _github.stored(tmp_path) == app and "\r" not in app.key_file.read_text(encoding="utf-8")
+    assert _github.stored(tmp_path) == [app] and "\r" not in app.key_file.read_text(encoding="utf-8")
+    other = _github.store(tmp_path, 12, pem)   # an organization's App, next to it
+    assert _github.stored(tmp_path) == [app, other] and other.key_file == tmp_path / "github-app" / "12" / "key.pem"
+    _github.forget(tmp_path, 9)
+    assert _github.stored(tmp_path) == [other] and not (tmp_path / "github-app" / "9").exists()
     with pytest.raises(SettingsError, match="not a private key"):
         _github.store(tmp_path, 9, "hello")
     with pytest.raises(SettingsError, match="a number"):
@@ -62,6 +66,68 @@ def test_the_app_must_have_one_installation(app: _github.StoredApp) -> None:
     http = github_http().on("GET", r"/app/installations$", reply(200, []))
     with pytest.raises(GitHubError, match="0 installations"):
         gh(http, app).repo("me/one")
+
+
+def test_an_app_installed_on_another_account_is_refused(app: _github.StoredApp) -> None:
+    """A private App can be installed only on its owner; one made public could be installed by anyone. runshed
+    never serves that account's repos."""
+    http = github_http().on("GET", r"/app/installations$", reply(200, [{"id": 7, "account": {"login": "them"}}]))
+    with pytest.raises(GitHubError, match="installed on them, not on me, which owns it"):
+        gh(http, app).repo("me/one")
+    assert not http.calls("POST", "access_tokens")
+
+
+def org_http(pem_apps: dict[int, str]) -> FakeHttp:
+    """Two Apps: 42 owned by me, 43 by the organization acme, each installed on its owner, each with its token. A
+    JWT names its App in its claims (iss)."""
+    import base64
+    import json
+
+    def app_of(headers: dict[str, str]) -> int:
+        claims = headers["Authorization"].split()[1].split(".")[1]
+        return int(json.loads(base64.urlsafe_b64decode(claims + "==="))["iss"])
+
+    http = FakeHttp()
+
+    def answer(method: str, url: str, _json: object) -> object:
+        app_id = app_of(http.requests[-1][3])
+        owner = pem_apps[app_id]
+        if url.endswith("/app"):
+            return reply(200, {"slug": f"runshed-{owner}", "owner": {"login": owner, "type": "Organization" if
+                                                                     owner == "acme" else "User"},
+                               "permissions": {}})
+        if url.endswith("/app/installations"):
+            return reply(200, [{"id": app_id * 10, "account": {"login": owner}}])
+        return reply(201, {"token": f"tok-{owner}"})
+
+    http.on("GET", r"/app$", answer)
+    http.on("GET", r"/app/installations$", answer)
+    http.on("POST", r"/access_tokens$", answer)
+    http.on("GET", r"/installation/repositories\?", lambda *_: reply(200, {"repositories": [
+        {"full_name": f"{'me' if http.requests[-1][3]['Authorization'] == 'Bearer tok-me' else 'acme'}/one",
+         "private": True},
+        {"full_name": "someone/else", "private": True}]}))   # not the owner's: never served
+    http.on("GET", r"/repos/[^/]+/one$", reply(200, {"private": True}))
+    return http
+
+
+def test_each_account_is_served_through_its_own_app(tmp_path: Path, pem: str) -> None:
+    mine, acme = _github.store(tmp_path, 42, pem), _github.store(tmp_path, 43, pem)
+    http = org_http({42: "me", 43: "acme"})
+    client = GitHub(http, [mine, acme], clock=lambda: 1_000_000.0)
+    assert client.installed_repos() == {"me/one": True, "acme/one": True}
+    assert client.app_for("ACME") == acme and client.app_for("me") == mine and client.app_for("other") is None
+    client.repo("acme/one")
+    client.repo("me/one")
+    tokens = {r[1].rsplit("/", 2)[-2]: r[3]["Authorization"] for r in http.requests if r[1].endswith("/one")}
+    assert tokens == {"acme": "Bearer tok-acme", "me": "Bearer tok-me"}
+    assert [i.organization for i in client.apps()] == [False, True]
+    assert len(http.calls("POST", "access_tokens")) == 2   # one token each, reused
+
+
+def test_no_app_at_all_is_a_settings_problem() -> None:
+    with pytest.raises(SettingsError, match="run runshed app"):
+        GitHub(FakeHttp(), [])
 
 
 def test_a_get_is_cached_by_etag(app: _github.StoredApp) -> None:
@@ -121,12 +187,31 @@ def test_set_variable_updates_or_creates(app: _github.StoredApp) -> None:
         gh(http, app).set_variable("me/one", "X", "3")
 
 
-def test_slug_granted_dispatch_and_runs(app: _github.StoredApp) -> None:
+def test_the_app_stored_first_stays_where_it_is(tmp_path: Path, pem: str) -> None:
+    """Before one App per account: github-app/app-id and github-app/key.pem. A running service reads that key, so
+    it isn't moved; a new key of the same App replaces it there."""
+    folder = tmp_path / "github-app"
+    folder.mkdir()
+    (folder / "app-id").write_text("5\n", encoding="utf-8")
+    (folder / "key.pem").write_text(pem, encoding="utf-8")
+    first = _github.StoredApp(5, folder / "key.pem")
+    assert _github.stored(tmp_path) == [first]
+    assert _github.store(tmp_path, 5, pem) == first
+    org = _github.store(tmp_path, 8, pem)
+    assert _github.stored(tmp_path) == [first, org]
+    _github.forget(tmp_path, 5)
+    assert _github.stored(tmp_path) == [org] and not (folder / "app-id").exists()
+
+
+def test_apps_dispatch_and_runs(app: _github.StoredApp) -> None:
     http = github_http()
     http.on("POST", r"/dispatches$", reply(204))
     http.on("GET", r"/workflows/p.yml/runs", reply(200, {"workflow_runs": [{"id": 1}, "junk"]}))
     client = gh(http, app)
-    assert client.slug() == "runshed" and client.granted()["administration"] == "write"
+    [info] = client.apps()
+    assert (info.slug, info.owner, info.organization) == ("runshed", "me", False)
+    assert info.permissions["administration"] == "write"
+    assert len(http.calls("GET", "/app$")) == 1 and client.apps() == [info]   # read once
     client.dispatch("me/one", "p.yml", "main", {"system": "windows"})
     assert client.workflow_runs("me/one", "p.yml") == [{"id": 1}]
 
@@ -137,7 +222,7 @@ def test_variables_runs_cancel_and_rerun(app: _github.StoredApp) -> None:
     http.on("GET", r"/actions/runs/5$", reply(200, {"status": "completed"}))
     http.on("POST", r"/actions/runs/5/cancel$", reply(409, {"message": "Cannot cancel a completed run"}))
     http.on("POST", r"/actions/runs/5/rerun$", reply(201, {}))
-    gh = _github.GitHub(http, app)
+    gh = _github.GitHub(http, [app])
     assert gh.variable("me/one", "RUNSHED_MACOS_SEEN") == "123"
     assert gh.variable("me/one", "RUNSHED_OTHER") is None
     assert gh.run_status("me/one", 5) == "completed"

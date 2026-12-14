@@ -86,13 +86,15 @@ def missing(name: str) -> NotRunning:
 
 
 def github_http() -> FakeHttp:
-    """A FakeHttp that signs the App in: one installation, a token for it."""
+    """A FakeHttp that signs the App in: owned by me, one installation on me, a token for it."""
     http = FakeHttp()
-    http.on("GET", r"/app/installations$", reply(200, [{"id": 7}]))
+    http.on("GET", r"/app/installations$", reply(200, [{"id": 7, "account": {"login": "me"}}]))
     http.on("POST", r"/app/installations/7/access_tokens$", reply(201, {"token": "tok"}))
     http.on("GET", r"/installation/repositories\?", reply(200, {"repositories": [
         {"full_name": "me/one", "private": True}, {"full_name": "me/two", "private": True}]}))
     http.on("GET", r"/repos/seanmccu/runshed$", reply(200, {"private": False}))   # the pick workflow's repo
-    http.on("GET", r"/app$", reply(200, {"slug": "runshed", "permissions": {
+    http.on("GET", r"/repos/[^/]+/[^/]+/actions/permissions$", reply(200, {"enabled": True, "allowed_actions": "all"}))
+    http.on("GET", r"/app$", reply(200, {"slug": "runshed", "owner": {"login": "me", "type": "User"},
+                                          "permissions": {
         "administration": "write", "actions": "write", "actions_variables": "write", "metadata": "read"}}))
     return http

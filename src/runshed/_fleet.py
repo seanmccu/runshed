@@ -206,7 +206,7 @@ class Fleet:
             installed = self._github.installed_repos()
         except RunshedError as e:
             self._repos_next = now + REPOS_RETRY_SECONDS
-            self._log("error", f"can't list the App's repos ({e}): serving the last list")
+            self._log("error", f"can't list the Apps' repos ({e}): serving the last list")
             return
         self._repos_next = now + REPOS_SECONDS
         chosen = served(installed, self._settings.repos)

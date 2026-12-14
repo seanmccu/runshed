@@ -247,7 +247,7 @@ def test_when_the_list_fails_the_last_one_is_served_and_it_tries_again_soon() ->
     h.github.fail_list = True
     h.now[0] += REPOS_SECONDS
     h.fleet.tick()
-    assert h.fleet.repos == ("me/one", "me/two") and h.said("can't list the App's repos (down): serving the last list")
+    assert h.fleet.repos == ("me/one", "me/two") and h.said("can't list the Apps' repos (down): serving the last list")
     h.github.fail_list = False
     h.github.private["me/three"] = True
     h.now[0] += REPOS_RETRY_SECONDS

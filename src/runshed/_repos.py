@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+from fnmatch import fnmatchcase
 from pathlib import Path
 
 from . import _github, _workflows
@@ -13,6 +14,8 @@ from ._runner import Runner
 from ._settings import Settings
 
 PICK_REPO = "seanmccu/runshed"   # where the pick workflow is, which a served repo's workflows call
+# The pick workflow as an Actions policy's patterns see it, at a commit (callers pin one)
+PICK_USES = f"{PICK_REPO}/.github/workflows/pick.yml@{'0' * 40}"
 
 
 def check(github: GitHub, settings: Settings, runner: Runner, report: Report, repo: str, clone: Path, *,
@@ -25,15 +28,18 @@ def check(github: GitHub, settings: Settings, runner: Runner, report: Report, re
     installed = github.installed_repos()
     name = next((n for n in installed if n.lower() == repo.lower()), None)
     if name is None:
-        report.bad(f"{repo}: the App isn't installed on it (or it's archived, or not there): install it from "
-                   f"{_github.install_url(github.slug())}")
+        report.bad(f"{repo}: no App here is installed on it (or it's archived, or not there): "
+                   f"{install_hint(github, repo.split('/')[0])}")
     elif not installed[name]:
         report.bad(f"{name} is public: runshed never serves it (anyone can open a pull request there)")
-    elif name not in _github.served(installed, settings.repos).repos:
-        report.bad(f"{name} isn't in [github] repos, which narrows the repos served here: add it there, or "
-                   "empty the list")
     else:
-        report.good(f"{name}: private, and served here")
+        if name not in _github.served(installed, settings.repos).repos:
+            report.bad(f"{name} isn't in [github] repos, which narrows the repos served here: add it there, or "
+                       "empty the list")
+        else:
+            report.good(f"{name}: private, and served here")
+        check_org_runners(report, github, name)
+        check_actions_policy(report, github, name)
     check_pick_access(report, github)
     report.section("Workflows")
     return _check_workflows(runner, report, repo, clone, adding=adding)
@@ -60,6 +66,82 @@ def add(github: GitHub, settings: Settings, runner: Runner, report: Report, repo
         uses = f"{PICK_REPO}/.github/workflows/pick.yml@{ref}"
     return _workflows.changes(jobs, uses)
 
+
+
+def install_hint(github: GitHub, owner: str) -> str:
+    """How to serve a repo of owner here: install owner's App on it, or make that App first."""
+    app = github.app_for(owner)
+    if app is None:
+        return (f"no App here belongs to {owner}: one App serves one account, so for an organization's repos, "
+                f"runshed app --org {owner} makes its own")
+    return f"install {owner}'s App on it: {_github.install_url(github.info(app).slug)}"
+
+
+def check_org_runners(report: Report, github: GitHub, repo: str) -> None:
+    """Whether an organization lets repo have its own self-hosted runners, which runshed's are. An organization
+    can turn them off (Settings, Actions, Runners); reading that needs a permission the App doesn't ask for, so
+    when GitHub won't say, this says where to look."""
+    owner = repo.split("/")[0]
+    app = github.app_for(owner)
+    if app is None or not github.info(app).organization:
+        return
+    policy = github.call("GET", f"/orgs/{owner}/actions/permissions/self-hosted-runners",
+                         ok_statuses=(403, 404), app=app)
+    allowed = policy.get("enabled_repositories") if isinstance(policy, dict) else None
+    if allowed == "all":
+        report.good(f"{owner} lets its repos have their own self-hosted runners")
+    elif allowed == "none":
+        report.bad(f"{owner} turns off repo-level self-hosted runners, so runshed's can't register: allow them "
+                   "in its settings (Actions, Runners), for all repos or for selected ones")
+    elif allowed == "selected":
+        listed = github.call("GET", f"/orgs/{owner}/actions/permissions/self-hosted-runners/repositories"
+                                    "?per_page=100", ok_statuses=(403, 404), app=app)
+        repos = listed.get("repositories") if isinstance(listed, dict) else None
+        names = {str(r.get("full_name", "")).lower() for r in repos if isinstance(r, dict)} if isinstance(
+            repos, list) else set()
+        if repo.lower() in names:
+            report.good(f"{owner} lets {repo} have its own self-hosted runners")
+        else:
+            report.bad(f"{owner} lets only selected repos have their own self-hosted runners, and {repo} may not "
+                       "be one: add it in its settings (Actions, Runners)")
+    else:
+        report.say(f"GitHub doesn't tell the App whether {owner} lets {repo} have its own self-hosted runners: "
+                   "check its settings (Actions, Runners) allow them, or runshed's runners can't register")
+
+
+def check_actions_policy(report: Report, github: GitHub, repo: str) -> None:
+    """Whether repo's Actions policy (its own, within its organization's) lets it call the pick workflow, which
+    is in another account's repo."""
+    policy = github.call("GET", f"/repos/{repo}/actions/permissions", ok_statuses=(403, 404))
+    if not isinstance(policy, dict):
+        report.warn(f"GitHub doesn't tell the App {repo}'s Actions policy: check it lets the repo call the pick "
+                    f"workflow ({PICK_REPO})")
+        return
+    allowed = policy.get("allowed_actions")
+    if policy.get("enabled") is False:
+        report.bad(f"Actions is off in {repo}: turn it on in its settings (Actions, General)")
+    elif allowed == "local_only":
+        report.bad(f"{repo} may use only its own account's actions and reusable workflows, so it can't call the "
+                   f"pick workflow: allow {PICK_REPO}/.github/workflows/pick.yml@* in its Actions settings (or its "
+                   "organization's)")
+    elif allowed == "selected":
+        chosen = github.call("GET", f"/repos/{repo}/actions/permissions/selected-actions", ok_statuses=(403, 404))
+        patterns = chosen.get("patterns_allowed") if isinstance(chosen, dict) else None
+        if isinstance(patterns, list) and pick_allowed([str(p) for p in patterns]):
+            report.good(f"{repo}'s Actions policy allows the pick workflow ({PICK_REPO})")
+        else:
+            report.warn(f"{repo} may use only selected actions and reusable workflows, and none of them looks like "
+                        f"the pick workflow: allow {PICK_REPO}/.github/workflows/pick.yml@* in its Actions "
+                        "settings (or its organization's)")
+
+
+def pick_allowed(patterns: list[str]) -> bool:
+    """Whether an Actions policy's patterns allow the pick workflow: one matches it, and no "!" pattern blocks it.
+    A pattern may hold several, separated by commas."""
+    words = [w.strip() for p in patterns for w in p.split(",") if w.strip()]
+    if any(fnmatchcase(PICK_USES.lower(), w[1:].lower()) for w in words if w.startswith("!")):
+        return False
+    return any(fnmatchcase(PICK_USES.lower(), w.lower()) for w in words if not w.startswith("!"))
 
 
 def check_pick_access(report: Report, github: GitHub) -> None:

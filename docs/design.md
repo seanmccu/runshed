@@ -203,7 +203,7 @@ so a new runner leaves 49 days to update. Nothing updated the pins but someone r
   heartbeat stops, so the pick job sends new jobs to GitHub's runners, and jobs already queued are moved there after
   5 minutes, as for a quiet machine. `runshed test` warns from 40 days and fails from 61.
 
-## Repos, not an organization
+## Repos, not organization-level runners
 
 Answered 2026-12-12. Runners register on a repository, an organization or an enterprise; a personal account has no
 level that covers all its repos. With single-use runners nothing stays registered, so that doesn't mean setting up
@@ -213,10 +213,34 @@ just-in-time endpoint for a runner. Adding a repo is a line in that list and ins
 - **The GitHub App** has Administration (write) for runners, Actions (write) for queued jobs, cancelling, re-running
   and starting the probe, and Variables (write) for the heartbeat. It's installed only on the repos the user picks.
   Each machine has its own key, so either can be revoked alone.
-- **An organization** would let one set of runners serve all its repos. On the free plan there's only the default
-  runner group, so every private repo in it would use them (choosing repos needs Team). Moving repos changes their
-  URLs, App installations and rulesets, so it's only worth it if an organization is wanted anyway. If one is, the
-  service needs the organization's endpoints, which it doesn't have yet.
+- **Organization-level runners** would let one set of runners serve all of an organization's repos. On the free
+  plan there's only the default runner group, so every private repo in it would use them (choosing repos needs
+  Team). runshed keeps repo-level runners there too (below).
+
+## Repos in an organization: one App per account
+
+Decided 2026-12-13 (runshed#50). An organization's repos are served the same way as a personal account's: repo-level
+single-use runners, a heartbeat per repo, through an App the organization owns.
+
+- **One private App per account.** runshed's App is private, and GitHub lets only the account that owns a private App
+  install it. So an organization gets its own App (`runshed app --org`, from the organization's new-App page), and
+  each computer stores one key per App (`github-app/<App ID>/key.pem`). The App stored before this stays in
+  `github-app/app-id` and `key.pem`, where a running service reads it. The other way, one public App installed on
+  each account with a list of the accounts to serve, was turned down: anyone could install a public App, and a
+  mistake in that list would run a stranger's pull requests on the owner's machines.
+- **Each App serves only its owner.** The service checks that an App's one installation is on the account that owns
+  it (`GET /app`'s owner), and refuses it otherwise: an App made public by hand could be installed by anyone. A
+  repo's calls go through the App of the repo's owner, and an App's list of repos is narrowed to its owner's.
+- **Each App has its own rate limit,** so `runshed test` counts the heartbeat against each App's.
+- **The organization's runner policy.** An organization can turn off repo-level self-hosted runners (Settings,
+  Actions, Runners). Reading that (`GET /orgs/{org}/actions/permissions/self-hosted-runners`) needs an organization
+  permission the App doesn't ask for, and asking for one would widen every installation. So `repo check` reads it
+  when GitHub answers, and otherwise says where to look.
+- **The repo's Actions policy.** A repo that allows only its own account's actions, or only selected ones, can't call
+  the pick workflow unless it's allowed. `repo check` reads the repo's policy (Administration, which the App has)
+  and says so.
+- **Not yet:** organization-level runners, or the heartbeat as one organization variable instead of one per repo.
+  Both need organization permissions; repo-level keeps one App's permissions the same on any account.
 
 ## Where it lives
 
