@@ -174,12 +174,19 @@ Decided 2026-12-12: Renovate. GitHub stops
 sending jobs to an Actions runner 63 days after a newer release, and a pin must be at least 14 days old when chosen,
 so a new runner leaves 49 days to update. Nothing updated the pins but someone remembering to run `runshed pin`.
 
-- **Renovate** (`renovate.json`) runs daily with a `minimumReleaseAge` of 14 days, so a release reaches a PR the day
-  it turns 14 days old, and `internalChecksFilter` is `strict`, so a younger release should get no PR. Not yet
-  confirmed: Renovate's onboarding preview listed releases under 14 days old for the VM tools (uv from the day
-  before), with or without `strict`. The Dependency Dashboard shows whether those are PRs or wait for the 14 days. A `# renovate:` comment above each pin in the defaults says where it comes from; custom regex
-  managers read them, and `tests/check_repo.py` checks that each comment is matched. It also updates CI's actions
-  and uv, and the package's dependencies and `uv.lock`.
+- **Renovate** (`renovate.json`) has a `minimumReleaseAge` of 14 days, and `internalChecksFilter` is `strict`, so a
+  younger release gets no PR. Its first PRs (2026-12-14) confirmed it: uv 0.13.10, 20 days old, and none of the five
+  newer ones, the oldest of them 13 days old. A `# renovate:` comment above each pin in the defaults says where it
+  comes from; custom regex managers read them, and `tests/check_repo.py` checks that each comment is matched. It also
+  updates CI's actions and uv, and the package's dependencies and `uv.lock`.
+- **Two paces, by what a merge changes** (decided 2026-12-14). What the machines get (the VM tools, the sbx image)
+  is checked daily, so a new runner reaches a PR the day it turns 14 days old; it reaches the machines only through a
+  release and `runshed setup`, and several can share one release, but the runner sets the deadline. Everything CI
+  tests on its own comes weekly, grouped: CI's actions in one PR, majors included, so one action's minor and major
+  aren't two PRs; uv in the workflows and `uv_build` in one PR, so CI never builds with one uv and another backend;
+  and the lock file. Daily and ungrouped, the first run opened six PRs, two of them duplicates, and each needs the
+  owner's merge, after which the PRs that touch the same workflow rebase. Security alerts come at once, off the
+  schedule. Not automerge: Renovate would need a way past main's code-owner approval.
 - **The sha256s are `pin`'s:** Renovate changes a tool's version, but has no documented way to fetch the sha256 of one
   file in a release (the runner has three). So the tools the VMs get come in one PR labelled `needs-pin`; on its
   branch, `runshed pin --checksums` writes the sha256 GitHub publishes for each pinned version. CI checks each
