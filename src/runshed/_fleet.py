@@ -310,10 +310,15 @@ class Fleet:
             if info is not None and info.busy and slot.phase in ("waiting", "booting"):
                 slot.phase, slot.busy_since = "busy", now
         others = self._others(repo, listed, now)
+        covered = {system: sum(1 for s in mine if s.system is system and s.covering)
+                   + sum(1 for r in others if system.label in r.labels) for system in up}
+        if any(wanted[system] > covered[system] for system in up):
+            # A runner may have taken a job between the two lists: it's busy in the runners, so it covers nothing,
+            # while the job was still queued in the jobs. Jobs listed after the runners leave it out.
+            jobs = self._github.queued_jobs(repo)
+            wanted = {system: sum(1 for j in jobs if system.label in j.labels) for system in up}
         for system in up:
-            covered = (sum(1 for s in mine if s.system is system and s.covering)
-                       + sum(1 for r in others if system.label in r.labels))
-            for _ in range(max(0, wanted[system] - covered)):
+            for _ in range(max(0, wanted[system] - covered[system])):
                 if not self._room(system):
                     self._once(f"full-{repo}-{system}-{int(now) // 300}", "info",
                                f"{repo}: a {system} job waits for a free VM ({self._settings.max(system)} at once)")

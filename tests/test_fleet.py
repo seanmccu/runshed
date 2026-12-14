@@ -794,3 +794,12 @@ def test_a_re_run_that_fails_on_its_own_is_an_error() -> None:
     h.github.rerun_error = GitHubError("HTTP 500")
     h.fleet.tick()
     assert h.said("me/one: re-running run 70: HTTP 500")
+
+
+def test_a_job_taken_between_listing_jobs_and_runners_gets_no_runner() -> None:
+    h = Harness()
+    h.github.runner_list["me/one"] = [other(1, online=True, busy=True)]   # it took the job just now
+    lists = iter([[job()], []])   # queued in the first list of jobs, gone from the one after the runners
+    h.github.queued_jobs = lambda repo: next(lists) if repo == "me/one" else []   # type: ignore[method-assign]
+    h.fleet.tick()
+    assert h.github.made == []
