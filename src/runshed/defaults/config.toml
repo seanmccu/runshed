@@ -11,8 +11,8 @@
 
 # ---- What it serves ----------------------------------------------------------------------------------
 [github]
-# Jobs run here from the private repos the GitHub App is installed on: pick them on the App's install page, and the
-# service sees a change within 5 minutes. A public repo is skipped with a warning (anyone can open a pull request
+# Jobs run here from the private repos the GitHub App is installed on (your App, and each organization's from runshed
+# app --org): pick them on the App's install page, and the service sees a change within 5 minutes. A public repo is skipped with a warning (anyone can open a pull request
 # there). repos, as "owner/name", narrows that to those repos; [] serves them all. Apply with runshed restart.
 repos = []
 # A private repo with the probe workflow (.github/workflows/runshed-probe.yml), which runshed test starts to

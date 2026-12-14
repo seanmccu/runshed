@@ -19,7 +19,7 @@ from test_macos import MACOS, Vms, installed, tarred
 from test_macos import pinned as macos_pinned
 from test_tools import pinned, zipped
 
-from runshed import _github, _macos, _pin, _service, _windows
+from runshed import _github, _macos, _pin, _repos, _service, _windows
 from runshed._app import STATE_SECONDS, Runshed, host_name
 from runshed._errors import RunshedError, SettingsError
 from runshed._http import Response
@@ -279,7 +279,7 @@ def test_the_app_from_a_manifest_and_by_hand(tmp_path: Path, pem: str) -> None:
     assert _github.stored(tmp_path) is not None
     key = tmp_path / "other.pem"
     key.write_text(pem, encoding="utf-8")
-    assert app.connect_app(6, key) == "runshed"
+    assert (app.connect_app(6, key).slug, app.connect_app(6, key).owner) == ("runshed", "me")
     with pytest.raises(SettingsError, match="runshed app"):
         make(tmp_path / "empty").github()
 
@@ -673,7 +673,8 @@ def test_the_probe_fails_without_a_job_for_the_system(tmp_path: Path, pem: str) 
 def test_test_reports_what_is_wrong(tmp_path: Path, pem: str) -> None:
     _github.store(tmp_path, 5, pem)
     http = probe_http()
-    http.on("GET", r"/app$", reply(200, {"slug": "x", "permissions": {"administration": "read"}}))
+    http.on("GET", r"/app$", reply(200, {"slug": "x", "owner": {"login": "me"},
+                                         "permissions": {"administration": "read"}}))
     http.on("GET", r"/installation/repositories\?", reply(200, {"repositories": [
         {"full_name": "me/one", "private": False}]}))
     http.on("GET", r"api\.github\.com/repos/actions/runner/releases", reply(200, [
@@ -684,7 +685,7 @@ def test_test_reports_what_is_wrong(tmp_path: Path, pem: str) -> None:
     make(tmp_path, FakeRunner().on(["wsb"], missing("wsb")), http, clock=clock).test(report, workflow=True)
     failed = " | ".join(texts(report, Level.FAIL))
     for expected in ("needs administration: write", "me/one is public",
-                     "me/two is in [github] repos, but the App isn't installed on it: "
+                     "me/two is in [github] repos, but no App here is installed on it: install me's App on it: "
                      "https://github.com/apps/x/installations/new",
                      "no repos to serve", "after 63 days", "isn't turned on", "isn't running"):
         assert expected in failed
@@ -701,7 +702,8 @@ def test_test_serves_every_private_repo_the_app_is_installed_on(tmp_path: Path, 
     make(tmp_path, FakeRunner(), http, settings).test(report, probe=False)
     assert "serves windows jobs of the private repos the App is installed on" in texts(report, Level.OK)
     assert "me/one: private, and the App can manage its runners" in texts(report, Level.OK)
-    assert "App runshed; pick its repos at https://github.com/apps/runshed/installations/new" in texts(report, Level.OK)
+    assert "App runshed of me; pick its repos at https://github.com/apps/runshed/installations/new" in texts(
+        report, Level.OK)
     # Installed on all repos, a public one is only skipped: it's not a mistake to fix
     assert "me/open is public: runshed never serves it" in texts(report, Level.WARN)
     assert not [t for t in texts(report, Level.FAIL) if "me/" in t or "no repos" in t]
@@ -753,7 +755,7 @@ def test_repo_check_passes_a_repo_set_up_to_run_here(tmp_path: Path, pem: str) -
 
 
 @pytest.mark.parametrize(("listed", "settings", "expected"), [
-    ([], None, "me/one: the App isn't installed on it (or it's archived, or not there): install it from "
+    ([], None, "me/one: no App here is installed on it (or it's archived, or not there): install me's App on it: "
                "https://github.com/apps/runshed/installations/new"),
     ([{"full_name": "me/one", "private": False}], None, "me/one is public: runshed never serves it"),
     ([{"full_name": "me/one", "private": True}], "me/two",
@@ -807,6 +809,110 @@ def test_other_repos_can_call_the_pick_workflow_while_it_is_public(
     report = Report()
     make(tmp_path, FakeRunner().on(["git"], done("")), http).repo_check(report, "me/one", tmp_path)
     assert [t for t in texts(report, expected[0]) if t.startswith(expected[1])]
+
+
+def test_repo_check_says_an_account_without_an_app_needs_its_own(tmp_path: Path, pem: str) -> None:
+    _github.store(tmp_path, 5, pem)
+    report = Report()
+    make(tmp_path, FakeRunner().on(["git"], done(""))).repo_check(report, "acme/one", tmp_path)
+    assert [t for t in texts(report, Level.FAIL) if t.startswith(
+        "acme/one: no App here is installed on it") and t.endswith("runshed app --org acme makes its own")]
+
+
+def org_http() -> FakeHttp:
+    """The App of the organization acme, installed on acme/one."""
+    http = github_http()
+    http.on("GET", r"/app/installations$", reply(200, [{"id": 7, "account": {"login": "acme"}}]))
+    http.on("GET", r"/app$", reply(200, {"slug": "runshed-acme", "owner": {"login": "acme", "type": "Organization"},
+                                         "permissions": {}}))
+    http.on("GET", r"/installation/repositories\?", reply(200, {"repositories": [
+        {"full_name": "acme/one", "private": True}]}))
+    return http
+
+
+@pytest.mark.parametrize(("policy", "listed", "expected"), [
+    (reply(200, {"enabled_repositories": "all"}), None,
+     (Level.OK, "acme lets its repos have their own self-hosted runners")),
+    (reply(200, {"enabled_repositories": "none"}), None,
+     (Level.FAIL, "acme turns off repo-level self-hosted runners")),
+    (reply(200, {"enabled_repositories": "selected"}), [{"full_name": "acme/one"}],
+     (Level.OK, "acme lets acme/one have its own self-hosted runners")),
+    (reply(200, {"enabled_repositories": "selected"}), [{"full_name": "acme/two"}],
+     (Level.FAIL, "acme lets only selected repos have their own self-hosted runners")),
+    (reply(403, {"message": "Resource not accessible by integration"}), None,
+     (Level.INFO, "GitHub doesn't tell the App whether acme lets acme/one have its own self-hosted runners")),
+])
+def test_repo_check_says_when_an_organization_turns_off_repo_runners(
+        tmp_path: Path, pem: str, policy: Response, listed: list[dict[str, str]] | None,
+        expected: tuple[Level, str]) -> None:
+    _github.store(tmp_path, 5, pem)
+    http = org_http().on("GET", r"/orgs/acme/actions/permissions/self-hosted-runners$", policy)
+    if listed is not None:
+        http.on("GET", r"/self-hosted-runners/repositories\?", reply(200, {"repositories": listed}))
+    report = Report()
+    make(tmp_path, FakeRunner().on(["git"], done("")), http, make_settings(RUNSHED_GITHUB_REPOS="")).repo_check(
+        report, "acme/one", tmp_path)
+    assert "acme/one: private, and served here" in texts(report, Level.OK)
+    assert [t for t in texts(report, expected[0]) if t.startswith(expected[1])], texts(report)
+
+
+def test_a_personal_repo_has_no_organization_runner_policy(tmp_path: Path, pem: str) -> None:
+    _github.store(tmp_path, 5, pem)
+    http = github_http()
+    make(tmp_path, FakeRunner().on(["git"], done("")), http).repo_check(Report(), "me/one", tmp_path)
+    assert not http.calls("GET", "/orgs/")
+
+
+@pytest.mark.parametrize(("policy", "patterns", "expected"), [
+    ({"enabled": False}, None, (Level.FAIL, "Actions is off in me/one")),
+    ({"enabled": True, "allowed_actions": "local_only"}, None,
+     (Level.FAIL, "me/one may use only its own account's actions and reusable workflows")),
+    ({"enabled": True, "allowed_actions": "selected"}, ["seanmccu/runshed/.github/workflows/pick.yml@*"],
+     (Level.OK, "me/one's Actions policy allows the pick workflow (seanmccu/runshed)")),
+    ({"enabled": True, "allowed_actions": "selected"}, ["actions/*"],
+     (Level.WARN, "me/one may use only selected actions and reusable workflows")),
+    (None, None, (Level.WARN, "GitHub doesn't tell the App me/one's Actions policy")),
+])
+def test_repo_check_reads_the_actions_policy(tmp_path: Path, pem: str, policy: dict[str, object] | None,
+                                             patterns: list[str] | None, expected: tuple[Level, str]) -> None:
+    _github.store(tmp_path, 5, pem)
+    http = github_http().on("GET", r"/repos/me/one/actions/permissions$",
+                            reply(200, policy) if policy else reply(403, {"message": "no"}))
+    http.on("GET", r"/repos/me/one/actions/permissions/selected-actions$",
+            reply(200, {"github_owned_allowed": True, "patterns_allowed": patterns or []}))
+    report = Report()
+    make(tmp_path, FakeRunner().on(["git"], done("")), http).repo_check(report, "me/one", tmp_path)
+    assert [t for t in texts(report, expected[0]) if t.startswith(expected[1])], texts(report)
+
+
+@pytest.mark.parametrize(("patterns", "allowed"), [
+    (["seanmccu/*"], True),
+    (["actions/checkout@*, seanmccu/runshed/*"], True),
+    (["SeanMcCu/Runshed/.github/workflows/pick.yml@*"], True),
+    (["seanmccu/*", "!seanmccu/runshed/*"], False),
+    (["seanmccu/runshed/.github/workflows/pick.yml@v1"], False),
+    ([], False),
+])
+def test_pick_allowed_reads_a_policys_patterns(patterns: list[str], allowed: bool) -> None:
+    assert _repos.pick_allowed(patterns) is allowed
+
+
+def test_test_warns_of_two_apps_for_one_account(tmp_path: Path, pem: str) -> None:
+    _github.store(tmp_path, 5, pem)
+    second = _github.store(tmp_path, 6, pem)
+    report = Report()
+    make(tmp_path, FakeRunner(), probe_http()).test(report, probe=False)
+    assert texts(report, Level.WARN)[0] == (f"App runshed belongs to me too, whose repos App 5 serves: delete its "
+                                            f"key ({second.key_file})")
+
+
+def test_test_counts_the_heartbeat_against_each_apps_own_limit(tmp_path: Path, pem: str) -> None:
+    _github.store(tmp_path, 5, pem)
+    http = probe_http().on("GET", r"/installation/repositories\?", reply(200, {"repositories": [
+        {"full_name": "me/one", "private": True}, {"full_name": "me/two", "private": True}]}))
+    report = Report()
+    make(tmp_path, FakeRunner(), http).test(report, probe=False)
+    assert [t for t in texts(report, Level.OK) if t.startswith("the heartbeat: about 120 writes an hour (2 repos, ")]
 
 
 def test_repo_add_prints_the_changes_pinned_to_runsheds_main_from_git(tmp_path: Path, pem: str) -> None:

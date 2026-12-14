@@ -82,6 +82,27 @@ a fresh VM that is deleted afterwards. When a machine is off or asleep, jobs fal
    uses the same App with a key of that computer's own: GitHub makes the key in your browser, and `init` picks up
    the download and asks for the App's ID.
 
+### Repos in an organization
+
+One App serves one account: runshed's App is private, so GitHub lets only the account that owns it install it, and
+runshed refuses an App installed on any other account. An organization's repos need an App the organization owns:
+
+1. **`runshed app --org <organization>`**, as one of its owners. It makes the organization's App in your browser
+   (named `[github] app_name` with `-<organization>` after it, unless you give `--name`), stores its key next to
+   your own App's, and opens its install page: install it on the organization's private repos to serve.
+2. **On each other computer that serves its jobs:** generate a key on the App's settings page (the organization's
+   Settings, Developer settings, GitHub Apps), then `runshed app --app-id <ID> --key <file>`.
+3. **`runshed repo check <organization>/<name>`** for each repo. Besides what it checks for any repo, it says
+   whether the organization lets repos have their own self-hosted runners (Settings, Actions, Runners), which
+   runshed's single-use runners are: GitHub tells the App only when the App can read that setting, so otherwise
+   check it there. And it says whether the repo's Actions policy lets it call the pick workflow: one that allows
+   only its own organization's actions, or only selected ones, needs
+   `seanmccu/runshed/.github/workflows/pick.yml@*` allowed.
+
+The service serves each account's repos through that account's App. Each App has its own limit of calls an hour, so
+the heartbeat counts against each separately. An organization can set `RUNSHED_<SYSTEM>_FALLBACK` once as an
+organization variable instead of each repo's.
+
 **Check it's working:** `runshed status` shows the service, its heartbeat and the repos it serves, and the next run
 of a workflow you changed shows a `runshed-<computer>-...` runner in its jobs' logs. `runshed repo check
 <owner/name>` says what's missing for a repo.
@@ -146,13 +167,13 @@ install and start again.
 |---|---|---|
 | `runshed init` | `--join`: another computer, using the App one of yours made | `setup`, `app`, `start` and `test`, asking for the rights it needs. Run again after the reboot, or to pick up where it stopped |
 | `runshed setup` | | What this computer needs: Windows Sandbox and the tools; the Linux template (on a Linux computer, KVM, the `kvm` group and lingering first); Tart and the macOS base VM |
-| `runshed app` | `--app-id ID --key PEM`: store an App you have, with this computer's key. `--name NAME`: the new App's name (default `[github] app_name`) | Creates runshed's GitHub App in your browser |
+| `runshed app` | `--app-id ID --key PEM`: store an App you have, with this computer's key. `--name NAME`: the new App's name (default `[github] app_name`). `--org ORGANIZATION`: create the organization's App, for its repos | Creates runshed's GitHub App in your browser. One App serves one account: yours, or an organization's ([Repos in an organization](#repos-in-an-organization)) |
 | `runshed start` | | Starts the service, and at every sign-in (a scheduled task on Windows, a LaunchAgent on a Mac) or boot (a systemd user service on Linux) |
 | `runshed stop` | | Stops it: heartbeat off (jobs go to GitHub's runners), its VMs deleted |
 | `runshed restart` | | `stop`, then `start`, after changing a setting. A service that couldn't start again keeps running |
 | `runshed status` | `--json`: for scripts (below) | The service, its heartbeat, the repos it serves and its VMs |
-| `runshed test` | `--no-probe`: skip the VMs. `--workflow`: also run the probe workflow in `[github] probe_repo` | Checks the settings, the App, the repos and this computer, then a fresh VM on each system |
-| `runshed repo check OWNER/NAME` | `--path CLONE`: the repo's clone (default: this folder) | Checks the repo is private, served here and can call the pick workflow, and that each job's `runs-on` comes from the pick job. Changes nothing |
+| `runshed test` | `--no-probe`: skip the VMs. `--workflow`: also run the probe workflow in `[github] probe_repo` | Checks the settings, each App, the repos and this computer, then a fresh VM on each system |
+| `runshed repo check OWNER/NAME` | `--path CLONE`: the repo's clone (default: this folder) | Checks the repo is private, served here and can call the pick workflow (its Actions policy too), that its organization lets it have its own runners, and that each job's `runs-on` comes from the pick job. Changes nothing |
 | `runshed repo add OWNER/NAME` | `--path CLONE` | `repo check`, then prints the changes to paste into each workflow. Edits nothing |
 | `runshed config` | `--json`: the same, with `files` (the defaults and your `config.toml`) | The settings it reads, checked, as `config.toml` names them |
 
@@ -215,7 +236,7 @@ stay in the defaults: your settings can't change them.
 | `[macos] dns` | 1.1.1.1, 8.8.8.8 | the DNS servers jobs use |
 
 **The heartbeat's pace.** Each heartbeat is a call per repo and system, and the App's limit of 5,000 calls an hour
-is shared by all your machines: at 60 seconds, 4 repos and 2 systems take about 480 an hour; 20 repos, 2,400. A
+(each App's, for an organization's repos) is shared by all your machines: at 60 seconds, 4 repos and 2 systems take about 480 an hour; 20 repos, 2,400. A
 heartbeat 3 times as old counts as off, so after a crash or a lost network, jobs go to GitHub's runners within 3
 heartbeats. A slower heartbeat makes fewer calls and notices a crash later: at 120 seconds, the limit fits about 50
 repos. Your workflows don't change: the service writes the stale limit to each repo as
@@ -285,7 +306,9 @@ CI runs whatever code a push or pull request brings, some of it written by agent
     you add for one reaches CI jobs as well.
   - A job's writes outside the VM are what its `GITHUB_TOKEN` allows.
 - **The GitHub App** has Administration, Actions and Variables (write), and is installed only on the repos you pick.
-  Its key stays in the home folder (`~/.runshed`), one per machine, never in a VM or a repo.
+  Its key stays in the home folder (`~/.runshed`), one per machine, never in a VM or a repo. One App serves one
+  account: it's private, so only the account that owns it can install it, and the service refuses an App installed
+  on any other account (one made public could be), so it never serves a stranger's repos.
 - **Runner names** carry the computer's name (`runshed-<computer>-<system>-<id>`), which the served repos' job logs
   and runner lists show.
 

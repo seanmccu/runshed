@@ -9,6 +9,7 @@ import secrets
 import signal
 import sys
 import time
+from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
@@ -17,7 +18,7 @@ from typing import Any
 from . import _github, _linux, _macos, _pin, _power, _repos, _service, _tools, _windows
 from ._errors import GitHubError, NotRunning, RunshedError, SettingsError
 from ._fleet import Backend, Fleet
-from ._github import GitHub
+from ._github import AppInfo, GitHub
 from ._http import Http, WithGitHubToken
 from ._linux import SbxLinux
 from ._listener import HostListener
@@ -29,7 +30,7 @@ from ._windows import WindowsSandbox
 
 APP_NAME = "runshed"
 PROBE_WORKFLOW = "runshed-probe.yml"
-APP_CALLS_AN_HOUR = 5000   # a GitHub App installation's rate limit, which every machine's service shares
+APP_CALLS_AN_HOUR = 5000   # a GitHub App installation's rate limit (each App's), which every machine's service shares
 RUNNER_WARN_DAYS = 40   # GitHub stops sending jobs to a runner 63 days after a newer release (_pin.RUNNER_LIFE)
 UPDATE_RUNNER = ("update runshed, then run runshed setup and runshed restart; Renovate's pull request has "
                  "the new runner")
@@ -79,10 +80,8 @@ class Runshed:
     # ---- pieces ----
 
     def github(self) -> GitHub:
-        app = _github.stored(self.data_dir)
-        if app is None:
-            raise SettingsError(["no GitHub App on this computer yet: run runshed app"])
-        return GitHub(self._http, app, clock=self._clock)
+        """GitHub, through each App stored here: one per account whose repos it serves."""
+        return GitHub(self._http, _github.stored(self.data_dir), clock=self._clock)
 
     def tools(self) -> Path | None:
         return _tools.ready(self.data_dir, self.settings.windows)
@@ -149,10 +148,10 @@ class Runshed:
         _github.store(self.data_dir, app_id, pem)
         return app_id, f"https://github.com/apps/{slug}/installations/new"
 
-    def connect_app(self, app_id: int, key_file: Path) -> str:
-        """Stores an App made by hand, or this computer's own key of the App; returns its name."""
-        _github.store(self.data_dir, app_id, key_file.read_text(encoding="utf-8"))
-        return self.github().slug()
+    def connect_app(self, app_id: int, key_file: Path) -> AppInfo:
+        """Stores an App made by hand, or this computer's own key of an App; returns it as GitHub knows it."""
+        app = _github.store(self.data_dir, app_id, key_file.read_text(encoding="utf-8"))
+        return GitHub(self._http, [app], clock=self._clock).info(app)
 
     # ---- the service ----
 
@@ -227,15 +226,18 @@ class Runshed:
         """Where the served repos come from, in words."""
         return repos_from(self.settings.repos)
 
-    def _check_heartbeat_cost(self, report: Report, repos: int) -> None:
+    def _check_heartbeat_cost(self, report: Report, repos: int, owner: str = "") -> None:
         """The heartbeat writes to every served repo, for each system, every heartbeat_seconds: past half the App's
-        limit (which the other machines share) say to slow it down."""
+        limit (which the other machines share) say to slow it down. owner: the account whose App this is, when
+        there are several (each has its own limit)."""
         if not repos:
             return
         every = self.settings.heartbeat_seconds
         writes = round(3600 / every * repos * len(self.settings.serve))
-        said = (f"the heartbeat: about {writes} writes an hour ({repos} repos, {len(self.settings.serve)} systems, "
-                f"every {every} s), of the App's {APP_CALLS_AN_HOUR} calls an hour")
+        of = f" of {owner}" if owner else ""
+        said = (f"the heartbeat: about {writes} writes an hour ({repos} repos{of}, {len(self.settings.serve)} "
+                f"systems, every {every} s), of {'its' if owner else 'the'} App's {APP_CALLS_AN_HOUR} calls an "
+                "hour")
         if writes > APP_CALLS_AN_HOUR / 2:
             report.warn(f"{said}, which your other machines share: raise [service] heartbeat_seconds (jobs then "
                         f"take longer to go to GitHub's runners after a crash)")
@@ -362,13 +364,7 @@ class Runshed:
         report.good(self.fallback_words())
         report.section("GitHub App")
         github = self.github()
-        slug = github.slug()
-        report.good(f"App {slug}; pick its repos at {_github.install_url(slug)}")
-        granted = github.granted()
-        for name, level in _github.PERMISSIONS.items():
-            if granted.get(name) != level and not (level == "read" and granted.get(name) == "write"):
-                report.bad(f"the App needs {name}: {level} (it has {granted.get(name, 'none')}); change it in the "
-                           "App's settings, then accept the new permissions on its installation")
+        infos = self._test_apps(report, github)
         report.section("Repos")
         chosen = _github.served(github.installed_repos(), self.settings.repos)
         for repo in chosen.repos:
@@ -384,12 +380,16 @@ class Runshed:
             else:
                 report.warn(f"{repo} is public: runshed never serves it")
         for repo in chosen.missing:
-            report.bad(f"{repo} is in [github] repos, but the App isn't installed on it: {_github.install_url(slug)}")
+            report.bad(f"{repo} is in [github] repos, but no App here is installed on it: "
+                       f"{_repos.install_hint(github, repo.split('/')[0])}")
         if not chosen.repos:
-            report.bad(f"no repos to serve: install the App on your private repos: {_github.install_url(slug)}")
+            pages = ", ".join(f"{i.owner}'s at {_github.install_url(i.slug)}" for i in infos)
+            report.bad(f"no repos to serve: install the App on your private repos ({pages})")
         if chosen.repos:
             _repos.check_pick_access(report, github)
-        self._check_heartbeat_cost(report, len(chosen.repos))
+        per_owner = Counter(repo.split("/")[0] for repo in chosen.repos)
+        for owner, count in per_owner.items():
+            self._check_heartbeat_cost(report, count, owner if len(per_owner) > 1 else "")
         self._test_runner_age(report)
         report.section("This computer")
         for system, backend in self.backends().items():
@@ -464,6 +464,33 @@ class Runshed:
     def repo_add(self, report: Report, repo: str, clone: Path) -> str:
         """repo add: repo check, then what to change in clone's workflows (_repos.add); "" for nothing."""
         return _repos.add(self.github(), self.settings, self._runner, report, repo, clone)
+
+    def _test_apps(self, report: Report, github: GitHub) -> list[AppInfo]:
+        """Each App stored here: that it signs in, its permissions, and one per account. Returns those that sign
+        in."""
+        infos: list[AppInfo] = []
+        for app in _github.stored(self.data_dir):
+            try:
+                info = github.info(app)
+            except GitHubError as e:
+                report.bad(f"App {app.app_id} can't sign in ({e}): if it's gone from GitHub, delete its key "
+                           f"({app.key_file})")
+                continue
+            infos.append(info)
+            report.good(f"App {info.slug} of {info.owner}; pick its repos at {_github.install_url(info.slug)}")
+            for name, level in _github.PERMISSIONS.items():
+                has = info.permissions.get(name)
+                if has != level and not (level == "read" and has == "write"):
+                    report.bad(f"App {info.slug} needs {name}: {level} (it has {has or 'none'}); change it in the "
+                               "App's settings, then accept the new permissions on its installation")
+        keys = {app.app_id: app.key_file for app in _github.stored(self.data_dir)}
+        owners = Counter(i.owner.lower() for i in infos)
+        for info in infos:
+            serving = github.app_for(info.owner) if owners[info.owner.lower()] > 1 else None
+            if serving is not None and serving.app_id != info.app_id:
+                report.warn(f"App {info.slug} belongs to {info.owner} too, whose repos App {serving.app_id} serves: "
+                            f"delete its key ({keys[info.app_id]})")
+        return infos
 
     def _test_runner_age(self, report: Report) -> None:
         pinned = self.settings.runner_version

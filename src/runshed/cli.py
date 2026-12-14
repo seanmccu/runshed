@@ -64,10 +64,14 @@ def build_parser() -> argparse.ArgumentParser:
     cmd("setup", "install what this computer needs: for Windows jobs, Windows Sandbox (elevated, once; then reboot) "
                "and the tools; for Linux jobs, the sbx template (on a Linux computer, KVM, the kvm group and "
                "lingering first); for macOS jobs, Tart and its base VM")
-    c = cmd("app", "create runshed's GitHub App in your browser, or store one you have")
+    c = cmd("app", "create runshed's GitHub App in your browser, or store one you have; one App serves one "
+                   "account's repos, so an organization's repos need an App of its own (--org)")
     c.add_argument("--app-id", type=int, help="an App you have: its ID")
     c.add_argument("--key", type=Path, metavar="PEM", help="an App you have: a private key for this computer")
-    c.add_argument("--name", help="the name the new App is offered under (default: [github] app_name)")
+    c.add_argument("--name", help="the name the new App is offered under (default: [github] app_name, and for an "
+                                  "organization's App, with -<organization> after it)")
+    c.add_argument("--org", metavar="ORGANIZATION",
+                   help="create the App of this organization, for its repos (you need to be one of its owners)")
     cmd("start", "start the service (and run it at your sign-in, or at boot on Linux): it gives queued jobs "
                "single-use runners")
     cmd("stop", "stop the service: jobs go to GitHub's runners, and its VMs are deleted")
@@ -170,13 +174,19 @@ def _print_status(status: dict[str, Any], out: TextIO) -> None:
 
 
 def _create_app(app: Runshed, args: argparse.Namespace, out: TextIO) -> int:
+    org: str | None = getattr(args, "org", None)
     if args.app_id is not None or args.key is not None:
         if args.app_id is None or args.key is None:
             raise SettingsError(["give both --app-id and --key, or neither (to create the App)"])
-        slug = app.connect_app(args.app_id, args.key)
-        print(f"    ok stored App {slug} (ID {args.app_id}) in {app.data_dir}", file=out)
+        if org is not None:
+            raise SettingsError(["--org is for creating an App: a stored App's account comes from GitHub"])
+        info = app.connect_app(args.app_id, args.key)
+        print(f"    ok stored App {info.slug} of {info.owner} (ID {args.app_id}) in {app.data_dir}", file=out)
         return 0
-    name = args.name or app.settings.app_name
+    if org is not None and not re.fullmatch(r"[A-Za-z0-9-]{1,39}", org):
+        raise SettingsError([f"'{org}' is not an organization's name"])
+    name = args.name or (app.settings.app_name if org is None else f"{app.settings.app_name}-{org}"[:34])
+    account = "your account" if org is None else org
     created: list[int] = []
 
     def on_code(code: str) -> str:
@@ -184,26 +194,28 @@ def _create_app(app: Runshed, args: argparse.Namespace, out: TextIO) -> int:
             app_id, install_url = app.app_from_manifest(code)
         except Exception as error:
             raise RunshedError(f"The App was created on GitHub, but taking it over failed ({error}). Delete it "
-                                 "at https://github.com/settings/apps and run runshed app again") from error
+                               f"at {_github_store.apps_url(org)} and run runshed app again") from error
         created.append(app_id)
         return install_url
 
-    print(f"""runshed gets its own GitHub App, which only makes runners and reads jobs
+    print(f"""runshed gets its own GitHub App for {account}, which only makes runners and reads jobs
 ({_github_store.PERMISSIONS_TEXT}; no webhook). Your browser opens GitHub with its settings filled in: check the
 name ({name}; names are global, so change it there if it's taken) and click Create GitHub App.""", file=out)
     with ManifestPage(lambda redirect: _github_store.manifest(name, redirect), on_code,
-                      _github_store.NEW_APP_URL) as page:
+                      _github_store.new_app_url(org)) as page:
         print(f"    If no browser opens, go to {page.url}", file=out)
         webbrowser.open(page.url)
         page.wait(timeout=30 * 60)
     print(f"""    ok created the App (ID {created[0]}) and stored its key in {app.data_dir}
-Your browser is on its install page now: install it on your account, on the private repos whose jobs should run
-here (and probe_repo); come back to that page to add or remove one. Another computer gets its own key: generate
-one on the App's settings page, then run there: runshed app --app-id {created[0]} --key <file>""", file=out)
+Your browser is on its install page now: install it on {account}, on the private repos whose jobs should run
+here (and probe_repo); come back to that page to add or remove one. It can't be installed anywhere else: another
+organization's repos need an App of their own (runshed app --org <organization>). Another computer gets its own
+key: generate one on the App's settings page, then run there: runshed app --app-id {created[0]} --key <file>""",
+          file=out)
     return 0
 
 
-APPS_URL = "https://github.com/settings/apps"
+APPS_URL = _github_store.APPS_URL
 JOIN_WAIT_SECONDS = 30 * 60
 
 
@@ -234,13 +246,13 @@ key. runshed picks up the .pem your browser downloads to {folder}.""", file=out,
     if not text.isdigit():
         raise SettingsError([f"'{text}' isn't an App ID: it's a number, on the App's page under About"])
     try:
-        slug = app.connect_app(int(text), key)
+        info = app.connect_app(int(text), key)
     except RunshedError:
-        _github_store.forget(app.data_dir)
+        _github_store.forget(app.data_dir, int(text))
         raise
     key.unlink(missing_ok=True)
-    print(f"    ok stored this computer's key of App {slug} (ID {text}) in {app.data_dir}, and deleted the download",
-          file=out)
+    print(f"    ok stored this computer's key of App {info.slug} of {info.owner} (ID {text}) in {app.data_dir}, and "
+          "deleted the download", file=out)
 
 
 def _init(app: Runshed, out: TextIO, report: Report, *, join: bool = False) -> int:
@@ -250,22 +262,25 @@ def _init(app: Runshed, out: TextIO, report: Report, *, join: bool = False) -> i
         print("\nReboot, then run runshed init again: it picks up from here.", file=out)
         return 0
     report.section("GitHub App")
-    if _github_store.stored(app.data_dir) is None and join:
+    if not _github_store.stored(app.data_dir) and join:
         _join(app, out)
-    elif _github_store.stored(app.data_dir) is None:
-        _create_app(app, argparse.Namespace(app_id=None, key=None, name=None), out)
+    elif not _github_store.stored(app.data_dir):
+        _create_app(app, argparse.Namespace(app_id=None, key=None, name=None, org=None), out)
     else:
-        report.good(f"App {app.github().slug()}, stored in {app.data_dir}")
+        for info in app.github().apps():
+            report.good(f"App {info.slug} of {info.owner}, stored in {app.data_dir}")
     if app.running():
         report.section("Service")
         report.good("running (runshed restart after changing a setting)")
     else:
         app.start(report)
     app.test(report)
-    slug = app.github().slug()
+    pages = "\n".join(f"     {info.owner}'s: {_github_store.install_url(info.slug)}" for info in app.github().apps())
     print(f"""
 Next, for each private repo whose jobs should run here:
-  1. Install the App on it: {_github_store.install_url(slug)}
+  1. Install its owner's App on it:
+{pages}
+     An organization's repos need an App of its own, once: runshed app --org <organization>.
   2. In a clone of it: runshed repo add <owner/name>, and paste in what it prints.
 On another computer of yours: runshed init --join.""", file=out)
     return 0 if report.ok else 1
