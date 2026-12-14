@@ -244,6 +244,21 @@ def test_the_vm_runs_without_graphics_audio_clipboard_or_private_networks(tmp_pa
                                  f"--net-softnet-block={','.join(BLOCKED)}")]
 
 
+def test_a_guest_agent_check_that_times_out_is_tried_again(tmp_path: Path) -> None:
+    tries = iter([CommandFailed(["tart"], -1, "timed out after 30 s"), done("", 1)])
+
+    def agent(args: Sequence[str]) -> Completed:
+        answer = next(tries, done())
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    vms = Vms(tmp_path, [BASE]).on("exec", agent)
+    macos = TartMacos(vms.runner, tmp_path, MACOS, spawn=vms.spawn, sleep=lambda _: None)
+    assert macos.boot("vm") == "vm"
+    assert vms.calls("exec") == [("exec", "vm", "true")] * 3
+
+
 def test_a_vm_that_stops_while_starting_or_doesnt_answer_is_deleted(tmp_path: Path) -> None:
     vms = Vms(tmp_path, [BASE]).on("run", done("", 1, "softnet: not setuid")).on("exec", done("", 1))
     macos = TartMacos(vms.runner, tmp_path, MACOS, sleep=lambda _: None, spawn=lambda work: work())
