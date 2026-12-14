@@ -102,6 +102,11 @@ class Slot:
                 "created": self.created, "error": self.error}
 
 
+def runner_prefix(host: str, ident: str) -> str:
+    """The start of every runner name a computer makes: its host name, then its ID (_app.computer_id)."""
+    return f"runshed-{host}-{ident}-"
+
+
 class Fleet:
     def __init__(self, settings: Settings, github: GitHub, backends: Mapping[System, Backend], host: str,
                  log: Log, *, ident: str, clock: Callable[[], float] = time.time, spawn: Spawn = thread_spawn,
@@ -138,7 +143,7 @@ class Fleet:
     @property
     def prefix(self) -> str:
         """The start of every runner name this computer makes: its host name, then its ID."""
-        return f"runshed-{self._host}-{self._ident}-"
+        return runner_prefix(self._host, self._ident)
 
     # ---- the loop ----
 

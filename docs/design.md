@@ -219,6 +219,12 @@ while another serves. There's no lock or leader between them; each one's service
 - **Settings the repo holds are shared:** each computer writes its fallback and stale limit to the repos it serves,
   so the computers serving a system need the same `fallback` and `heartbeat_seconds`. `runshed test` warns when a
   repo's differ from this computer's.
+- **The probe checks its own run, on its own computer** (#68): `runshed test --workflow` used to wait for the first
+  new probe run, which could be one another computer started at the same moment. It now asks GitHub for the ID of
+  the run it starts (`return_run_details`, which GitHub added 2026-02-19) and waits for that run alone; with no ID
+  it stops rather than guess. GitHub gives the job to any idle runner with its label, so it can still run on
+  another computer: the runner name's prefix tells, and then a pass is only a warning, since it checked that
+  computer, not this one. A failure there still fails the test.
 - **Which computer takes a job** is whichever looks first. A preference between computers would need a setting, and
   isn't needed yet.
 

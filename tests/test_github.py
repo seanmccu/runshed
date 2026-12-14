@@ -212,15 +212,19 @@ def test_the_app_stored_first_stays_where_it_is(tmp_path: Path, pem: str) -> Non
 
 def test_apps_dispatch_and_runs(app: _github.StoredApp) -> None:
     http = github_http()
-    http.on("POST", r"/dispatches$", reply(204))
-    http.on("GET", r"/workflows/p.yml/runs", reply(200, {"workflow_runs": [{"id": 1}, "junk"]}))
+    http.on("POST", r"/dispatches$", reply(200, {"workflow_run_id": 7, "run_url": "api", "html_url": "page"}))
     client = gh(http, app)
     [info] = client.apps()
     assert (info.slug, info.owner, info.organization) == ("runshed", "me", False)
     assert info.permissions["administration"] == "write"
     assert len(http.calls("GET", "/app$")) == 1 and client.apps() == [info]   # read once
-    client.dispatch("me/one", "p.yml", "main", {"system": "windows"})
-    assert client.workflow_runs("me/one", "p.yml") == [{"id": 1}]
+    assert client.dispatch("me/one", "p.yml", "main", {"system": "windows"}) == (7, "page")
+    [(_, _, body, _)] = http.calls("POST", r"/dispatches$")
+    assert body == {"ref": "main", "inputs": {"system": "windows"}, "return_run_details": True}
+    for answer in (reply(204), reply(200, {"workflow_run_id": "7"})):   # no run ID: never a guess at the run
+        http.on("POST", r"/dispatches$", answer)
+        with pytest.raises(GitHubError, match="didn't say which run it started"):
+            client.dispatch("me/one", "p.yml", "main", {"system": "windows"})
 
 
 def test_variables_runs_cancel_and_rerun(app: _github.StoredApp) -> None:
