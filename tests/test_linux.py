@@ -1,13 +1,14 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import pytest
 from conftest import make_settings
 from fakes import FakeRunner, done, missing
 
 from runshed._errors import CommandFailed, RunshedError
-from runshed._linux import REGISTRY, SbxLinux, build_script, probe_script, template_tag
+from runshed._linux import REGISTRY, LinuxHost, SbxLinux, build_script, host_setup, probe_script, setup, template_tag
 from runshed._report import Report
 
 LINUX = make_settings(RUNSHED_SERVICE_SYSTEMS="windows linux").linux
@@ -138,3 +139,81 @@ def test_probe_pipes_the_checks_into_the_sandbox() -> None:
     timed_out = FakeRunner().on(["sbx", "exec"], CommandFailed(["sbx"], -1, "timed out"))
     with pytest.raises(RunshedError, match="ran over 10 minutes"):
         SbxLinux(timed_out, LINUX).probe("x", 600)
+
+
+# ---- a Linux computer ----
+
+def host(tmp_path: Path, *, machine: str = "x86_64", kvm: bool = True, group: bool = True, opens: bool = True,
+         linger: bool = True, runner: FakeRunner | None = None) -> LinuxHost:
+    device = tmp_path / "kvm" if kvm else tmp_path / "none" / "kvm"
+    device.parent.mkdir(exist_ok=True)
+    if kvm:
+        device.write_text("", encoding="utf-8")
+    r = (runner or FakeRunner()).on(["id", "-nG"], done("me adm sudo" + (" kvm" if group else "")))
+    r.on(["loginctl", "show-user"], done("yes\n" if linger else "no\n"))
+    return LinuxHost(r, user="me", machine=machine, kvm=device, can_open=lambda path: opens)
+
+
+def test_a_linux_computer_needs_x64_and_kvm_it_can_open(tmp_path: Path) -> None:
+    assert host(tmp_path).problem() is None
+    assert "x64 computers only, and this one is aarch64" in str(host(tmp_path, machine="aarch64").problem())
+    assert "no KVM" in str(host(tmp_path, kvm=False).problem())
+    assert "can't open /dev/kvm" in str(host(tmp_path, opens=False).problem())
+    # ready() asks the host first, then sbx
+    assert "can't open" in str(SbxLinux(runner(TAG), LINUX, host(tmp_path, opens=False)).ready())
+    assert SbxLinux(runner(TAG), LINUX, host(tmp_path)).ready() is None
+
+
+def test_lingering_and_the_group_come_from_the_system(tmp_path: Path) -> None:
+    assert host(tmp_path).in_kvm_group() and host(tmp_path).lingers()
+    assert not host(tmp_path, group=False).in_kvm_group() and not host(tmp_path, linger=False).lingers()
+    r = FakeRunner().on(["loginctl"], done("", 1, "Failed to connect to bus"))
+    assert not LinuxHost(r, user="me").lingers()
+
+
+def test_host_setup_refuses_another_cpu_or_no_kvm(tmp_path: Path) -> None:
+    with pytest.raises(RunshedError, match="x64 computers only"):
+        host_setup(host(tmp_path, machine="aarch64"), Report())
+    with pytest.raises(RunshedError, match="no KVM"):
+        host_setup(host(tmp_path, kvm=False), Report())
+
+
+def test_host_setup_with_everything_there_needs_no_sudo(tmp_path: Path) -> None:
+    h = host(tmp_path)
+    report = Report()
+    assert host_setup(h, report) is False
+    assert "you're in the kvm group" in texts(report) and not [c for c in h.runner.calls if c[0] == "sudo"]
+
+
+def test_host_setup_says_what_to_run_unless_it_may_ask_sudo(tmp_path: Path) -> None:
+    with pytest.raises(RunshedError, match=r"run sudo usermod -aG kvm me && sudo loginctl enable-linger me, then "
+                                           r"reboot and run runshed setup again"):
+        host_setup(host(tmp_path, group=False, linger=False, opens=False), Report())
+    with pytest.raises(RunshedError, match=r"run sudo loginctl enable-linger me, then run runshed setup again"):
+        host_setup(host(tmp_path, linger=False), Report())
+
+
+def test_host_setup_asks_sudo_and_a_new_group_needs_a_reboot(tmp_path: Path) -> None:
+    h = host(tmp_path, group=False, linger=False, opens=False)
+    report = Report()
+    assert host_setup(h, report, elevate=True) is True
+    assert [c for c in h.runner.calls if c[0] == "sudo"] == [("sudo", "usermod", "-aG", "kvm", "me"),
+                                                             ("sudo", "loginctl", "enable-linger", "me")]
+    assert any("reboot" in line for line in texts(report))
+    # Lingering alone needs no reboot
+    assert host_setup(host(tmp_path, linger=False), Report(), elevate=True) is False
+    h = host(tmp_path, linger=False)
+    h.runner.interactive = lambda args: 1  # type: ignore[method-assign]
+    with pytest.raises(RunshedError, match="sudo loginctl enable-linger ... failed"):
+        host_setup(h, Report(), elevate=True)
+
+
+def test_setup_on_a_linux_computer_checks_it_then_sbx_then_builds(tmp_path: Path) -> None:
+    report = Report()
+    assert setup(SbxLinux(runner(TAG), LINUX, host(tmp_path)), report) is False
+    assert f"template {TAG} ready" in texts(report)
+    assert setup(SbxLinux(runner(TAG), LINUX, host(tmp_path, opens=False)), Report()) is True
+    with pytest.raises(RunshedError, match="sbx login"):
+        setup(SbxLinux(runner(TAG).on(["sbx", "ls"], done("not signed in", 1)), LINUX, host(tmp_path)), Report())
+    with pytest.raises(RunshedError, match="isn't installed"):
+        setup(SbxLinux(FakeRunner().on(["sbx"], missing("sbx")), LINUX, host(tmp_path)), Report())

@@ -62,12 +62,14 @@ def build_parser() -> argparse.ArgumentParser:
     c.add_argument("--join", action="store_true",
                    help="for another computer: use the App one of yours made, with a key of this computer's own")
     cmd("setup", "install what this computer needs: for Windows jobs, Windows Sandbox (elevated, once; then reboot) "
-               "and the tools; for Linux jobs, the sbx template; for macOS jobs, Tart and its base VM")
+               "and the tools; for Linux jobs, the sbx template (on a Linux computer, KVM, the kvm group and "
+               "lingering first); for macOS jobs, Tart and its base VM")
     c = cmd("app", "create runshed's GitHub App in your browser, or store one you have")
     c.add_argument("--app-id", type=int, help="an App you have: its ID")
     c.add_argument("--key", type=Path, metavar="PEM", help="an App you have: a private key for this computer")
     c.add_argument("--name", help="the name the new App is offered under (default: [github] app_name)")
-    cmd("start", "start the service (and run it at your sign-in): it gives queued jobs single-use runners")
+    cmd("start", "start the service (and run it at your sign-in, or at boot on Linux): it gives queued jobs "
+               "single-use runners")
     cmd("stop", "stop the service: jobs go to GitHub's runners, and its VMs are deleted")
     cmd("restart", "stop, then start the service (after changing a setting); checks first, so a service that "
                    "couldn't start again keeps running")
