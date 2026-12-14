@@ -37,6 +37,7 @@ UPDATE_RUNNER = ("update runshed, then run runshed setup and runshed restart; Re
 STATE_SECONDS = 10   # how often a long pass over the repos rewrites the service's state, well within _running's limit
 VM_CHECK_SECONDS = 600   # the checks in a fresh VM (booting it has its own limit)
 _LEVELS = {"info": 20, "warn": 30, "error": 40}
+ID_FILE = "id"   # in the home folder: computer_id
 
 
 def host_name(node: str | None = None) -> str:
@@ -45,6 +46,22 @@ def host_name(node: str | None = None) -> str:
     node = (node if node is not None else platform_module.node()).lower().removesuffix(".local")
     name = re.sub(r"[^a-z0-9-]+", "-", node).strip("-")
     return name[:20].strip("-") or "host"
+
+
+def computer_id(data_dir: Path) -> str:
+    """This computer's ID, which its runner names carry after the host name: 6 hex digits, made on first use and
+    kept in the home folder, so two computers with the same host name (WSL takes the Windows computer's) never
+    take each other's runners for their own. A home that's made again gets a new one."""
+    path = data_dir / ID_FILE
+    try:
+        kept = path.read_text(encoding="utf-8").strip()
+    except OSError:
+        kept = ""
+    if re.fullmatch(r"[0-9a-f]{6}", kept):
+        return kept
+    made = secrets.token_hex(3)
+    path.write_text(made + "\n", encoding="utf-8")
+    return made
 
 
 def repos_from(repos: Sequence[str]) -> str:
@@ -185,7 +202,8 @@ class Runshed:
             written = self._clock()
 
         fleet = Fleet(self.settings, self.github(), self.backends(), host_name(),
-                      lambda level, text: log.log(_LEVELS.get(level, 20), text), clock=self._clock,
+                      lambda level, text: log.log(_LEVELS.get(level, 20), text),
+                      ident=computer_id(self.data_dir), clock=self._clock,
                       runner_check=self.runner_check, progress=progress)
         # launchd stops a LaunchAgent with SIGTERM (bootout, signing out): stop as stop does, heartbeat off first
         previous = signal.signal(signal.SIGTERM, lambda *_: stop.write_text("stop\n", encoding="utf-8"))
@@ -378,6 +396,7 @@ class Runshed:
             try:
                 github.runners(repo)
                 report.good(f"{repo}: private, and the App can manage its runners")
+                _repos.check_shared_settings(report, github, self.settings, repo)
             except GitHubError as e:
                 report.bad(f"{repo}: {e}")
         for repo in chosen.public:

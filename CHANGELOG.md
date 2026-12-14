@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+- Several computers can run jobs for the same operating system (Windows, Linux or macOS). Before starting a runner,
+  each computer counts the runners already able to take the job, including those started by other computers, so
+  capacity adds up and each job receives one runner. Computers serving the same system need the same `fallback` and
+  `heartbeat_seconds`; `runshed test` reports a mismatch with a repository's settings.
+- Runner names now include a per-computer ID: `runshed-<host>-<id>-<system>-<random>`. The ID is generated on first
+  start and stored in the home folder. Runners named with the previous scheme are still cleaned up.
+- Fixed: a queued job could receive a second runner while GitHub still listed it as queued after assigning it to a
+  runner. This also affected single-computer setups.
+- Fixed: when two computers moved the same stranded run, one of them logged an error.
+
 ## 0.2.1 - 2026-12-14
 
 - Windows and macOS jobs can't reach this computer's public address any more. A home router with NAT loopback

@@ -63,9 +63,8 @@ That speed comes back without reuse:
 ## Each machine, and how it isolates a job
 
 Decided 2026-12-11: Windows and Linux jobs on a Windows 11 Pro PC, macOS jobs on a Mac.
-Decided 2026-12-14 (#35): a Linux computer (x64, with KVM) may serve Linux jobs too, in sbx as on Windows. One
-computer per system for now: either the Windows computer or the Linux computer serves Linux jobs, chosen with
-`[service] systems`, since two serving one system would each start a runner for every job. Linux jobs on a Mac
+Decided 2026-12-14 (#35): a Linux computer (x64, with KVM) may serve Linux jobs too, in sbx as on Windows. Several
+computers may serve one system (#44, "Several computers serving one system" below). Linux jobs on a Mac
 (arm64 Linux, or x64 through Rosetta) are out of scope. On Linux the service is a systemd user service with
 lingering, so it runs from boot without anyone signed in (unlike Windows Sandbox and Tart, sbx needs no sign-in
 session). The computer is taken to be always on: runshed doesn't watch for sleep there.
@@ -176,12 +175,52 @@ job can't be moved once it's queued, so where it runs is chosen before it's queu
   but a comment. The service writes the setting to each repo it serves as `RUNSHED_<SYSTEM>_FALLBACK` (only when
   it's off; the variable is deleted otherwise), once per repo while it runs, so the pick job reads it through the
   same `toJSON(vars)` and callers' workflows don't change. An organization can set it once as an organization
-  variable instead. Per system, because each `config.toml` belongs to one machine and normally one machine serves
-  each system, so two machines don't overwrite each other's setting. The pick job applies it only to a system the
-  repo has a heartbeat for: one no machine has served still goes to GitHub, or its jobs would wait forever. The
+  variable instead. Per system, because each `config.toml` belongs to one machine, so machines serving different
+  systems don't overwrite each other's setting; machines serving the same system need the same one. The pick job
+  applies it only to a system the repo has a heartbeat for: one no machine has served still goes to GitHub, or its
+  jobs would wait forever. The
   rescue above skips a system whose variable is false, since a re-run would only wait again. A repo that leaves
   the served list gets the variable deleted along with its heartbeat set to 0, so it never waits for a machine
   that no longer serves it. The PR comment says the jobs are waiting, and when they're back.
+
+## Several computers serving one system
+
+Decided 2026-12-14 (#44): any number of computers may serve the same system, so their VMs add up and one can be off
+while another serves. There's no lock or leader between them; each one's service decides alone, on every tick.
+
+- **Counting from GitHub:** a computer used to count only its own VMs as covering a queued job, so two computers
+  each started a runner for every job. Now it also counts other computers' runshed runners that GitHub lists in
+  the repo with the system's label and not busy. GitHub gives a queued job to any idle runner with its labels, so a
+  count is enough, and it lists a JIT runner as soon as it's made, so a VM still booting counts. A busy runner that
+  runs none of the jobs in progress counts too: GitHub marks a runner busy when it hands it a job, and lists the job
+  as queued until the runner starts it, which the live test saw take up to a minute. Before starting a runner, a
+  computer lists the jobs again, after the runners, so a job taken between the two lists isn't counted as waiting.
+  The runner list costs one call per repo on a tick when a job waits, and the second job list only when a runner is
+  about to start.
+- **Offline runners count for a stranded job's wait** (5 minutes by default), from when this computer first saw
+  them offline. A computer that crashed or sleeps leaves its runners listed offline, and GitHub removes one that
+  never connected only after about a day: counted all that time, they would keep the job waiting.
+- **Races only cost time:** GitHub gives a job to one runner, so no race runs a job twice. Two computers that see
+  a new job at the same moment, before either runner is listed, both start one: the extra runner takes the next
+  job, or is deleted after `idle_minutes`. A counted runner that goes (its VM failed to boot, it was deleted, it
+  took another job) is put right on the next tick. Two computers can move the same stranded run: the run's attempt
+  number, read before cancelling, says when another computer already re-ran it, so neither reports an error.
+- **Runner names carry an ID per computer:** `runshed-<host>-<id>-<system>-<random>`. A computer finds its
+  leftovers by its prefix, so two computers with the same host name (WSL takes its Windows host's) would delete
+  each other's runners. The ID is 6 hex digits made on the first start and kept in the home folder; checking for
+  a clash instead would need a setting to rename a computer. The host name stays, so the runner list still shows
+  which computer ran a job.
+- **The heartbeat stays as it is**, one variable per system, written by every computer serving it: the last write
+  wins, and it means what the pick job needs, that some computer serves the system. A computer that stops writes
+  `0`, so jobs go to GitHub's runners for up to a heartbeat until another writes. Dropping the heartbeat for a
+  fallback after a job waits a few minutes was weighed and rejected: GitHub can't move a queued job and a workflow's
+  token can't list runners, so with every computer off, something on GitHub's side would have to cancel and re-run
+  each run, and every job would wait first.
+- **Settings the repo holds are shared:** each computer writes its fallback and stale limit to the repos it serves,
+  so the computers serving a system need the same `fallback` and `heartbeat_seconds`. `runshed test` warns when a
+  repo's differ from this computer's.
+- **Which computer takes a job** is whichever looks first. A preference between computers would need a setting, and
+  isn't needed yet.
 
 ## Keeping the pins current
 

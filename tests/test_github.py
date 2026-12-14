@@ -152,20 +152,27 @@ def test_queued_jobs_come_from_queued_and_running_runs(app: _github.StoredApp) -
     http.on("GET", r"runs/1/jobs", reply(200, {"jobs": [{"id": 10, "status": "queued", "name": "a",
                                                          "labels": ["self-hosted", "Runshed-Windows"]}]}))
     http.on("GET", r"runs/2/jobs", reply(200, {"jobs": [{"id": 20, "status": "completed", "labels": []},
-                                                        {"id": 21, "status": "queued", "labels": ["ubuntu-24.04"]}]}))
-    jobs = gh(http, app).queued_jobs("me/one")
-    assert [(j.job_id, j.run_id, j.labels) for j in jobs] == [
+                                                        {"id": 21, "status": "queued", "labels": ["ubuntu-24.04"]},
+                                                        {"id": 22, "status": "in_progress", "runner_name": "r1"},
+                                                        {"id": 23, "status": "in_progress", "runner_name": None}]}))
+    jobs = gh(http, app).active_jobs("me/one")
+    assert [(j.job_id, j.run_id, j.labels) for j in jobs.queued] == [
         (10, 1, ("self-hosted", "runshed-windows")), (21, 2, ("ubuntu-24.04",))]
+    assert jobs.running == {"r1"}
 
 
 def test_runners_jit_and_delete(app: _github.StoredApp) -> None:
     http = github_http()
     http.on("GET", r"/actions/runners\?", reply(200, {"runners": [
-        {"id": 3, "name": "r", "status": "online", "busy": True}]}))
+        {"id": 3, "name": "r", "status": "online", "busy": True,
+         "labels": [{"id": 1, "name": "self-hosted", "type": "read-only"}, {"id": 2, "name": "Runshed-Linux"}, "x"]},
+        {"id": 5, "name": "s", "status": "offline", "busy": False}]}))
     http.on("POST", r"generate-jitconfig$", reply(201, {"runner": {"id": 4}, "encoded_jit_config": "abc="}))
     http.on("DELETE", r"/actions/runners/4$", reply(404))
     client = gh(http, app)
-    assert client.runners("me/one")[0].busy
+    listed = client.runners("me/one")
+    assert listed[0].busy and listed[0].labels == ("self-hosted", "runshed-linux")
+    assert not listed[1].online and listed[1].labels == ()
     jit = client.jit_runner("me/one", "runshed-pc-windows-1", ["runshed-windows"])
     assert (jit.runner_id, jit.config) == (4, "abc=")
     assert http.calls("POST", "generate-jitconfig")[0][2]["labels"] == ["runshed-windows"]
@@ -219,13 +226,15 @@ def test_apps_dispatch_and_runs(app: _github.StoredApp) -> None:
 def test_variables_runs_cancel_and_rerun(app: _github.StoredApp) -> None:
     http = github_http()
     http.on("GET", r"/actions/variables/RUNSHED_MACOS_SEEN$", reply(200, {"name": "x", "value": "123"}))
-    http.on("GET", r"/actions/runs/5$", reply(200, {"status": "completed"}))
+    http.on("GET", r"/actions/runs/5$", reply(200, {"status": "completed", "run_attempt": 2}))
+    http.on("GET", r"/actions/runs/6$", reply(200, {"status": "queued"}))
     http.on("POST", r"/actions/runs/5/cancel$", reply(409, {"message": "Cannot cancel a completed run"}))
     http.on("POST", r"/actions/runs/5/rerun$", reply(201, {}))
     gh = _github.GitHub(http, [app])
     assert gh.variable("me/one", "RUNSHED_MACOS_SEEN") == "123"
     assert gh.variable("me/one", "RUNSHED_OTHER") is None
-    assert gh.run_status("me/one", 5) == "completed"
+    assert gh.run_state("me/one", 5) == ("completed", 2)
+    assert gh.run_state("me/one", 6) == ("queued", 0)
     gh.cancel_run("me/one", 5)
     gh.rerun("me/one", 5)
     assert [r[1].rsplit("/", 1)[-1] for r in http.requests if r[0] == "POST" and "/runs/" in r[1]] == [

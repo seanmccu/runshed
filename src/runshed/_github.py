@@ -205,11 +205,20 @@ class QueuedJob:
 
 
 @dataclass(frozen=True)
+class ActiveJobs:
+    """A repo's jobs in queued and in-progress runs."""
+
+    queued: list[QueuedJob]
+    running: frozenset[str] = frozenset()   # the runners running the in-progress jobs, by name
+
+
+@dataclass(frozen=True)
 class RunnerInfo:
     runner_id: int
     name: str
     online: bool
     busy: bool
+    labels: tuple[str, ...] = ()   # lower case, as GitHub lists them: self-hosted, runshed-linux, ...
 
 
 @dataclass(frozen=True)
@@ -410,10 +419,11 @@ class GitHub:
                 page += 1
         return found
 
-    def queued_jobs(self, repo: str) -> list[QueuedJob]:
-        """The repo's queued jobs. A run is in progress once its first job (the pick job) has started, so queued
-        jobs are looked for in queued and in-progress runs."""
+    def active_jobs(self, repo: str) -> ActiveJobs:
+        """The repo's queued jobs, and the runners running its jobs in progress. A run is in progress once its first
+        job (the pick job) has started, so queued jobs are looked for in queued and in-progress runs."""
         jobs: list[QueuedJob] = []
+        running: set[str] = set()
         for status in ("queued", "in_progress"):
             runs = self.call("GET", f"/repos/{repo}/actions/runs?status={status}&per_page=50")
             for run in runs.get("workflow_runs", []) if isinstance(runs, dict) else []:
@@ -424,11 +434,15 @@ class GitHub:
                         jobs.append(QueuedJob(repo, int(job["id"]), int(run["id"]), str(job.get("name", "")),
                                               tuple(str(label).lower() for label in job.get("labels", [])),
                                               _timestamp(job.get("created_at"))))
-        return jobs
+                    elif job.get("status") == "in_progress" and job.get("runner_name"):
+                        running.add(str(job["runner_name"]))
+        return ActiveJobs(jobs, frozenset(running))
 
     def runners(self, repo: str) -> list[RunnerInfo]:
         data = self.call("GET", f"/repos/{repo}/actions/runners?per_page=100")
-        return [RunnerInfo(int(r["id"]), str(r["name"]), r.get("status") == "online", bool(r.get("busy")))
+        return [RunnerInfo(int(r["id"]), str(r["name"]), r.get("status") == "online", bool(r.get("busy")),
+                           tuple(str(label.get("name", "")).lower() for label in r.get("labels", [])
+                                 if isinstance(label, dict)))
                 for r in (data.get("runners", []) if isinstance(data, dict) else [])]
 
     def jit_runner(self, repo: str, name: str, labels: list[str]) -> Jit:
@@ -463,10 +477,13 @@ class GitHub:
         data = self.call("GET", f"/repos/{repo}/actions/variables/{name}", ok_statuses=(404,))
         return str(data.get("value", "")) if isinstance(data, dict) else None
 
-    def run_status(self, repo: str, run_id: int) -> str:
-        """queued, in_progress, completed, ..."""
+    def run_state(self, repo: str, run_id: int) -> tuple[str, int]:
+        """The run's status (queued, in_progress, completed, ...) and its attempt, which a re-run adds one to."""
         data = self.call("GET", f"/repos/{repo}/actions/runs/{run_id}")
-        return str(data.get("status", "")) if isinstance(data, dict) else ""
+        if not isinstance(data, dict):
+            return "", 0
+        attempt = data.get("run_attempt")
+        return str(data.get("status", "")), attempt if isinstance(attempt, int) else 0
 
     def cancel_run(self, repo: str, run_id: int) -> None:
         """Cancels a workflow run; one that has already finished is fine."""
