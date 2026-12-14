@@ -27,8 +27,20 @@ for url in "http://host.docker.internal:$port/" http://192.168.1.1/ http://10.0.
     esac
   done
 done
-# The public address: through the proxy as a URL, and around it as a bare connection, which reaches a port that
-# isn't HTTP too. $public is address:port,... with nothing else in it (_public.TARGET), split on purpose
+# The public address: through the proxy as a URL, and around it by whether anything answers. sbx accepts every
+# connection a sandbox opens, to any address and port, and then drops it, so an open connection proves nothing: an
+# answer has to come back, over HTTP, over HTTPS, or any bytes at all for a port that isn't HTTP (an SSH banner).
+# $public is address:port,... with nothing else in it (_public.TARGET), split on purpose
+answers() {
+  local url code
+  for url in "http://$1/" "https://$1/"; do
+    code=$(curl --noproxy '*' -sk -o /dev/null -w '%{http_code}' --max-time 6 "$url" || true)
+    [ "$code" != 000 ] && return 0
+  done
+  # shellcheck disable=SC2016 # the inner shell expands them
+  timeout 6 bash -c 'exec 3<> "/dev/tcp/$1/$2" || exit 1; printf "HEAD / HTTP/1.0\r\n\r\n" >&3
+                     [ "$(head -c 1 <&3 | wc -c)" = 1 ]' _ "${1%:*}" "${1##*:}" 2> /dev/null
+}
 # shellcheck disable=SC2086
 for target in ${public//,/ }; do
   code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 6 "http://$target/" || true)
@@ -36,9 +48,7 @@ for target in ${public//,/ }; do
     000|403) ;;
     *) bad "reached the public address $target (proxy, HTTP $code)" ;;
   esac
-  if timeout 6 bash -c "exec 3<> /dev/tcp/${target%:*}/${target##*:}" 2> /dev/null; then
-    bad "reached the public address $target (direct)"
-  fi
+  if answers "$target"; then bad "reached the public address $target (direct: it answered)"; fi
 done
 [ "$fail" = 0 ] && ok "no private address${public:+, nor the public address}, and nothing outside the allowlist," \
                      "through the proxy or around it"
