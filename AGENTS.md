@@ -64,7 +64,8 @@ CI (`.github/workflows/ci.yml`) runs on GitHub's hosted runners, never on runshe
 Linux, Windows and macOS with Python 3.12, and on Linux with the newest Python too (coverage floor on Linux, 3.12),
 the package installed from its wheel, `tests/check_repo.py`, each sha256 in the defaults checked against its version
 (Linux), the Windows payload parsed in Windows PowerShell 5.1, shellcheck on the payload and actionlint on the
-workflows, the pick workflow's own test and a secret scan. Its last job, `runshed: all checks`, passes only when every
+workflows, the Linux template's `build.sh` run in a container of the pinned base image with the pinned runner and
+shellcheck, the pick workflow's own test and a secret scan. Its last job, `runshed: all checks`, passes only when every
 other job passed or was skipped; it's the one check main's ruleset requires, so a new job goes in its `needs`.
 Run before pushing, from the top folder:
 
