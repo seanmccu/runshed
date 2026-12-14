@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.1 - 2026-12-14
 
 - Fixed: `runshed test --workflow` could check a probe run that another computer started at the same moment, and
   fail even though its own run passed. It now asks GitHub for the ID of the run it starts and checks only that run.
