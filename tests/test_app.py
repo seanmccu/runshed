@@ -746,22 +746,18 @@ def test_repo_check_skips_workflows_outside_a_clone_of_the_repo(tmp_path: Path, 
     assert [t for t in texts(report, Level.WARN) if t.startswith("workflows not checked: git isn't there")]
 
 
-@pytest.mark.parametrize(("pick", "access", "owner", "expected"), [
-    ({"private": True}, {"access_level": "user"}, "seanmccu", (Level.OK, "seanmccu's private repos can call")),
-    ({"private": True}, {"access_level": "none"}, "seanmccu", (Level.FAIL, "seanmccu's other private repos can't")),
-    ({"private": True}, None, "seanmccu", (Level.FAIL, "seanmccu's other private repos can't")),
-    (None, None, "me", (Level.FAIL, "the pick workflow (seanmccu/runshed) is private: me's repos can't call it")),
+@pytest.mark.parametrize(("pick", "expected"), [
+    ({"private": False}, (Level.OK, "the pick workflow (seanmccu/runshed) is public: any repo can call it")),
+    ({"private": True}, (Level.FAIL, "the pick workflow (seanmccu/runshed) isn't public, so other repos can't")),
+    (None, (Level.FAIL, "the pick workflow (seanmccu/runshed) isn't public, so other repos can't")),
 ])
-def test_the_pick_workflow_can_be_called_while_private_only_by_its_owners_repos(
-        tmp_path: Path, pem: str, pick: dict[str, object] | None, access: dict[str, object] | None, owner: str,
-        expected: tuple[Level, str]) -> None:
+def test_other_repos_can_call_the_pick_workflow_while_it_is_public(
+        tmp_path: Path, pem: str, pick: dict[str, object] | None, expected: tuple[Level, str]) -> None:
     _github.store(tmp_path, 5, pem)
     http = github_http()
     http.on("GET", r"/repos/seanmccu/runshed$", reply(200, pick) if pick else reply(404))
-    http.on("GET", r"/repos/seanmccu/runshed/actions/permissions/access$",
-            reply(200, access) if access else reply(403))
     report = Report()
-    make(tmp_path, FakeRunner().on(["git"], done("")), http).repo_check(report, f"{owner}/one", tmp_path)
+    make(tmp_path, FakeRunner().on(["git"], done("")), http).repo_check(report, "me/one", tmp_path)
     assert [t for t in texts(report, expected[0]) if t.startswith(expected[1])]
 
 

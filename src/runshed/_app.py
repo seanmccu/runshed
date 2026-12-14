@@ -386,8 +386,8 @@ class Runshed:
             report.bad(f"{repo} is in [github] repos, but the App isn't installed on it: {_github.install_url(slug)}")
         if not chosen.repos:
             report.bad(f"no repos to serve: install the App on your private repos: {_github.install_url(slug)}")
-        for owner in sorted({r.split("/")[0].lower() for r in chosen.repos}):
-            _repos.check_pick_access(report, github, owner)
+        if chosen.repos:
+            _repos.check_pick_access(report, github)
         self._check_heartbeat_cost(report, len(chosen.repos))
         self._test_runner_age(report)
         report.section("This computer")
