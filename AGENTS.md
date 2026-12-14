@@ -91,8 +91,9 @@ Every commit carries the author's GitHub noreply address (`git config user.email
 attribution anywhere: no `Co-Authored-By` trailer on a commit and no "Generated with" line in a pull request, in the
 branch's commits too, since a squash merge copies them. `.claude/settings.json` turns Claude Code's attribution off.
 
-A release bumps the version in a pull request whose title starts with the version (`pyproject.toml`, `uv.lock` and the
-README's install lines), by SemVer, and the maintainer decides each one: the patch (0.1.0 to 0.1.1) by default, the
+A change a user would notice adds a line under Unreleased in `CHANGELOG.md`, in the same pull request. A release
+bumps the version in a pull request whose title starts with the version (`pyproject.toml`, `uv.lock`, the README's
+install lines, and `CHANGELOG.md`, whose Unreleased section becomes the version and its date), by SemVer, and the maintainer decides each one: the patch (0.1.0 to 0.1.1) by default, the
 minor (0.1.0 to 0.2.0) for a change to the public interface. A change to the public interface (a command, a switch,
 `--json` output, a setting, or the pick workflow's inputs and outputs) is called out in its PR. The maintainer tags
 the release `v<version>` on `main` (only an admin may create a `v*` tag). Publishing it to PyPI is a separate step,
