@@ -2,16 +2,15 @@
 
 ## Unreleased
 
-- Several computers can serve the same system, say Linux jobs on both the Windows PC and a Linux computer: each
-  counts the others' idle runners before starting one, so their VMs add up and a job gets one runner. Give them the
-  same `fallback` and `heartbeat_seconds`; `runshed test` warns when a repo's differ from this computer's.
-- A job no longer gets a second runner while GitHub still lists it as queued after handing it to a runner, on one
-  computer too: a busy runner that runs none of the jobs in progress counts as covering one.
-- Runner names carry an ID for the computer, made on its first start and kept in the home folder:
-  `runshed-<host>-<id>-<system>-<random>`. Two computers with the same host name, like WSL and its Windows host,
-  no longer take each other's runners for their own. Runners named before the ID are still cleaned up.
-- Two computers moving the same stranded run no longer report an error: the one that finds it already re-ran
-  leaves it.
+- Several computers can run jobs for the same operating system (Windows, Linux or macOS). Before starting a runner,
+  each computer counts the runners already able to take the job, including those started by other computers, so
+  capacity adds up and each job receives one runner. Computers serving the same system need the same `fallback` and
+  `heartbeat_seconds`; `runshed test` reports a mismatch with a repository's settings.
+- Runner names now include a per-computer ID: `runshed-<host>-<id>-<system>-<random>`. The ID is generated on first
+  start and stored in the home folder. Runners named with the previous scheme are still cleaned up.
+- Fixed: a queued job could receive a second runner while GitHub still listed it as queued after assigning it to a
+  runner. This also affected single-computer setups.
+- Fixed: when two computers moved the same stranded run, one of them logged an error.
 
 ## 0.2.1 - 2026-12-14
 
