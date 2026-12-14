@@ -20,11 +20,11 @@ CI runs these and more on GitHub's runners (`.github/workflows/ci.yml`). A chang
 
 ## Pins and Renovate
 
-Renovate keeps the pins current (`renovate.json`): every day it looks for releases at least 14 days old and opens
-pull requests. A `# renovate:` comment above a pin in the defaults says where it comes from. For the tools the VMs
-get, it changes the versions only, in one PR labelled `needs-pin`: on that branch run `uv run runshed pin
---checksums`, then commit and push the defaults (CI fails until the sha256s are the versions'). Each PR says how to
-apply it.
+Renovate keeps the pins current (`renovate.json`), with releases at least 14 days old: daily for what the machines
+get, weekly and grouped for CI's actions, uv and the lock file (`docs/design.md` says why). A `# renovate:` comment
+above a pin in the defaults says where it comes from. For the tools the VMs get, it changes the versions only, in
+one PR labelled `needs-pin`: on that branch run `uv run runshed pin --checksums`, then commit and push the defaults
+(CI fails until the sha256s are the versions'). Each PR says how to apply it.
 
 `runshed pin` takes everything at once, for an update outside Renovate (`--dry-run` prints the pins without writing
 them). It writes the package's defaults, so it runs in a checkout, and `--help` doesn't list it. Nor does it list
