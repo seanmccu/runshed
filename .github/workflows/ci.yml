@@ -82,123 +82,32 @@ jobs:
           uvx --isolated --from wheels/runshed-*.whl runshed config | tee config.txt
           grep -q "site-packages" config.txt
 
-  clock:
-    # The pick workflow's own test: a heartbeat from now must pick the local runner, a missing or old one
-    # GitHub's runner. On a pull request it also tests the comment, in three runs one after another: all fresh (no
-    # comment), Linux stale (a comment saying so) with macOS stale and its fallback off (waiting for its machine),
-    # then all fresh again (the same comment, saying they are back).
-    name: Pick workflow (now)
-    runs-on: ubuntu-slim
-    outputs:
-      now: ${{ steps.now.outputs.now }}
-    steps:
-      - id: now
-        run: echo "now=$(date +%s)" >> "$GITHUB_OUTPUT"
-
-  pick-fresh:
-    name: Pick workflow (fresh)
-    needs: clock
-    uses: ./.github/workflows/pick.yml
-    permissions:
-      pull-requests: write
-    with:
-      # A stale limit of an hour: the clock's time stays fresh while the jobs before it queue
-      vars: ${{ format('{{"RUNSHED_WINDOWS_SEEN":"{0}","RUNSHED_LINUX_SEEN":"{0}","RUNSHED_WINDOWS_STALE_SECONDS":"3600","RUNSHED_LINUX_STALE_SECONDS":"3600"}}', needs.clock.outputs.now) }}
-
-  pick-fresh-check:
-    name: Pick workflow (fresh, no comment)
-    needs: [clock, pick-fresh]
-    runs-on: ubuntu-slim
-    permissions:
-      pull-requests: read
-    steps:
-      - env:
-          LINUX: ${{ needs.pick-fresh.outputs.linux }}
-          WINDOWS: ${{ needs.pick-fresh.outputs.windows }}
-          PR: ${{ github.event.pull_request.number }}
-          START: ${{ needs.clock.outputs.now }}
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          [ "$LINUX" = '["self-hosted","runshed-linux"]' ]
-          [ "$WINDOWS" = '["self-hosted","runshed-windows"]' ]
-          [ -n "$PR" ] || exit 0
-          made=$(gh api --paginate "repos/$GITHUB_REPOSITORY/issues/$PR/comments?per_page=100" --jq "[.[]
-                 | select(.user.login == \"github-actions[bot]\" and (.body | startswith(\"<!-- runshed pick:\"))
-                          and (.created_at | fromdateiso8601) >= ($START - 30))] | length")
-          echo "comments made by this run's fresh pick: $made"
-          [ "$made" = 0 ]
-
   pick:
+    # The pick workflow as callers use it: the repo's variables in, a runs-on for each system out, as JSON. Which
+    # runner each case gets, and the pull request's comment, are tested in tests/test_pick.py with a fake gh. No
+    # pull-requests: write here, so it comments on no pull request (it says so in its log).
     name: Pick workflow
-    needs: [clock, pick-fresh-check]
     uses: ./.github/workflows/pick.yml
-    permissions:
-      pull-requests: write
     with:
-      # Windows: a heartbeat from 1970, but a stale limit (RUNSHED_WINDOWS_STALE_SECONDS) that keeps it fresh
-      linux-hosted: ubuntu-24.04   # passed through as the Linux fallback
+      # Windows: a heartbeat from 1970, but a stale limit (RUNSHED_WINDOWS_STALE_SECONDS) that keeps it fresh.
+      # Linux: stale, so GitHub's runner, the one passed here. macOS: stale, but its fallback is off: it waits.
+      linux-hosted: ubuntu-24.04
       vars: '{"RUNSHED_WINDOWS_SEEN":"1000","RUNSHED_WINDOWS_STALE_SECONDS":"9999999999","RUNSHED_LINUX_SEEN":"1000","RUNSHED_MACOS_SEEN":"1000","RUNSHED_MACOS_FALLBACK":"false","RUNSHED_LINUX_FALLBACK":"true"}'
 
   pick-check:
     name: Pick workflow (outputs)
-    needs: [clock, pick]
+    needs: pick
     runs-on: ubuntu-slim
-    permissions:
-      pull-requests: read
     steps:
       - env:
           LINUX: ${{ needs.pick.outputs.linux }}
           WINDOWS: ${{ needs.pick.outputs.windows }}
           MACOS: ${{ needs.pick.outputs.macos }}
-          PR: ${{ github.event.pull_request.number }}
-          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
-          START: ${{ needs.clock.outputs.now }}
-          GH_TOKEN: ${{ github.token }}
         run: |
           echo "linux=$LINUX windows=$WINDOWS macos=$MACOS"
-          [ "$WINDOWS" = '["self-hosted","runshed-windows"]' ]    # old, but within its own stale limit
+          [ "$WINDOWS" = '["self-hosted","runshed-windows"]' ]
           [ "$LINUX" = '"ubuntu-24.04"' ]
-          [ "$MACOS" = '["self-hosted","runshed-macos"]' ]       # stale, but its fallback is off: it waits
-          # A fork's pull request gets a read-only token, so the pick job can't comment there (it says so instead)
-          [ -n "$PR" ] && [ "$HEAD_REPO" = "$GITHUB_REPOSITORY" ] || exit 0
-          gh api --paginate "repos/$GITHUB_REPOSITORY/issues/$PR/comments?per_page=100" --jq ".[]
-            | select(.user.login == \"github-actions[bot]\" and (.body | startswith(\"<!-- runshed pick:\")))
-            | [((.updated_at | fromdateiso8601) >= ($START - 30)), .body] | @json" > comments
-          cat comments
-          [ "$(wc -l < comments)" = 1 ]                          # one comment
-          grep -q '^\[true,"<!-- runshed pick: fallback' comments  # written by this run, saying Linux fell back
-          grep -q 'linux | GitHub' comments
-          grep -q 'macos | waiting for the local runner' comments
-
-  pick-back:
-    name: Pick workflow (back)
-    needs: [clock, pick-check]
-    uses: ./.github/workflows/pick.yml
-    permissions:
-      pull-requests: write
-    with:
-      # A stale limit of an hour: the clock's time stays fresh while the jobs before it queue
-      vars: ${{ format('{{"RUNSHED_WINDOWS_SEEN":"{0}","RUNSHED_LINUX_SEEN":"{0}","RUNSHED_WINDOWS_STALE_SECONDS":"3600","RUNSHED_LINUX_STALE_SECONDS":"3600"}}', needs.clock.outputs.now) }}
-
-  pick-back-check:
-    name: Pick workflow (back, comment edited)
-    needs: [clock, pick-back]
-    runs-on: ubuntu-slim
-    permissions:
-      pull-requests: read
-    steps:
-      - env:
-          PR: ${{ github.event.pull_request.number }}
-          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          [ -n "$PR" ] && [ "$HEAD_REPO" = "$GITHUB_REPOSITORY" ] || exit 0  # a fork's PR: no comment (above)
-          gh api --paginate "repos/$GITHUB_REPOSITORY/issues/$PR/comments?per_page=100" --jq ".[]
-            | select(.user.login == \"github-actions[bot]\" and (.body | startswith(\"<!-- runshed pick:\")))
-            | .body | @json" > comments
-          cat comments
-          [ "$(wc -l < comments)" = 1 ]                         # still one comment, edited
-          grep -q '^"<!-- runshed pick: back' comments
+          [ "$MACOS" = '["self-hosted","runshed-macos"]' ]
 
   scripts:
     # The scripts that run in the VMs and the workflows' own (pick.yml's is the one callers run). runshed test checks
@@ -280,8 +189,7 @@ jobs:
   # job here needs no change to the ruleset.
   all:
     name: "runshed: all checks"
-    needs: [python, scripts, linux-template, clock, pick-fresh, pick-fresh-check, pick, pick-check, pick-back,
-            pick-back-check, secrets]
+    needs: [python, scripts, linux-template, pick, pick-check, secrets]
     if: always()
     runs-on: ubuntu-latest
     steps:

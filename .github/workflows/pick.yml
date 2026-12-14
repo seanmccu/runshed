@@ -69,6 +69,7 @@ jobs:
       windows: ${{ steps.pick.outputs.windows }}
       macos: ${{ steps.pick.outputs.macos }}
     steps:
+      # tests/test_pick.py runs this script in bash, with a fake gh
       - id: pick
         env:
           LINUX_SEEN: ${{ fromJSON(inputs.vars).RUNSHED_LINUX_SEEN }}
