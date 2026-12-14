@@ -83,7 +83,9 @@ def agent(tmp_path: Path, runner: FakeRunner) -> _service.LaunchAgent:
 
 def test_which_service() -> None:
     assert isinstance(_service.service_for("win32", FakeRunner(), Path("d")), _service.WindowsTask)
-    assert _service.service_for("linux", FakeRunner(), Path("d")) is None
+    assert isinstance(_service.service_for("linux", FakeRunner(), Path("d"), Path("h"), path="/usr/bin"),
+                      _service.SystemdUser)
+    assert _service.service_for("freebsd14", FakeRunner(), Path("d")) is None
 
 
 def test_the_launch_agent_runs_serve_in_the_sign_in_session(tmp_path: Path) -> None:
@@ -122,3 +124,47 @@ def test_the_launch_agent_ends_and_goes(tmp_path: Path) -> None:
     service.install(["python"])
     service.remove()
     assert runner.calls == [("launchctl", "bootout", "gui/501/runshed")] and not service.plist.exists()
+
+
+def systemd(tmp_path: Path, runner: FakeRunner) -> _service.SystemdUser:
+    service = _service.service_for("linux", runner, tmp_path / "data", tmp_path, path="/home/me/.local/bin:/usr/bin")
+    assert isinstance(service, _service.SystemdUser)
+    return service
+
+
+def test_the_systemd_service_runs_serve_from_boot(tmp_path: Path) -> None:
+    runner = FakeRunner()
+    service = systemd(tmp_path, runner)
+    service.install(["/home/me/.local/share/uv/tools/runshed/bin/python", "-m", "runshed", "--home",
+                     "/home/me/my 100% runshed", "serve"])
+    unit = (tmp_path / ".config" / "systemd" / "user" / "runshed.service").read_text(encoding="utf-8")
+    assert ('ExecStart="/home/me/.local/share/uv/tools/runshed/bin/python" "-m" "runshed" "--home" '
+            '"/home/me/my 100%% runshed" "serve"') in unit
+    assert 'Environment="PATH=/home/me/.local/bin:/usr/bin"' in unit
+    for line in ("Restart=on-failure", "TimeoutStopSec=180", "KillMode=process", "WantedBy=default.target"):
+        assert line in unit.splitlines()
+    assert runner.calls == [("systemctl", "--user", "daemon-reload"),
+                            ("systemctl", "--user", "enable", "runshed.service")]
+    assert _service._systemd_word('a"b\\c$d') == '"a\\"b\\\\c$$d"'
+    assert service.when == "at boot"
+
+
+def test_the_systemd_service_state_start_end_remove(tmp_path: Path) -> None:
+    runner = FakeRunner().on(["systemctl", "--user", "show"], done("LoadState=not-found\nActiveState=inactive\n"))
+    service = systemd(tmp_path, runner)
+    assert service.state() is None
+    runner.on(["systemctl", "--user", "show"], done("LoadState=loaded\nActiveState=active\n"))
+    assert service.state() == "active"
+    runner.on(["systemctl", "--user", "show"], done("", 1, "Failed to connect to bus"))
+    assert service.state() is None
+    runner.calls.clear()
+    service.unit.parent.mkdir(parents=True)
+    service.unit.write_text("x", encoding="utf-8")
+    service.start()
+    service.end()
+    service.remove()
+    assert runner.calls == [("systemctl", "--user", "start", "runshed.service"),
+                            ("systemctl", "--user", "stop", "runshed.service"),
+                            ("systemctl", "--user", "disable", "--now", "runshed.service"),
+                            ("systemctl", "--user", "daemon-reload")]
+    assert not service.unit.exists()

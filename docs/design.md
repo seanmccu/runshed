@@ -57,6 +57,12 @@ That speed comes back without reuse:
 ## Each machine, and how it isolates a job
 
 Decided 2026-12-11: Windows and Linux jobs on a Windows 11 Pro PC, macOS jobs on a Mac.
+Decided 2026-12-14 (#35): a Linux computer (x64, with KVM) may serve Linux jobs too, in sbx as on Windows. One
+computer per system for now: either the Windows computer or the Linux computer serves Linux jobs, chosen with
+`[service] systems`, since two serving one system would each start a runner for every job. Linux jobs on a Mac
+(arm64 Linux, or x64 through Rosetta) are out of scope. On Linux the service is a systemd user service with
+lingering, so it runs from boot without anyone signed in (unlike Windows Sandbox and Tart, sbx needs no sign-in
+session). The computer is taken to be always on: runshed doesn't watch for sleep there.
 Each machine serves the systems its platform can (`[service] systems` overrides it), and a job picks its system by
 its labels, `[self-hosted, runshed-<system>]`.
 

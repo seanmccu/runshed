@@ -6,7 +6,7 @@ a fresh VM that is deleted afterwards. When a machine is off or asleep, jobs fal
 | System | Where | Isolated by |
 |---|---|---|
 | Windows | a Windows 11 Pro PC | Windows Sandbox: a throwaway VM per job |
-| Linux | the same Windows PC | Docker Sandboxes (sbx): a microVM per job |
+| Linux | the same Windows PC, or an x64 Linux computer | Docker Sandboxes (sbx): a microVM per job |
 | macOS | a Mac with Apple silicon | Tart: a clone of a base VM per job |
 
 runshed is not released yet: the first release will be 0.1.0.
@@ -110,12 +110,13 @@ CI runs code from pull requests, some written by agents. So:
 3. **Install the App on your private repos**, from its install page (`init` prints the link). Not on a repo whose
    workflows use secrets: see [Security](#security).
 4. **In a clone of each repo, `runshed repo add <owner/name>`**, and paste in the changes it prints.
-5. **On another computer of yours** (a Mac, for macOS jobs): `runshed init --join`. It uses the same App, with a key
-   of that computer's own: GitHub makes the key in your browser, and `init` picks up the download.
+5. **On another computer of yours** (a Mac, for macOS jobs, or a Linux computer, for Linux jobs): `runshed init
+   --join`. It uses the same App, with a key of that computer's own: GitHub makes the key in your browser, and
+   `init` picks up the download.
 
 What it needs: Windows 11 Pro for Windows and Linux jobs, with sbx (Docker Sandboxes, signed in) for Linux jobs; a
 Mac with Apple silicon, at least as new as the image's macOS 26 (tested on macOS 27), with about 80 GB free, for macOS
-jobs. The rest of this section is what each step does, and how to run them one at a time.
+jobs; or for Linux jobs, an x64 Linux computer with KVM and sbx (below). The rest of this section is what each step does, and how to run them one at a time.
 
 **The home folder** is `~/.runshed` (`%USERPROFILE%\.runshed` on Windows), or the folder `RUNSHED_HOME`
 names. It holds your `config.toml`, the App's key, the tools, the Linux template's files, the macOS VMs, and the
@@ -141,7 +142,7 @@ Sandbox once from the Start menu: it updates itself from the Microsoft Store in 
 For Linux jobs, `setup` also builds the template their sandboxes are made from (a minute or two): a throwaway sbx
 sandbox from the pinned base image (sbx's shell image, with Docker inside), where `payload/linux/build.sh` adds the
 Actions runner and shellcheck, each checked against its sha256. It needs sbx (Docker Sandboxes) installed and signed
-in (`sbx login`). Without sbx, serve Windows only: `systems = ["windows"]` under `[service]` in your
+in (`sbx login`), with its network policy set up (`sbx policy init balanced`). Without sbx, serve Windows only: `systems = ["windows"]` under `[service]` in your
 `config.toml`.
 
 **One sandbox at a time:** Windows Sandbox runs one sandbox on a computer, so Windows jobs run one after another,
@@ -169,6 +170,49 @@ two macOS VMs at once, so `[macos] max` is 1 or 2.
 
 Tart is under the Functional Source License (FSL-1.1-ALv2): any use but offering it as a competing product is
 allowed, and each release becomes Apache 2.0 two years on. softnet is under the same license.
+
+**A Linux computer** serves Linux jobs, in sbx as Windows does. sbx supports Ubuntu 24.04 or later, on a computer
+with virtualization (Intel VT-x or AMD-V) turned on in its firmware, or nested virtualization in a VM. runshed is
+tested on Ubuntu 24.04 in WSL 2; a separate Linux computer isn't tested yet. runshed needs
+x64: the runner it pins is the x64 build. Install sbx (Docker's install page for Ubuntu), sign in, and set up its
+network policy: `balanced`, sbx's recommended one, lets sandboxes reach GitHub, package registries and AI services
+and nothing else (Security). runshed never sets sbx's rules itself.
+
+```sh
+curl -fsSL https://get.docker.com | sudo REPO_ONLY=1 sh
+sudo apt install docker-sbx
+sbx login
+sbx policy init balanced
+```
+
+Then `runshed init --join` runs these, which you can also run one at a time:
+
+```sh
+runshed setup      # KVM, the kvm group and lingering (sudo asks for your password); then the sbx template
+runshed app --app-id <id> --key <file>         # the App made on your other computer, with this one's own key
+runshed start      # the systemd user service "runshed", from boot, started now
+runshed test
+```
+
+`setup` checks that the CPU is x64 and that `/dev/kvm` is there, then runs `sudo usermod -aG kvm <you>` (sbx needs
+the group) and `sudo loginctl enable-linger <you>` (systemd then starts your services at boot, so the service runs
+without anyone signed in), when they're needed. A new group reaches your sessions and services only after a reboot:
+signing out isn't enough while lingering keeps your services running, nor is it for sbx's daemon, once started. So after adding you to the group, `init` asks
+for a reboot and picks up from there when run again. `setup` on its own stops and prints the two `sudo` commands
+for you to run. It then builds the template, as on Windows. The computer is taken to be always on: runshed doesn't
+watch for sleep on Linux, so a Linux laptop going to sleep leaves its heartbeat fresh for up to 3 heartbeats.
+
+**One computer per system.** Two computers serving the same system would each start a runner for every job, so
+while both a Windows computer and a Linux computer can serve Linux jobs, leave `linux` out of one's `[service]
+systems`. For example, on the Windows computer:
+
+```toml
+[service]
+systems = ["windows"]
+```
+
+Then `runshed restart` there. Its Windows jobs stay there, and the Linux computer takes the Linux jobs. Set it
+back to `[]` (all it can) to have Windows serve both again.
 
 **Your settings** go in `config.toml` in the home folder, on top of the defaults a key at a time. Keep the file
 where you like (in a settings repo of yours, say) and copy it in. For example:
@@ -270,10 +314,11 @@ runshed init               # setup, app, start and test in order, asking for the
                               # after the reboot, or to pick up where it stopped (--join: another computer,
                               # with the App one of yours made)
 runshed setup              # what this computer needs (Windows: elevated once to turn on Windows Sandbox;
-                              # Linux: builds the sbx template; macOS: Tart, softnet and the base VM)
+                              # Linux jobs: builds the sbx template, after KVM, the kvm group and lingering
+                              # on a Linux computer; macOS: Tart, softnet and the base VM)
 runshed app                # create the App in your browser (--app-id and --key: one you have)
 runshed start              # start the service, and at every sign-in (a scheduled task on Windows, a
-                              # LaunchAgent on a Mac)
+                              # LaunchAgent on a Mac), or at boot (a systemd user service on Linux)
 runshed stop               # stop it: heartbeat off (jobs go to GitHub's runners), its VMs deleted
 runshed restart            # after changing a setting (a service that couldn't start again keeps running)
 runshed status             # the service, its heartbeat and its VMs (--json for scripts: below)
@@ -293,15 +338,16 @@ runshed --config F test    # any command: read F instead of ~/.runshed/config.to
 130 when stopped with Ctrl+C.
 
 **`status --json`** has `running`, `phase` (while running: `starting` until its first pass over the repos ends,
-which takes several GitHub calls a repo, then `serving`; else `null`), `task` (the scheduled task's or LaunchAgent's
-state) and `service` (which of the two), `heartbeat_seconds_ago`, `stale_seconds` (older than this, jobs go to
-GitHub's runners), `systems`, `repos` (served now), `repos_filter` (`[github] repos`; empty: all), `fallback` (each
-system's setting), `ready` (each system: `null`, or why it isn't), `slots` (each VM: `name`, `phase`, `repo`) and
-`log`.
+which takes several GitHub calls a repo, then `serving`; else `null`), `task` (the state of the scheduled task,
+LaunchAgent or systemd service) and `service` (which of the three), `heartbeat_seconds_ago`, `stale_seconds` (older
+than this, jobs go to GitHub's runners), `systems`, `repos` (served now), `repos_filter` (`[github] repos`; empty:
+all), `fallback` (each system's setting), `ready` (each system: `null`, or why it isn't), `slots` (each VM: `name`,
+`phase`, `repo`) and `log`.
 
 **Logs:** the service writes to `logs/serve.log` in the home folder, and its state (what `status` reads) to
 `state.json` beside it.
-On a Mac, what launchd itself sees (a crash) goes to `launchd.log` there.
+On a Mac, what launchd itself sees (a crash) goes to `launchd.log` there. On Linux, what systemd sees is in its
+journal: `journalctl --user -u runshed`.
 
 ## Settings
 
@@ -313,7 +359,7 @@ The main ones:
 | `[github] repos` | empty: all | narrows the private repos the App is installed on to these |
 | `[github] probe_repo` | empty | where the probe workflow is, for `test --workflow` |
 | `[github] app_name` | runshed | the App's name, for `github` |
-| `[service] systems` | empty: all it can | the systems this computer serves (`windows`, `linux` on Windows, `macos` on a Mac) |
+| `[service] systems` | empty: all it can | the systems this computer serves (`windows`, `linux` on Windows, `macos` on a Mac, `linux` on Linux) |
 | `[service] heartbeat_seconds` | 60 | how often the heartbeat is written (below) |
 | `[service] job_timeout_minutes` | 120 | a longer job's VM is deleted |
 | `[service] idle_minutes` | 10 | a runner without a job for this long is deleted |
@@ -357,6 +403,7 @@ change them.
 - **PyPI's trusted publisher** for `runshed`: this repo, `publish.yml`, environment `pypi`. No token exists.
 - **Your `config.toml`**, copied into each machine's home folder.
 - **softnet's setuid bit**, set by you with `sudo` (Install, a Mac).
+- **On a Linux computer:** you in the `kvm` group and lingering on, set with `sudo` (Install, a Linux computer).
 - **sbx** (Docker Sandboxes): installed and signed in by you, with its global network policy, which Linux jobs share
   with every sandbox on the computer.
 

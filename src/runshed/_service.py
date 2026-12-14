@@ -1,9 +1,11 @@
-"""The service: runshed serve, run in the background at your sign-in, plus its state file and log.
+"""The service: runshed serve, run in the background, plus its state file and log.
 
 On Windows it is a scheduled task (runshed) that starts at your sign-in and runs serve with pythonw, so no window
 shows. wsb needs a signed-in session, so jobs run while you are signed in. On a Mac it is a LaunchAgent (runshed,
-in ~/Library/LaunchAgents) in your sign-in session, where Tart's VMs run. serve writes state.json in the home folder
-on every tick, which status reads; stop asks it to stop through a file, so it can clear its heartbeat first.
+in ~/Library/LaunchAgents) in your sign-in session, where Tart's VMs run. On Linux it is a systemd user service
+(runshed.service, in ~/.config/systemd/user) that starts at boot, with lingering, so no one needs to be signed in.
+serve writes state.json in the home folder on every tick, which status reads; stop asks it to stop through a file,
+so it can clear its heartbeat first.
 """
 
 from __future__ import annotations
@@ -24,6 +26,7 @@ from ._runner import Runner
 
 TASK = "runshed"
 LABEL = "runshed"   # the LaunchAgent's
+UNIT = "runshed.service"   # the systemd user service's
 STATE = "state.json"
 STOP = "stop-requested"
 LOG = "serve.log"
@@ -117,9 +120,10 @@ def _windows_args(args: list[str]) -> str:
 
 
 class Service(Protocol):
-    """What runs serve at your sign-in."""
+    """What runs serve in the background: at your sign-in, or on Linux at boot."""
 
     kind: str
+    when: str   # when it starts, in words
 
     def install(self, command: list[str]) -> None:
         """Creates or updates it, without stopping a serve that runs."""
@@ -141,14 +145,17 @@ class Service(Protocol):
 
 
 def service_for(platform: str, runner: Runner, data_dir: Path, home: Path | None = None,
-                uid: int | None = None) -> Service | None:
-    """The kind of service this system has: None where runshed has no service."""
+                uid: int | None = None, path: str | None = None) -> Service | None:
+    """The kind of service this system has: None where runshed has no service. path: the PATH the systemd service
+    gets (the one runshed runs with now, so it finds sbx where you do)."""
     if platform == "win32":
         return WindowsTask(runner)
     if platform == "darwin":
         if uid is None and sys.platform != "win32":  # os.getuid isn't there on Windows (tests run there too)
             uid = os.getuid()
         return LaunchAgent(runner, data_dir, home or Path.home(), uid or 0)
+    if platform.startswith("linux"):
+        return SystemdUser(runner, home or Path.home(), os.environ.get("PATH", "") if path is None else path)
     return None
 
 
@@ -156,6 +163,7 @@ class WindowsTask:
     """The scheduled task that runs serve at your sign-in."""
 
     kind = "scheduled task"
+    when = "at your sign-in"
 
     def __init__(self, runner: Runner) -> None:
         self._runner = runner
@@ -200,6 +208,7 @@ class LaunchAgent:
     it again after a crash (not after a clean stop), at most once a minute."""
 
     kind = "LaunchAgent"
+    when = "at your sign-in"
 
     def __init__(self, runner: Runner, data_dir: Path, home: Path, uid: int) -> None:
         self._runner = runner
@@ -259,3 +268,75 @@ class LaunchAgent:
     def remove(self) -> None:
         self.end()
         self.plist.unlink(missing_ok=True)
+
+
+def _systemd_word(text: str) -> str:
+    """One word of a unit file's ExecStart=, quoted: no specifier (%) or variable ($) expands in it."""
+    escaped = text.replace("\\", "\\\\").replace('"', '\\"').replace("%", "%%").replace("$", "$$")
+    return f'"{escaped}"'
+
+
+class SystemdUser:
+    """The systemd user service that runs serve from boot: with lingering on (setup turns it on), systemd starts your
+    services at boot, without anyone signed in. systemd starts it again after a crash (not after a clean stop), at
+    most once a minute."""
+
+    kind = "systemd user service"
+    when = "at boot"
+
+    def __init__(self, runner: Runner, home: Path, path: str) -> None:
+        self._runner = runner
+        self.unit = home / ".config" / "systemd" / "user" / UNIT
+        self._path = path
+
+    def _systemctl(self, *args: str, check: bool = True) -> str:
+        return self._runner.run(["systemctl", "--user", *args], check=check, timeout=240).stdout
+
+    def install(self, command: list[str]) -> None:
+        """Writes the unit and enables it, so it starts at boot. A running one picks it up at its next start."""
+        path = self._path.replace("%", "%%").replace("\\", "\\\\").replace('"', '\\"')
+        text = "\n".join([
+            "[Unit]",
+            "Description=runshed serve: single-use GitHub Actions runners (github.com/seanmccu/runshed)",
+            "",
+            "[Service]",
+            "ExecStart=" + " ".join(_systemd_word(word) for word in command),
+            f'Environment="PATH={path}"',
+            "Restart=on-failure",        # again after a crash, not after a clean stop
+            "RestartSec=60",
+            "TimeoutStopSec=180",        # time to clear the heartbeat and delete the VMs
+            # stop signals serve alone, which deletes its sandboxes itself. Not the rest of its processes: sbx's daemon,
+            # when serve's first sbx command started it, runs here too, and your own sandboxes need it
+            "KillMode=process",
+            "",
+            "[Install]",
+            "WantedBy=default.target",   # your services, which lingering starts at boot
+            ""])
+        self.unit.parent.mkdir(parents=True, exist_ok=True)
+        tmp = self.unit.with_name(UNIT + ".tmp")
+        tmp.write_text(text, encoding="utf-8")
+        os.replace(tmp, self.unit)
+        self._systemctl("daemon-reload")
+        self._systemctl("enable", UNIT)
+
+    def state(self) -> str | None:
+        """active, inactive, failed, ..., or None when there is no such service."""
+        done = self._runner.run(["systemctl", "--user", "show", UNIT, "--property=LoadState,ActiveState"],
+                                check=False, timeout=60)
+        found = dict(line.split("=", 1) for line in done.stdout.splitlines() if "=" in line)
+        if not done.ok or found.get("LoadState") != "loaded":
+            return None
+        return found.get("ActiveState") or "loaded"
+
+    def start(self) -> None:
+        self._systemctl("start", UNIT)
+
+    def end(self) -> None:
+        """Stops serve (systemd sends it SIGTERM: it clears its heartbeat and deletes its VMs first). It starts
+        again at the next boot."""
+        self._systemctl("stop", UNIT, check=False)
+
+    def remove(self) -> None:
+        self._systemctl("disable", "--now", UNIT, check=False)
+        self.unit.unlink(missing_ok=True)
+        self._systemctl("daemon-reload", check=False)
