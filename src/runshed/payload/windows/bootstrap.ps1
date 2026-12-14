@@ -1,13 +1,15 @@
 # Runs inside a fresh Windows Sandbox as SYSTEM (wsb exec --run-as System), started by runshed for one job.
 # It cuts the sandbox off from private networks, makes a standard user, and runs the GitHub Actions runner as that
 # user until its one job is done. It exits non-zero only when it failed itself: run.cmd exits 0 whatever the job did
-# (GitHub has the job's result), and starts the runner again after a self-update. Windows PowerShell 5.1: the sandbox
-# has nothing else.
+# (GitHub has the job's result), and starts the runner again after a self-update. With -Probe (runshed test) it runs
+# probe.ps1 as that user instead, and exits with its code. Windows PowerShell 5.1: the sandbox has nothing else.
 param(
-    [Parameter(Mandatory = $true)][string]$JitConfig,
+    [string]$JitConfig,
+    [switch]$Probe,
     [string]$Dns = '1.1.1.1,8.8.8.8'
 )
 $ErrorActionPreference = 'Stop'
+if (-not $Probe -and -not $JitConfig) { throw 'give -JitConfig, or -Probe' }
 $tools = 'C:\ci-tools'
 $runnerDir = 'C:\actions-runner'
 $user = 'runner'
@@ -66,9 +68,14 @@ $providers = "$env:ProgramFiles\PackageManagement\ProviderAssemblies\nuget\$((Ge
 New-Item -ItemType Directory $providers -Force | Out-Null
 Copy-Item $provider $providers
 
-# 5. The runner, as the user, for one job; wait for it
-$action = New-ScheduledTaskAction -Execute "$runnerDir\run.cmd" -Argument "--jitconfig $JitConfig" `
-    -WorkingDirectory $runnerDir
+# 5. The runner, as the user, for one job (or the probe's checks); wait for it
+if ($Probe) {
+    $action = New-ScheduledTaskAction -Execute 'powershell.exe' `
+        -Argument "-NoProfile -ExecutionPolicy Bypass -File $tools\probe.ps1" -WorkingDirectory $runnerDir
+} else {
+    $action = New-ScheduledTaskAction -Execute "$runnerDir\run.cmd" -Argument "--jitconfig $JitConfig" `
+        -WorkingDirectory $runnerDir
+}
 $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries `
     -DontStopIfGoingOnBatteries
 Register-ScheduledTask -TaskName $task -Action $action -Settings $settings -User $user -Password $password `

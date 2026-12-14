@@ -80,7 +80,7 @@ def test_github_command_creates_and_stores_the_app(tmp_path: Path, pem: str, mon
     monkeypatch.setattr("webbrowser.open", browser)
     http = github_http().on("POST", r"conversions$", reply(201, {"id": 99, "slug": "runshed", "pem": pem}))
     out = io.StringIO()
-    code = cli.main(["--home", str(tmp_path), "github"],
+    code = cli.main(["--home", str(tmp_path), "app"],
                     lambda s, home: Runshed(s, None, http, home), out)  # type: ignore[arg-type]
     assert code == 0, out.getvalue()
     assert opened == ["https://github.com/apps/runshed/installations/new"]

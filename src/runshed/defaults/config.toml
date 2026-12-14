@@ -11,13 +11,14 @@
 
 # ---- What it serves ----------------------------------------------------------------------------------
 [github]
-# Repos whose jobs run here, as "owner/name". Only private repos: a public one is skipped with a warning (anyone can
-# open a pull request there). The GitHub App must be installed on each. Apply with runshed restart.
+# Jobs run here from the private repos the GitHub App is installed on: pick them on the App's install page, and the
+# service sees a change within 5 minutes. A public repo is skipped with a warning (anyone can open a pull request
+# there). repos, as "owner/name", narrows that to those repos; [] serves them all. Apply with runshed restart.
 repos = []
 # A private repo with the probe workflow (.github/workflows/runshed-probe.yml), which runshed test starts to
 # check what a job can and can't reach. "": test skips the probe.
 probe_repo = ""
-# The name runshed github offers the new GitHub App under (names are global on GitHub)
+# The name runshed app offers the new GitHub App under (names are global on GitHub)
 app_name = "runshed"
 
 # ---- How it runs -------------------------------------------------------------------------------------
@@ -27,6 +28,11 @@ app_name = "runshed"
 systems = []
 # Seconds between looks for queued jobs. Apply with runshed restart.
 poll_seconds = 15
+# Seconds between heartbeats: each is a write to every served repo, for each system, which the App's limit of 5,000
+# calls an hour counts (about 25 repos at 60). A heartbeat 3 times this old counts as off, so after a crash jobs go
+# to GitHub's runners within 3 heartbeats; runshed stop and a Mac going to sleep say so at once whatever this is.
+# runshed writes RUNSHED_<SYSTEM>_STALE_SECONDS to each repo it serves when this isn't 60. Apply with runshed restart.
+heartbeat_seconds = 60
 # A job still running after this many minutes has its VM deleted. Apply with runshed restart.
 job_timeout_minutes = 120
 # A runner that hasn't been given a job after this many minutes (the job was cancelled, or taken by another
@@ -46,12 +52,16 @@ osx_arm64_sha256 = "25a065af409ffa317ab4d5a3b614dd15fc9c40f2172bc1b35a1b1258e919
 
 # ---- Linux jobs, in sbx (Docker Sandboxes) -----------------------------------------------------------
 # Each job gets a new sandbox (a microVM) from a template runshed setup builds, deleted when the job ends. Its
-# network is sbx's policy: what sbx's global rules allow (GitHub, package registries), nothing else; never the PC,
+# network is sbx's policy: what sbx's global rules allow (GitHub, package registries), nothing else; never the host,
 # the home network or the tailnet. The job runs as a user with sudo, as on GitHub's runners: the policy holds outside
 # the VM, so root inside can't lift it.
 [linux]
 # Sandboxes at once. Apply with runshed restart.
 max = 2
+# While this computer is off, asleep or stopped, Linux jobs go to GitHub's runners, which costs paid minutes. false:
+# they wait for this computer instead (CI waits too). runshed writes RUNSHED_LINUX_FALLBACK to each repo it serves.
+# Apply with runshed restart.
+fallback = true
 # Sandboxes kept started before a job is queued (a new one takes about 5 seconds). Apply with runshed restart.
 warm = 0
 # The most memory a sandbox may use, in MB (it takes what it needs up to this), and its CPUs. GitHub's Linux runner
@@ -83,6 +93,10 @@ sha256 = "8c3be12b05d5c177a04c29e3c78ce89ac86f1595681cab149b65b97c4e227198"
 [macos]
 # VMs at once: Apple allows 2 macOS VMs on a Mac. Apply with runshed restart.
 max = 1
+# While this computer is off, asleep or stopped, macOS jobs go to GitHub's runners, which costs paid minutes. false:
+# they wait for this computer instead (CI waits too). runshed writes RUNSHED_MACOS_FALLBACK to each repo it serves.
+# Apply with runshed restart.
+fallback = true
 # VMs kept started before a job is queued (one boots in about 30 seconds; a warm one holds its memory). Apply with
 # runshed restart.
 warm = 0
@@ -116,6 +130,10 @@ sha256 = "8469759f9cdfaaba52a150b629877985129308461702bc074c3ad7727837db82"
 
 # ---- Windows jobs, in Windows Sandbox ----------------------------------------------------------------
 [windows]
+# While this computer is off, asleep or stopped, Windows jobs go to GitHub's runners, which costs paid minutes. false:
+# they wait for this computer instead (CI waits too). runshed writes RUNSHED_WINDOWS_FALLBACK to each repo it serves.
+# Apply with runshed restart.
+fallback = true
 # Windows Sandbox runs one sandbox at a time, so Windows jobs run one after another. 1 keeps that sandbox started
 # before a job is queued (a job starts a few seconds sooner; it holds the memory, and you can't open Windows Sandbox
 # yourself meanwhile). Apply with runshed restart.

@@ -8,20 +8,32 @@ private networks and runs the runner as a standard user until its one job is don
 from __future__ import annotations
 
 import json
+import os
 import re
 import time
 from collections.abc import Callable
 from pathlib import Path
 from xml.sax.saxutils import escape
 
+from . import _tools
 from ._errors import CommandFailed, NotRunning, RunshedError
-from ._runner import Runner
-from ._settings import System
+from ._http import Http
+from ._report import Report
+from ._runner import Check, Runner
+from ._settings import System, WindowsSettings
 
 SANDBOX_TOOLS = r"C:\ci-tools"
+# The Windows Sandbox that comes with Windows; the version with the wsb command replaces it from the Microsoft Store
+CLASSIC_SANDBOX = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "WindowsSandbox.exe"
 _ID = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
 _JIT = re.compile(r"[A-Za-z0-9+/=]+")
 BOOT_SECONDS = 300
+# payload/windows/probe.ps1's checks: wsb exec returns no output, so it exits 64 + a bit for each check that failed
+PROBE_BASE = 64
+PROBE_CHECKS = ((1, "a standard user, not an administrator"), (2, "the internet answers (api.github.com)"),
+                (4, "no private address: not the host, the home network, the tailnet or 169.254.169.254"),
+                (8, "no host folders but the read-only tools"), (16, "the tools are on the PATH (git, pwsh, uv, "
+                                                                     "node, bash)"))
 
 
 def config_xml(tools: Path, memory_mb: int) -> str:
@@ -117,5 +129,70 @@ class WindowsSandbox:
             raise RunshedError(f"sandbox {handle}: the bootstrap didn't start")
         return code
 
+    def probe(self, handle: str, timeout: float) -> list[Check]:
+        """runshed test's checks in the sandbox, as a job's user behind a job's network rules (bootstrap.ps1
+        -Probe)."""
+        command = (f"powershell.exe -NoProfile -ExecutionPolicy Bypass -File {SANDBOX_TOOLS}\\bootstrap.ps1 -Probe "
+                   f"-Dns {','.join(self._dns)}")
+        try:
+            code = self._exec(handle, command, timeout)
+        except CommandFailed as e:  # the timeout
+            raise RunshedError(f"sandbox {handle}: the checks ran over {timeout / 60:g} minutes") from e
+        if code is None or not PROBE_BASE <= code < 2 * PROBE_BASE:
+            return [(False, f"the checks didn't run (bootstrap.ps1 -Probe exited {code})")]
+        failed = code - PROBE_BASE
+        return [(not failed & bit, text) for bit, text in PROBE_CHECKS]
+
     def destroy(self, handle: str) -> None:
         self._runner.run(["wsb", "stop", "--id", handle], check=False, timeout=120)
+
+
+# ---- setup ----
+
+def is_admin(runner: Runner) -> bool:
+    """Whether this process runs elevated."""
+    out = runner.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+                            "([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::"
+                            "GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)"],
+                           check=False, timeout=60).stdout.strip()
+    return out == "True"
+
+
+
+def setup(runner: Runner, http: Http, data_dir: Path, windows: WindowsSettings, report: Report, *,
+          elevate: bool = False) -> bool:
+    """Windows Sandbox turned on (elevated, then a reboot: returns True) and the tools downloaded. elevate: ask
+    Windows for permission instead of saying what to run."""
+    report.section("Windows Sandbox")
+    try:
+        runner.run(["wsb", "list"], timeout=60)
+        report.good("Windows Sandbox is on")
+    except (NotRunning, RunshedError):
+        if CLASSIC_SANDBOX.is_file():
+            raise RunshedError("Windows Sandbox is on, but not the version with the wsb command. Open Windows "
+                                 "Sandbox once from the Start menu: it updates itself from the Microsoft Store "
+                                 "(a minute or two). Close it, then run runshed setup again") from None
+        enable = ("Enable-WindowsOptionalFeature -Online -FeatureName Containers-DisposableClientVM -All "
+                  "-NoRestart | Out-Null")
+        if is_admin(runner):
+            runner.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", enable],
+                             timeout=900)
+        elif elevate:
+            report.say("turning on Windows Sandbox: Windows asks for your permission")
+            done = runner.run(
+                ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+                 "$p = Start-Process powershell.exe -Verb RunAs -Wait -PassThru -WindowStyle Hidden "
+                 f"-ArgumentList '-NoProfile','-NonInteractive','-Command','{enable}'; exit $p.ExitCode"],
+                check=False, timeout=900)
+            if not done.ok:
+                raise RunshedError(f"Windows Sandbox wasn't turned on (was the prompt declined?): "
+                                     f"{(done.stderr or done.stdout).strip()[:300]}") from None
+        else:
+            raise RunshedError("Windows Sandbox is off. Turning it on needs an elevated terminal (Run as "
+                                 "administrator): run runshed setup there, then reboot") from None
+        report.warn("Windows Sandbox turned on: reboot, then run this again (it needn't be elevated)")
+        return True
+    report.section("Tools for the sandboxes")
+    _tools.prepare(http, data_dir, windows, report)
+    return False
+

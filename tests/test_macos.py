@@ -266,3 +266,16 @@ def test_run_refuses_an_odd_jit_config_and_reports_a_timeout(tmp_path: Path) -> 
         TartMacos(vms.runner, tmp_path, MACOS).run("x", "abc", 600)
     vms = Vms(tmp_path).on("exec", done("", 3))
     assert TartMacos(vms.runner, tmp_path, MACOS).run("x", "abc", 600) == 3
+
+
+def test_probe_pipes_the_checks_into_the_vm_in_a_login_shell(tmp_path: Path) -> None:
+    from runshed._macos import LOGIN_SHELL, probe_script
+    mac = TartMacos(FakeRunner(), tmp_path, MACOS)
+    fake = FakeRunner().on([str(mac.tart), "exec"], done("ok: a VM (macOS 15.5)\nok: no IPv6 beyond the link\n"))
+    found = TartMacos(fake, tmp_path, MACOS).probe("runshed-mac-test-abc", 600)
+    assert fake.calls[-1] == (str(mac.tart), "exec", "-i", "runshed-mac-test-abc", *LOGIN_SHELL, "bash", "-s")
+    assert found == [(True, "a VM (macOS 15.5)"), (True, "no IPv6 beyond the link")]
+    assert "\r" not in probe_script() and "kern.hv_vmm_present" in probe_script()
+    timed_out = FakeRunner().on([str(mac.tart), "exec"], CommandFailed(["tart"], -1, "timed out"))
+    with pytest.raises(RunshedError, match="ran over 10 minutes"):
+        TartMacos(timed_out, tmp_path, MACOS).probe("x", 600)

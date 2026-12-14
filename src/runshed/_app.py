@@ -5,16 +5,16 @@ from __future__ import annotations
 import os
 import platform as platform_module
 import re
-import shutil
+import secrets
 import signal
 import sys
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from . import _config, _github, _macos, _pin, _power, _service, _tools
+from . import _github, _linux, _macos, _pin, _power, _repos, _service, _tools, _windows
 from ._errors import GitHubError, NotRunning, RunshedError, SettingsError
 from ._fleet import Backend, Fleet
 from ._github import GitHub
@@ -27,13 +27,13 @@ from ._settings import Settings, System
 from ._windows import WindowsSandbox
 
 APP_NAME = "runshed"
-# The Windows Sandbox that comes with Windows; the version with the wsb command replaces it from the Microsoft Store
-CLASSIC_SANDBOX = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "WindowsSandbox.exe"
 PROBE_WORKFLOW = "runshed-probe.yml"
+APP_CALLS_AN_HOUR = 5000   # a GitHub App installation's rate limit, which every machine's service shares
 RUNNER_WARN_DAYS = 40   # GitHub stops sending jobs to a runner 63 days after a newer release (_pin.RUNNER_LIFE)
 UPDATE_RUNNER = ("update runshed, then run runshed setup and runshed restart; Renovate's pull request has "
                  "the new runner")
-MACOS_FREE_GB = 80     # the base image is about 27 GB to download and 50 GB on disk
+STATE_SECONDS = 10   # how often a long pass over the repos rewrites the service's state, well within _running's limit
+VM_CHECK_SECONDS = 600   # the checks in a fresh VM (booting it has its own limit)
 _LEVELS = {"info": 20, "warn": 30, "error": 40}
 
 
@@ -43,6 +43,22 @@ def host_name(node: str | None = None) -> str:
     node = (node if node is not None else platform_module.node()).lower().removesuffix(".local")
     name = re.sub(r"[^a-z0-9-]+", "-", node).strip("-")
     return name[:20].strip("-") or "host"
+
+
+def repos_from(repos: Sequence[str]) -> str:
+    """Where the served repos come from, in words. repos: [github] repos, which narrows them ([]: all)."""
+    if not repos:
+        return "the private repos the App is installed on"
+    return f"the private repos the App is installed on, narrowed to {', '.join(repos)} ([github] repos)"
+
+
+def fallback_words(fallback: Mapping[str, bool]) -> str:
+    """Where each system's jobs go while this computer is off, in words. fallback: each system's setting."""
+    go = [system for system, on in fallback.items() if on]
+    wait = [system for system, on in fallback.items() if not on]
+    parts = ([f"{', '.join(go)} jobs go to GitHub's runners"] if go else []) + (
+        [f"{', '.join(wait)} jobs wait for it (fallback = false)"] if wait else [])
+    return "while this computer is off, " + "; ".join(parts)
 
 
 class Runshed:
@@ -64,7 +80,7 @@ class Runshed:
     def github(self) -> GitHub:
         app = _github.stored(self.data_dir)
         if app is None:
-            raise SettingsError(["no GitHub App on this computer yet: run runshed github"])
+            raise SettingsError(["no GitHub App on this computer yet: run runshed app"])
         return GitHub(self._http, app, clock=self._clock)
 
     def tools(self) -> Path | None:
@@ -94,72 +110,32 @@ class Runshed:
 
     # ---- setup ----
 
-    def _is_admin(self) -> bool:
-        out = self._runner.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
-                                "([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::"
-                                "GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)"],
-                               check=False, timeout=60).stdout.strip()
-        return out == "True"
-
-    def setup(self, report: Report) -> bool:
+    def setup(self, report: Report, *, elevate: bool = False, keep_going: bool = False) -> bool:
         """What this computer needs for the systems it serves: for Windows, Windows Sandbox turned on (elevated, then
         a reboot) and the tools downloaded; for Linux, the sbx template built; for macOS, Tart and softnet downloaded
-        and the base VM built. Returns True when a reboot is needed before the rest."""
+        and the base VM built. Returns True when a reboot is needed before the rest.
+        elevate: ask for the rights a step needs (Windows' permission prompt; sudo on a Mac, which asks for the
+        password) instead of saying what to run. keep_going: a system that can't be set up is reported and the
+        others are set up all the same (its jobs go to GitHub's runners)."""
         if not self.settings.serve:
             raise RunshedError("this computer serves no system: runshed runs Windows and Linux jobs on Windows, "
                                  "macOS jobs on a Mac")
-        if System.WINDOWS in self.settings.serve and self._setup_windows(report):
-            return True
-        if System.LINUX in self.settings.serve:
-            self._setup_linux(report)
-        if System.MACOS in self.settings.serve:
-            self._setup_macos(report)
-        return False
-
-    def _setup_macos(self, report: Report) -> None:
-        report.section("Tart and softnet")
-        _macos.prepare(self._http, self.data_dir, self.settings.macos, report)
-        report.section("macOS base VM (Tart)")
-        macos = self.macos()
-        if macos.base not in macos.vms():
-            home = _macos.tart_home(self.data_dir)
-            home.mkdir(parents=True, exist_ok=True)
-            free = shutil.disk_usage(home).free // 10**9
-            if free < MACOS_FREE_GB and self.settings.macos.base_image not in macos.vms("oci"):
-                raise RunshedError(f"building the macOS base VM needs about {MACOS_FREE_GB} GB free; "
-                                     f"{home} has {free} GB")
-            if self.settings.macos.base_image not in macos.vms("oci"):
-                report.say("downloading the macOS image (about 27 GB) for the base VM")
-        macos.build(report)
-
-    def _setup_linux(self, report: Report) -> None:
-        report.section("Linux template (sbx)")
-        try:
-            self.linux().build(report)
-        except NotRunning:
-            raise RunshedError("sbx isn't installed: install Docker Sandboxes and run sbx login, or serve Windows "
-                                 "only ([service] systems = [\"windows\"] in your config.toml)") from None
-
-    def _setup_windows(self, report: Report) -> bool:
-        report.section("Windows Sandbox")
-        try:
-            self._runner.run(["wsb", "list"], timeout=60)
-            report.good("Windows Sandbox is on")
-        except (NotRunning, RunshedError):
-            if CLASSIC_SANDBOX.is_file():
-                raise RunshedError("Windows Sandbox is on, but not the version with the wsb command. Open Windows "
-                                     "Sandbox once from the Start menu: it updates itself from the Microsoft Store "
-                                     "(a minute or two). Close it, then run runshed setup again") from None
-            if not self._is_admin():
-                raise RunshedError("Windows Sandbox is off. Turning it on needs an elevated terminal (Run as "
-                                     "administrator): run runshed setup there, then reboot") from None
-            self._runner.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
-                              "Enable-WindowsOptionalFeature -Online -FeatureName Containers-DisposableClientVM "
-                              "-All -NoRestart | Out-Null"], timeout=900)
-            report.warn("Windows Sandbox turned on: reboot, then run runshed setup again (it needn't be elevated)")
-            return True
-        report.section("Tools for the sandboxes")
-        _tools.prepare(self._http, self.data_dir, self.settings.windows, report)
+        steps: list[tuple[System, Callable[[Report, bool], bool]]] = [
+            (System.WINDOWS, lambda report, elevate: _windows.setup(
+                self._runner, self._http, self.data_dir, self.settings.windows, report, elevate=elevate)),
+            (System.LINUX, lambda report, elevate: _linux.setup(self.linux(), report)),
+            (System.MACOS, lambda report, elevate: _macos.setup(
+                self._runner, self._http, self.data_dir, self.macos(), report, elevate=elevate))]
+        for system, step in steps:
+            if system not in self.settings.serve:
+                continue
+            try:
+                if step(report, elevate):
+                    return True
+            except RunshedError as e:
+                if not keep_going:
+                    raise
+                report.bad(f"{system} jobs can't run here yet, so they go to GitHub's runners: {e}")
         return False
 
     # ---- the GitHub App ----
@@ -183,9 +159,25 @@ class Runshed:
         log = _service.logger(self.data_dir)
         stop = _service.stop_file(self.data_dir)
         stop.unlink(missing_ok=True)
+        phase = "starting"   # until the first tick ends: it calls GitHub several times for each repo
+        written = 0.0
+
+        def progress() -> bool:
+            """Between repos of a long pass: keeps the state fresh, so start, status and stop see the service up,
+            and ends the pass when stop asks."""
+            nonlocal written
+            if self._clock() - written >= STATE_SECONDS:
+                write(running=True)
+            return not stop.exists()
+
+        def write(*, running: bool) -> None:
+            nonlocal written
+            self._write_state(fleet, running=running, phase=phase if running else "stopped")
+            written = self._clock()
+
         fleet = Fleet(self.settings, self.github(), self.backends(), host_name(),
                       lambda level, text: log.log(_LEVELS.get(level, 20), text), clock=self._clock,
-                      runner_check=self.runner_check)
+                      runner_check=self.runner_check, progress=progress)
         # launchd stops a LaunchAgent with SIGTERM (bootout, signing out): stop as stop does, heartbeat off first
         previous = signal.signal(signal.SIGTERM, lambda *_: stop.write_text("stop\n", encoding="utf-8"))
         power = self._power or _power.for_platform(self._platform)
@@ -195,10 +187,11 @@ class Runshed:
             log.warning(f"can't hear when this computer sleeps ({e}): jobs queued as it sleeps wait for it")
         old = (_service.read_state(self.data_dir) or {}).get("handles", {})
         fleet.clean_up({System(k): list(v) for k, v in old.items() if k in System._value2member_map_})
-        log.info(f"serving {', '.join(s.value for s in self.settings.serve)} jobs of "
-                 f"{', '.join(self.settings.repos) or 'no repos'}")
+        log.info(f"serving {', '.join(s.value for s in self.settings.serve)} jobs of {self.repos_from()}")
+        write(running=True)   # up, with its repos: what start waits for, before the slow first pass
         count = 0
         try:
+            fleet.remove_old_runners()
             while not stop.exists() and (ticks is None or count < ticks):
                 count += 1
                 try:
@@ -206,7 +199,8 @@ class Runshed:
                     power.keep_awake(fleet.working)
                 except Exception as e:  # noqa: BLE001 (the service keeps going; the log says why)
                     log.exception(f"tick failed: {e}")
-                self._write_state(fleet, running=True)
+                phase = "serving"
+                write(running=True)
                 for _ in range(self.settings.poll_seconds):
                     if stop.exists() or (ticks is not None and count >= ticks):
                         break
@@ -215,36 +209,58 @@ class Runshed:
             log.info("stopping: heartbeat off, deleting VMs")
             fleet.stop(sleep=self._sleep)
             power.keep_awake(False)
-            self._write_state(fleet, running=False)
+            write(running=False)
             stop.unlink(missing_ok=True)
             signal.signal(signal.SIGTERM, previous)
             lock.release()
 
-    def _write_state(self, fleet: Fleet, *, running: bool) -> None:
+    def _write_state(self, fleet: Fleet, *, running: bool, phase: str) -> None:
         _service.write_state(self.data_dir, {
-            "pid": os.getpid(), "running": running, "updated": self._clock(),
-            "serve": [s.value for s in self.settings.serve], "repos": list(self.settings.repos),
+            "pid": os.getpid(), "running": running, "phase": phase, "updated": self._clock(),
+            "serve": [s.value for s in self.settings.serve], "repos": list(fleet.repos),
             "handles": fleet.handles(), **fleet.view()})
 
-    def _can_start(self) -> None:
-        """Raises what start would stop on: no repos, no App, no tools or template."""
-        if not self.settings.repos:
-            raise SettingsError(["[github] repos is empty: set the repos to serve in your config.toml"])
+    def repos_from(self) -> str:
+        """Where the served repos come from, in words."""
+        return repos_from(self.settings.repos)
+
+    def _check_heartbeat_cost(self, report: Report, repos: int) -> None:
+        """The heartbeat writes to every served repo, for each system, every heartbeat_seconds: past half the App's
+        limit (which the other machines share) say to slow it down."""
+        if not repos:
+            return
+        every = self.settings.heartbeat_seconds
+        writes = round(3600 / every * repos * len(self.settings.serve))
+        said = (f"the heartbeat: about {writes} writes an hour ({repos} repos, {len(self.settings.serve)} systems, "
+                f"every {every} s), of the App's {APP_CALLS_AN_HOUR} calls an hour")
+        if writes > APP_CALLS_AN_HOUR / 2:
+            report.warn(f"{said}, which your other machines share: raise [service] heartbeat_seconds (jobs then "
+                        f"take longer to go to GitHub's runners after a crash)")
+        else:
+            report.good(said)
+
+    def fallback(self) -> dict[str, bool]:
+        """Each served system's fallback setting: True sends its jobs to GitHub's runners while this computer is off,
+        False makes them wait."""
+        return {s.value: self.settings.fallback(s) for s in self.settings.serve}
+
+    def fallback_words(self) -> str:
+        """Where the served systems' jobs go while this computer is off, in words."""
+        return fallback_words(self.fallback())
+
+    def _can_start(self) -> dict[System, str]:
+        """What start would stop on: no App, or no system ready. Returns why each system that isn't ready isn't: the
+        service runs the others, and the pick job sends its jobs to GitHub's runners until it is."""
         self.github()  # the App is there
-        if System.WINDOWS in self.settings.serve and self.tools() is None:
-            raise SettingsError(["the Windows tools aren't downloaded for the current pins: run runshed setup"])
-        if System.LINUX in self.settings.serve:
-            try:
-                built = self.linux().template in self.linux().templates()
-            except NotRunning:
-                raise SettingsError(["sbx isn't installed: install it, or serve Windows only "
-                                     "([service] systems = [\"windows\"])"]) from None
-            if not built:
-                raise SettingsError(["the Linux template isn't built for the current pins: run runshed setup"])
-        if System.MACOS in self.settings.serve:
-            why = self.macos().ready()
-            if why is not None:
-                raise SettingsError([f"macOS: {why}"])
+        why = {system: reason for system, backend in self.backends().items()
+               if (reason := backend.ready()) is not None}
+        if len(why) == len(self.settings.serve):
+            raise SettingsError([f"{system}: {reason}" for system, reason in why.items()])
+        return why
+
+    def running(self) -> bool:
+        """Whether the service runs now."""
+        return self._running(self.data_dir)
 
     def _running(self, folder: Path) -> bool:
         """Whether a service writes its state in folder now."""
@@ -255,7 +271,8 @@ class Runshed:
     def start(self, report: Report) -> None:
         task = self._service()
         report.section("Service")
-        self._can_start()
+        for system, why in self._can_start().items():
+            report.warn(f"not serving {system} jobs, which go to GitHub's runners: {why}")
         if (Path(sys.prefix) / "pyvenv.cfg").is_file() and (Path(sys.prefix).parent / "pyproject.toml").is_file():
             report.warn("running from a checkout: the task runs this checkout's environment (uv tool install the "
                         "package for a service that doesn't change with the checkout)")
@@ -265,8 +282,12 @@ class Runshed:
         for _ in range(30):
             state = _service.read_state(self.data_dir)
             if state and state.get("running") and float(state.get("updated", 0)) >= since:
-                report.good(f"serving {', '.join(state.get('serve', []))} jobs of {len(self.settings.repos)} repos "
+                repos = state.get("repos", [])
+                report.good(f"serving {', '.join(state.get('serve', []))} jobs of {len(repos)} repos "
                             f"({task.kind} {_service.TASK}, at your sign-in)")
+                if not repos:
+                    report.warn("no repos to serve yet: install the App on your private repos (runshed test says "
+                                "where)")
                 return
             self._sleep(1)
         report.bad(f"the service didn't start within 30 seconds: see {_service.log_file(self.data_dir)}")
@@ -314,37 +335,58 @@ class Runshed:
             "task": self._task.state() if self._task is not None else None,
             "service": self._task.kind if self._task is not None else None,
             "running": fresh,
+            "phase": state.get("phase", "serving") if fresh else None,
             "updated_seconds_ago": round(now - updated) if updated else None,
             "heartbeat_seconds_ago": round(now - float(state["last_heartbeat"])) if state.get("last_heartbeat")
             else None,
-            "serve": state.get("serve", [s.value for s in self.settings.serve]),
-            "repos": list(self.settings.repos),
+            "systems": state.get("serve", [s.value for s in self.settings.serve]),
+            "repos": state.get("repos", []) if fresh else [],
+            "repos_filter": list(self.settings.repos),
             "ready": state.get("ready", {}),
+            "fallback": self.fallback(),
+            "stale_seconds": self.settings.stale_seconds,
             "slots": state.get("slots", []),
             "log": str(_service.log_file(folder)),
         }
 
-    def test(self, report: Report, *, probe: bool = True, probe_timeout: float = 900) -> None:
+    def test(self, report: Report, *, probe: bool = True, workflow: bool = False, probe_timeout: float = 900
+             ) -> None:
+        """Checks the settings, the App, the repos and this computer; then (probe) boots a fresh VM on each system
+        served and runs the checks a job would in it; and (workflow) runs the probe workflow in [github]
+        probe_repo through GitHub, on the running service."""
         report.section("Settings")
-        report.good(f"{len(self.settings.repos)} repos; serves {', '.join(s.value for s in self.settings.serve)}")
+        report.good(f"serves {', '.join(s.value for s in self.settings.serve)} jobs of {self.repos_from()}")
+        report.good(self.fallback_words())
         report.section("GitHub App")
         github = self.github()
-        report.good(f"App {github.slug()}")
+        slug = github.slug()
+        report.good(f"App {slug}; pick its repos at {_github.install_url(slug)}")
         granted = github.granted()
         for name, level in _github.PERMISSIONS.items():
             if granted.get(name) != level and not (level == "read" and granted.get(name) == "write"):
                 report.bad(f"the App needs {name}: {level} (it has {granted.get(name, 'none')}); change it in the "
                            "App's settings, then accept the new permissions on its installation")
         report.section("Repos")
-        for repo in self.settings.repos:
+        chosen = _github.served(github.installed_repos(), self.settings.repos)
+        for repo in chosen.repos:
             try:
-                if not github.is_private(repo):
-                    report.bad(f"{repo} is public: runshed never serves it")
-                    continue
                 github.runners(repo)
                 report.good(f"{repo}: private, and the App can manage its runners")
             except GitHubError as e:
-                report.bad(f"{repo}: {e} (is the App installed on it?)")
+                report.bad(f"{repo}: {e}")
+        for repo in chosen.public:
+            # One you named is a mistake to fix; one the App merely reaches (All repositories) is only skipped
+            if self.settings.repos:
+                report.bad(f"{repo} is public: runshed never serves it")
+            else:
+                report.warn(f"{repo} is public: runshed never serves it")
+        for repo in chosen.missing:
+            report.bad(f"{repo} is in [github] repos, but the App isn't installed on it: {_github.install_url(slug)}")
+        if not chosen.repos:
+            report.bad(f"no repos to serve: install the App on your private repos: {_github.install_url(slug)}")
+        for owner in sorted({r.split("/")[0].lower() for r in chosen.repos}):
+            _repos.check_pick_access(report, github, owner)
+        self._check_heartbeat_cost(report, len(chosen.repos))
         self._test_runner_age(report)
         report.section("This computer")
         for system, backend in self.backends().items():
@@ -355,14 +397,56 @@ class Runshed:
                 report.bad(f"{system}: {why}")
         status = self.status()
         if status["running"]:
-            report.good(f"the service runs (heartbeat {status['heartbeat_seconds_ago']} s ago)")
+            beat = status["heartbeat_seconds_ago"]
+            starting = (f", starting: its first pass over {len(status['repos'])} repos"
+                        if status["phase"] == "starting" else "")
+            report.good(f"the service runs{starting} "
+                        f"({'no heartbeat yet' if beat is None else f'heartbeat {beat} s ago'})")
         else:
             report.bad("the service isn't running: runshed start")
         if probe:
+            self._check_vms(report)
+        if workflow:
             self._probe(report, github, probe_timeout)
 
+    def _check_vms(self, report: Report) -> None:
+        """A fresh VM on each system this computer serves, with the checks a job would run in it, then deleted:
+        no repo, no runner, no workflow. A system that isn't ready was already reported."""
+        report.section("A fresh VM on each system")
+        for system, backend in self.backends().items():
+            if backend.ready() is not None:
+                continue
+            started = self._clock()
+            try:
+                handle = backend.boot(f"runshed-{host_name()}-test-{secrets.token_hex(3)}")
+            except RunshedError as e:
+                report.bad(f"{system}: a VM didn't boot: {e}")
+                continue
+            try:
+                found = backend.probe(handle, VM_CHECK_SECONDS)
+            except RunshedError as e:
+                found = [(False, str(e))]
+            finally:
+                backend.destroy(handle)
+            report.say(f"{system}: booted, checked and deleted a VM in {self._clock() - started:.0f} s")
+            for ok, text in found:
+                if ok:
+                    report.good(f"{system}: {text}")
+                else:
+                    report.bad(f"{system}: {text}")
+
+    # ---- one repo ----
+
+    def repo_check(self, report: Report, repo: str, clone: Path) -> None:
+        """repo check: whether repo is set up to run its jobs here (_repos.check)."""
+        _repos.check(self.github(), self.settings, self._runner, report, repo, clone)
+
+    def repo_add(self, report: Report, repo: str, clone: Path) -> str:
+        """repo add: repo check, then what to change in clone's workflows (_repos.add); "" for nothing."""
+        return _repos.add(self.github(), self.settings, self._runner, report, repo, clone)
+
     def _test_runner_age(self, report: Report) -> None:
-        pinned = self.settings.windows.runner.version
+        pinned = self.settings.runner_version
         try:
             newer = _pin.newer_runner(self._http, pinned)
         except (GitHubError, NotRunning) as e:
@@ -385,7 +469,7 @@ class Runshed:
     def runner_check(self) -> tuple[float, str] | None:
         """For the service: when it must stop taking jobs because GitHub won't send them to the pinned runner, and
         why; None while the pinned runner is the newest."""
-        newer = _pin.newer_runner(self._http, self.settings.windows.runner.version)
+        newer = _pin.newer_runner(self._http, self.settings.runner_version)
         if newer is None:
             return None
         return newer.stops.timestamp(), (
@@ -396,7 +480,7 @@ class Runshed:
         report.section("Probe workflow")
         repo = self.settings.probe_repo
         if not repo:
-            report.warn("[github] probe_repo is empty: no job was run")
+            report.bad("--workflow needs [github] probe_repo: a private repo with the probe workflow")
             return
         status = self.status()
         if not status["running"]:
@@ -437,44 +521,6 @@ class Runshed:
         github_token: for GitHub's API (CI's GITHUB_TOKEN)."""
         http: Http = WithGitHubToken(self._http, github_token) if github_token else self._http
         if checksums:
-            self._pin_checksums(http, config, dry_run=dry_run, report=report)
-            return
-        report.section("Pins")
-        pins = [_pin.newest(http, tool, _pin.now()) for tool in _pin.TOOLS]
-        for p in pins:
-            report.say(f"{_config.dotted(p.tool.version_key)} = {p.version} ({p.published:%Y-%m-%d})")
-        image = _pin.newest_image(http, self.settings.linux.base_image, _pin.now())
-        report.say(f"{_config.dotted(_pin.BASE_IMAGE_KEY)} = {image.image} ({image.tag}, {image.published:%Y-%m-%d})")
-        macos = _pin.newest_tart_image(http, self.settings.macos.base_image, _pin.now())
-        if macos is None:
-            report.say(f"{_config.dotted(_pin.MACOS_IMAGE_KEY)}: kept; its latest build is under {_pin.MIN_AGE.days} "
-                       "days old")
+            _pin.checksums(http, config, dry_run=dry_run, report=report)
         else:
-            report.say(f"{_config.dotted(_pin.MACOS_IMAGE_KEY)} = {macos.image} ({macos.published:%Y-%m-%d})")
-        if dry_run:
-            return
-        changed = _pin.write(config, pins) + _pin.write_image(config, image)
-        if macos is not None:
-            changed += _pin.write_image(config, macos, _pin.MACOS_IMAGE_KEY)
-        report.good(f"wrote {len(changed)} changes to {config}" if changed else "already current")
-        for change in changed:
-            report.say(f"changed {change}")
-
-    def _pin_checksums(self, http: Http, config: Path, *, dry_run: bool, report: Report) -> None:
-        """Renovate changes a tool's version and not its sha256: this writes the sha256 GitHub publishes for the
-        version pinned. A dry run fails on each one that isn't its version's (CI's check)."""
-        report.section("Checksums")
-        pinned = _pin.read(config)
-        pins = [_pin.release_of(http, tool, str(pinned.get(tool.version_key, ""))) for tool in _pin.TOOLS]
-        wrong = [p for p in pins if pinned.get(p.tool.sha_key) != p.sha256]
-        if dry_run:
-            for p in wrong:
-                report.bad(f"{_config.dotted(p.tool.sha_key)} isn't {p.tool.repo} {p.version}'s: run runshed pin "
-                           "--checksums and commit the defaults")
-            if not wrong:
-                report.good(f"each of the {len(pins)} sha256s is its version's")
-            return
-        changed = _pin.write(config, pins)
-        report.good(f"wrote {len(changed)} sha256s to {config}" if changed else "each sha256 is its version's")
-        for change in changed:
-            report.say(f"changed {change}")
+            _pin.pin(http, self.settings, config, dry_run=dry_run, report=report)

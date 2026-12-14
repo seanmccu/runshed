@@ -1,0 +1,4 @@
+# shellcheck's settings for the scripts in src/runshed/payload (CI runs it on them).
+# SC2209 (assigning a bare word, like user=admin) is a style warning. macOS's build.sh has one, and editing that
+# script means a new base VM on every Mac, so it stays as it is.
+disable=SC2209

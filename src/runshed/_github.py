@@ -12,7 +12,7 @@ import json
 import re
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -28,6 +28,7 @@ from ._keys import private_dir, write_private
 
 API = "https://api.github.com"
 NEW_APP_URL = "https://github.com/settings/apps/new"
+REPOS_PAGE = 100   # repos per page of the installation's list
 PERMISSIONS = {"administration": "write", "actions": "write", "actions_variables": "write", "metadata": "read"}
 # The same, in the words of GitHub's form, for an App made by hand
 PERMISSIONS_TEXT = "Administration, Actions, Variables: Read and write; Metadata: Read-only"
@@ -56,12 +57,37 @@ def convert_manifest(http: Http, code: str, api: str = API) -> tuple[int, str, s
     answer = http.request("POST", f"{api}/app-manifests/{code}/conversions", timeout=30, headers=_HEADERS)
     if not answer.ok:
         raise GitHubError(f"GitHub didn't hand over the new App: HTTP {answer.status} (a code works once, within "
-                          "an hour; run runshed github again)")
+                          "an hour; run runshed app again)")
     data = answer.json()
     app_id, slug, pem = (data.get(k) for k in ("id", "slug", "pem")) if isinstance(data, dict) else (None,) * 3
     if not isinstance(app_id, int) or not isinstance(slug, str) or not isinstance(pem, str) or not slug:
         raise GitHubError("GitHub's answer has no App ID, name and private key")
     return app_id, slug, pem
+
+
+@dataclass(frozen=True)
+class Served:
+    """Which of the repos the App is installed on runshed serves."""
+    repos: tuple[str, ...]     # served: private, and in [github] repos when that's set
+    public: tuple[str, ...]    # would be served, but public: never served (anyone can open a pull request there)
+    missing: tuple[str, ...]   # in [github] repos, but the App isn't installed on them
+
+
+def served(installed: Mapping[str, bool], wanted: Sequence[str]) -> Served:
+    """installed: each repo the App is installed on, and whether it's private. wanted: [github] repos; empty
+    means all of them. GitHub's repo names ignore case."""
+    by_name = {name.lower(): name for name in installed}
+    if wanted:
+        names = [by_name[w.lower()] for w in wanted if w.lower() in by_name]
+        missing = tuple(w for w in wanted if w.lower() not in by_name)
+    else:
+        names, missing = sorted(installed, key=str.lower), ()
+    return Served(tuple(n for n in names if installed[n]), tuple(n for n in names if not installed[n]), missing)
+
+
+def install_url(slug: str) -> str:
+    """Where you pick the repos the App is installed on."""
+    return f"https://github.com/apps/{slug}/installations/new"
 
 
 @dataclass(frozen=True)
@@ -98,6 +124,12 @@ def store(data_dir: Path, app_id: int, pem: str) -> StoredApp:
     write_private(folder / "app-id", f"{app_id}\n")
     write_private(folder / "key.pem", pem.replace("\r\n", "\n"))
     return StoredApp(app_id, folder / "key.pem")
+
+
+def forget(data_dir: Path) -> None:
+    """Deletes the stored App ID and key (a key that turned out not to be the App's)."""
+    for name in ("app-id", "key.pem"):
+        (app_dir(data_dir) / name).unlink(missing_ok=True)
 
 
 def load_key(pem: str) -> rsa.RSAPrivateKey:
@@ -242,6 +274,23 @@ class GitHub:
     def is_private(self, repo: str) -> bool:
         return bool(self.repo(repo).get("private"))
 
+    def installed_repos(self) -> dict[str, bool]:
+        """The repos the App is installed on: each one's owner/name, and whether it's private. An archived repo is
+        left out: it runs no jobs, and its variables can't be written."""
+        found: dict[str, bool] = {}
+        page = 1
+        while True:
+            data = self.call("GET", f"/installation/repositories?per_page={REPOS_PAGE}&page={page}")
+            repos = data.get("repositories") if isinstance(data, dict) else None
+            if not isinstance(repos, list):
+                raise GitHubError("GitHub's list of the App's repos is not what it should be")
+            for repo in repos:
+                if isinstance(repo, dict) and repo.get("full_name") and not repo.get("archived"):
+                    found[str(repo["full_name"])] = bool(repo.get("private"))
+            if len(repos) < REPOS_PAGE:
+                return found
+            page += 1
+
     def queued_jobs(self, repo: str) -> list[QueuedJob]:
         """The repo's queued jobs. A run is in progress once its first job (the pick job) has started, so queued
         jobs are looked for in queued and in-progress runs."""
@@ -285,6 +334,10 @@ class GitHub:
             answer = self.send("POST", f"/repos/{repo}/actions/variables", body)
         if not answer.ok:
             raise GitHubError(f"GitHub, setting {name} in {repo}: HTTP {answer.status} {answer.text[:300]}")
+
+    def delete_variable(self, repo: str, name: str) -> None:
+        """Deletes a repo's Actions variable; one that isn't there is fine."""
+        self.call("DELETE", f"/repos/{repo}/actions/variables/{name}", ok_statuses=(404,))
 
     def variable(self, repo: str, name: str) -> str | None:
         """A repo's Actions variable, or None when it has none by that name."""

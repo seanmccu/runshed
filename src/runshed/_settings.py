@@ -1,4 +1,4 @@
-"""runshed's settings: the package's defaults/config.toml with the owner's config.toml on top, and environment
+"""runshed's settings: the package's defaults/config.toml with the user's config.toml on top, and environment
 variables (RUNSHED_<TABLE>_<KEY>) over both, typed and checked. Every problem is reported at once, as one
 SettingsError."""
 
@@ -12,12 +12,13 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
+from typing import Any
 
 from . import _config
 from ._config import Key
 
 PREFIX = "RUNSHED"
-CONFIG_ENV_VAR = "RUNSHED_CONFIG"     # the owner's config.toml, when it isn't the home folder's
+CONFIG_ENV_VAR = "RUNSHED_CONFIG"     # the user's config.toml, when it isn't the home folder's
 HOME_ENV_VAR = "RUNSHED_HOME"         # the home folder, when it isn't ~/.runshed
 # The defaults and pins, shipped in the package, so an installed tool finds them. pin writes them in a checkout.
 DEFAULTS = Path(__file__).resolve().parent / "defaults" / _config.CONFIG_NAME
@@ -26,6 +27,12 @@ _VERSION = r"\d+(\.\d+)*[0-9A-Za-z.+-]*"
 _SHA256 = r"[0-9a-f]{64}"
 _IMAGE = r"docker\.io/[a-z0-9._-]+/[a-z0-9._-]+@sha256:[0-9a-f]{64}"
 _OCI_IMAGE = r"[a-z0-9.-]+\.[a-z]{2,}(/[a-z0-9._-]+)+@sha256:[0-9a-f]{64}"
+# The heartbeat: a machine writes it every heartbeat_seconds; the pick job counts one older than STALE_BEATS of them
+# as off, and a job left that long and more (STRANDED_BEATS) on a quiet machine is moved by another machine's service
+HEARTBEAT_DEFAULT = 60
+STALE_BEATS = 3
+STRANDED_BEATS = 5
+STALE_DEFAULT = HEARTBEAT_DEFAULT * STALE_BEATS   # 180, what pick.yml assumes when a repo has no stale variable
 MACOS_MAX = 2  # Apple's licence allows two macOS VMs at once on a Mac, and Virtualization.framework enforces it
 
 
@@ -44,6 +51,17 @@ class System(StrEnum):
     def seen_variable(self) -> str:
         """The repo variable the heartbeat writes: when this computer last ran jobs for this system."""
         return f"RUNSHED_{self.value.upper()}_SEEN"
+
+    @property
+    def stale_variable(self) -> str:
+        """The repo variable with the age, in seconds, past which this system's heartbeat counts as off (when it
+        isn't the default)."""
+        return f"RUNSHED_{self.value.upper()}_STALE_SECONDS"
+
+    @property
+    def fallback_variable(self) -> str:
+        """The repo variable that turns the fallback to GitHub's runners off for this system ("false")."""
+        return f"RUNSHED_{self.value.upper()}_FALLBACK"
 
 
 def can_serve(platform: str = sys.platform) -> tuple[System, ...]:
@@ -68,6 +86,7 @@ class Tool:
 class WindowsSettings:
     max: int
     warm: int
+    fallback: bool      # a stale heartbeat sends jobs to GitHub's runners; false: they wait for this computer
     memory_mb: int
     dns: tuple[str, ...]
     runner: Tool
@@ -86,6 +105,7 @@ class WindowsSettings:
 class LinuxSettings:
     max: int
     warm: int
+    fallback: bool
     memory_mb: int
     cpus: int
     base_image: str     # repo@sha256:..., what each job's sandbox is built from
@@ -98,6 +118,7 @@ class LinuxSettings:
 class MacosSettings:
     max: int
     warm: int
+    fallback: bool
     memory_mb: int
     cpus: int
     dns: tuple[str, ...]
@@ -110,12 +131,13 @@ class MacosSettings:
 @dataclass(frozen=True)
 class Settings:
     defaults: Path                # the package's defaults/config.toml
-    config: Path | None           # the owner's config.toml read on top, if any
+    config: Path | None           # the user's config.toml read on top, if any
     repos: tuple[str, ...]
     serve: tuple[System, ...]
     probe_repo: str
     app_name: str
     poll_seconds: int
+    heartbeat_seconds: int
     job_timeout_minutes: int
     idle_minutes: int
     windows: WindowsSettings
@@ -125,9 +147,49 @@ class Settings:
     def max(self, system: System) -> int:
         return {System.WINDOWS: self.windows.max, System.LINUX: self.linux.max, System.MACOS: self.macos.max}[system]
 
+    @property
+    def runner_version(self) -> str:
+        """[runner] version: one for every system (each system's settings carry its own build's sha256)."""
+        return self.windows.runner.version
+
+    @property
+    def stale_seconds(self) -> int:
+        """How old this computer's heartbeat may get before the pick job counts it as off."""
+        return self.heartbeat_seconds * STALE_BEATS
+
+    def fallback(self, system: System) -> bool:
+        """Whether this system's jobs go to GitHub's runners while this computer is off (the default), or wait."""
+        return {System.WINDOWS: self.windows.fallback, System.LINUX: self.linux.fallback,
+                System.MACOS: self.macos.fallback}[system]
+
     def warm(self, system: System) -> int:
         return {System.WINDOWS: self.windows.warm, System.LINUX: self.linux.warm,
                 System.MACOS: self.macos.warm}[system]
+
+
+def tables(s: Settings) -> dict[str, Any]:
+    """The settings as config.toml lays them out (what config --json prints), with the files they came from: a key
+    has the same name here as in the TOML."""
+    def tool(t: Tool) -> dict[str, str]:
+        return {"version": t.version, "sha256": t.sha256}
+
+    w, lx, m = s.windows, s.linux, s.macos
+    return {
+        "files": {"defaults": str(s.defaults), "config": str(s.config) if s.config else None},
+        "github": {"repos": list(s.repos), "probe_repo": s.probe_repo, "app_name": s.app_name},
+        "service": {"systems": [x.value for x in s.serve], "poll_seconds": s.poll_seconds,
+                    "heartbeat_seconds": s.heartbeat_seconds, "job_timeout_minutes": s.job_timeout_minutes,
+                    "idle_minutes": s.idle_minutes},
+        "runner": {"version": w.runner.version, "win_x64_sha256": w.runner.sha256,
+                   "linux_x64_sha256": lx.runner.sha256, "osx_arm64_sha256": m.runner.sha256},
+        "linux": {"max": lx.max, "fallback": lx.fallback, "warm": lx.warm, "memory_mb": lx.memory_mb, "cpus": lx.cpus,
+                  "image": lx.base_image, "sbx": {"version": lx.sbx_version}, "shellcheck": tool(lx.shellcheck)},
+        "macos": {"max": m.max, "fallback": m.fallback, "warm": m.warm, "memory_mb": m.memory_mb, "cpus": m.cpus,
+                  "dns": list(m.dns), "image": m.base_image, "tart": tool(m.tart), "softnet": tool(m.softnet)},
+        "windows": {"fallback": w.fallback, "warm": w.warm, "memory_mb": w.memory_mb, "dns": list(w.dns),
+                    "git": tool(w.git), "pwsh": tool(w.pwsh), "uv": tool(w.uv), "node": tool(w.node),
+                    "nuget_provider": tool(w.nuget)},
+    }
 
 
 def _tool(v: _config.Values, name: str, table: str, sha: str = "sha256") -> Tool:
@@ -182,6 +244,7 @@ def settings_from_values(values: Mapping[Key, object], defaults: Path = DEFAULTS
         v.problem(f"{v.name('github.probe_repo')}: '{probe}' is not owner/name")
     windows = WindowsSettings(
         max=1,  # Windows Sandbox runs one sandbox at a time (CO_E_APPSINGLEUSE)
+        fallback=v.boolean("windows.fallback"),
         warm=v.optional_integer("windows.warm", minimum=0, maximum=1) or 0,
         memory_mb=v.integer("windows.memory_mb", minimum=2048),
         dns=_dns(v, ("windows", "dns")),
@@ -195,6 +258,7 @@ def settings_from_values(values: Mapping[Key, object], defaults: Path = DEFAULTS
     linux = LinuxSettings(
         max=v.integer("linux.max", minimum=1, maximum=16),
         warm=v.optional_integer("linux.warm", minimum=0, maximum=16) or 0,
+        fallback=v.boolean("linux.fallback"),
         memory_mb=v.integer("linux.memory_mb", minimum=1024),
         cpus=v.integer("linux.cpus", minimum=1, maximum=64),
         base_image=v.match("linux.image", _IMAGE,
@@ -206,6 +270,7 @@ def settings_from_values(values: Mapping[Key, object], defaults: Path = DEFAULTS
     macos = MacosSettings(
         max=v.integer("macos.max", minimum=1, maximum=MACOS_MAX),
         warm=v.optional_integer("macos.warm", minimum=0, maximum=MACOS_MAX) or 0,
+        fallback=v.boolean("macos.fallback"),
         memory_mb=v.integer("macos.memory_mb", minimum=4096),
         cpus=v.integer("macos.cpus", minimum=2, maximum=64),
         dns=_dns(v, ("macos", "dns")),
@@ -221,6 +286,7 @@ def settings_from_values(values: Mapping[Key, object], defaults: Path = DEFAULTS
         defaults=defaults, config=config, repos=repos, serve=tuple(serve) or possible, probe_repo=probe,
         app_name=v.text("github.app_name"),
         poll_seconds=v.integer("service.poll_seconds", minimum=5, maximum=300),
+        heartbeat_seconds=v.integer("service.heartbeat_seconds", minimum=30, maximum=600),
         job_timeout_minutes=v.integer("service.job_timeout_minutes", minimum=5, maximum=6 * 60),
         idle_minutes=v.integer("service.idle_minutes", minimum=2, maximum=120),
         windows=windows,
@@ -236,7 +302,7 @@ def settings_from_values(values: Mapping[Key, object], defaults: Path = DEFAULTS
 
 def load_settings(config: Path | None, home: Path, platform: str = sys.platform,
                   environ: Mapping[str, str] = os.environ) -> Settings:
-    """Reads and checks the settings. config: the owner's config.toml (default: the file RUNSHED_CONFIG names,
+    """Reads and checks the settings. config: the user's config.toml (default: the file RUNSHED_CONFIG names,
     else home's config.toml, else none). Raises SettingsError."""
     found = _config.find_config(config, CONFIG_ENV_VAR, home, environ)
     loaded = _config.load(DEFAULTS, found)

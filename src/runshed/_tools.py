@@ -24,6 +24,8 @@ from ._report import Report
 from ._settings import Tool, WindowsSettings
 
 BOOTSTRAP = "bootstrap.ps1"
+PROBE = "probe.ps1"   # runshed test's checks, which bootstrap.ps1 -Probe runs
+SCRIPTS = (BOOTSTRAP, PROBE)
 NUGET_PROVIDER = "Microsoft.PackageManagement.NuGetProvider.dll"
 TAR = ".tar.bz2"
 DONE = ".complete"
@@ -69,9 +71,10 @@ def downloads(w: WindowsSettings) -> list[Download]:
     ]
 
 
-def bootstrap_script() -> bytes:
-    """The script, with CRLF whatever the checkout or wheel it came from has: the tools folder's name hashes it."""
-    data = resources.files("runshed").joinpath("payload", "windows", BOOTSTRAP).read_bytes()
+def script(name: str = BOOTSTRAP) -> bytes:
+    """A script of payload/windows, with CRLF whatever the checkout or wheel it came from has: the tools folder's
+    name hashes it."""
+    data = resources.files("runshed").joinpath("payload", "windows", name).read_bytes()
     return data.replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")
 
 
@@ -79,7 +82,8 @@ def tools_dir(data_dir: Path, w: WindowsSettings) -> Path:
     digest = hashlib.sha256()
     for tool in w.tools:
         digest.update(f"{tool.name}={tool.version}:{tool.sha256}\n".encode())
-    digest.update(bootstrap_script())
+    for name in SCRIPTS:
+        digest.update(script(name))
     return data_dir / "windows-tools" / digest.hexdigest()[:12]
 
 
@@ -150,7 +154,8 @@ def prepare(http: Http, data_dir: Path, w: WindowsSettings, report: Report) -> P
             target.mkdir(parents=True)
             (target / item.file).write_bytes(data)
         report.good(f"{item.tool.name} {item.tool.version}: checked and {'unpacked' if item.file is None else 'kept'}")
-    (folder / BOOTSTRAP).write_bytes(bootstrap_script())
+    for name in SCRIPTS:
+        (folder / name).write_bytes(script(name))
     (folder / DONE).write_text("ok\n", encoding="utf-8")
     for old in folder.parent.iterdir():
         if old != folder and old.is_dir():

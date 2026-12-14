@@ -1,4 +1,5 @@
-# runshed as a Python package. Install for use: uv tool install git+https://github.com/seanmccu/runshed@<tag>
+# runshed as a Python package. Install for use: uv tool install runshed (until its first release on PyPI:
+# uv tool install git+https://github.com/seanmccu/runshed)
 # Work on it: uv sync, then uv run pytest, uv run ruff check, uv run mypy (README.md).
 [project]
 name = "runshed"

@@ -1,13 +1,13 @@
 """Reading the settings, in layers from lowest to highest:
 
 1. the package's defaults, defaults/config.toml: what works for anyone, and the pins (the only layer that sets them);
-2. the owner's config.toml: the file --config or <TOOL>_CONFIG names, else config.toml in the tool's home folder
+2. the user's config.toml: the file --config or <TOOL>_CONFIG names, else config.toml in the tool's home folder
    (~/.<tool>, or the folder <TOOL>_HOME names) when there is one;
 3. environment variables, one per setting: <TOOL>_<SECTION>_<KEY>, like RUNSHED_LINUX_MAX for [linux] max. A
    variable's value reads like the text of a setting: a list is space-separated;
 4. the few command-line switches that set one.
 
-Settings are TOML tables, merged one key at a time: a key the owner's file sets replaces the default's, a list
+Settings are TOML tables, merged one key at a time: a key the user's file sets replaces the default's, a list
 included. A setting is named by its path, ("linux", "max") or "linux.max".
 """
 
@@ -25,7 +25,7 @@ from typing import Any
 from ._errors import SettingsError
 
 CONFIG_NAME = "config.toml"
-# Pins stay in the package's defaults, where Renovate and CI check them: the owner's file and environment variables
+# Pins stay in the package's defaults, where Renovate and CI check them: the user's file and environment variables
 # can't change a setting whose last name is one of these
 PINNED = re.compile(r"image|tag|image_tag|version|commit|\w*sha256")
 _BARE = re.compile(r"[A-Za-z0-9_-]+")
@@ -82,7 +82,7 @@ def read(path: Path) -> dict[Key, Any]:
 
 def find_config(explicit: Path | None, env_var: str, home: Path,
                 environ: Mapping[str, str] = os.environ) -> Path | None:
-    """The owner's config.toml: the file given (--config), else the one env_var names, else config.toml in the home
+    """The user's config.toml: the file given (--config), else the one env_var names, else config.toml in the home
     folder when there is one, else None (the defaults alone). A file that's named must be there, so a typo doesn't
     quietly leave every setting at its default."""
     if explicit is not None:
@@ -129,13 +129,13 @@ def set_value(text: str, key: Key, value: str) -> str:
 @dataclass(frozen=True)
 class Loaded:
     defaults: Path                   # the package's defaults
-    config: Path | None              # the owner's config.toml read on top, if any
-    values: dict[Key, Any]           # both, the owner's winning
-    personal: frozenset[Key]         # the settings the owner's file sets
+    config: Path | None              # the user's config.toml read on top, if any
+    values: dict[Key, Any]           # both, the user's winning
+    personal: frozenset[Key]         # the settings the user's file sets
 
 
 def load(defaults: Path, config: Path | None) -> Loaded:
-    """The defaults with the owner's config.toml on top. A pin there is refused."""
+    """The defaults with the user's config.toml on top. A pin there is refused."""
     values = read(defaults)
     personal = read(config) if config else {}
     pins = sorted(k for k in personal if is_pin(k))
@@ -187,17 +187,8 @@ class Values:
         env = env_name(self.prefix, key) if self.prefix else ""
         return env if env in self.environ and not is_pin(key) else dotted(key)
 
-    def children(self, path: str | Key) -> tuple[str, ...]:
-        """The names in a table: from the files, in order."""
-        key = key_of(path)
-        names: dict[str, None] = {}
-        for k in self.values:
-            if len(k) > len(key) and k[:len(key)] == key:
-                names[k[len(key)]] = None
-        return tuple(names)
-
     def unused(self, keys: frozenset[Key], where: Path | str) -> None:
-        """A problem for each of keys nothing has read: a misspelt name in the owner's file would otherwise leave the
+        """A problem for each of keys nothing has read: a misspelt name in the user's file would otherwise leave the
         setting at its default without a word."""
         for key in sorted(keys - self.used):
             self.problem(f"{where} sets {dotted(key)}, which isn't one of these settings (or isn't used with them)")
@@ -206,12 +197,6 @@ class Values:
         """A problem for each prefix_ environment variable that names no setting (reserved: the tool's others)."""
         for env in sorted(set(self.environ) - self.env_used - reserved):
             self.problem(f"the environment variable {env} isn't one of these settings")
-
-    def has(self, path: str | Key) -> bool:
-        value, _ = self._get(path)
-        if value is MISSING:
-            return False
-        return bool(value.strip()) if isinstance(value, str) else bool(value) or value == 0
 
     def text(self, path: str | Key, *, required: bool = True, default: str = "") -> str:
         value, name = self._get(path)
@@ -280,27 +265,15 @@ class Values:
             return 0
         return self._integer(value, name, minimum, maximum) or 0
 
-    def port(self, path: str | Key) -> int:
-        return self.integer(path, minimum=1, maximum=65535)
-
-    def optional_port(self, path: str | Key) -> int | None:
-        return self.optional_integer(path, minimum=1, maximum=65535)
-
-    def number(self, path: str | Key) -> float:
-        """A required number above 0, like 2 or 0.5 (0 when it is missing or wrong: check() then fails)."""
+    def boolean(self, path: str | Key) -> bool:
+        """A required true or false: a TOML boolean, or (in an environment variable) true or false."""
         value, name = self._get(path)
         if value is MISSING:
             self.problem(f"{self.source} has no {name}")
-            return 0.0
-        if isinstance(value, str) and re.fullmatch(r"\s*\d+(\.\d+)?\s*", value):
-            value = float(value)
-        if not isinstance(value, (int, float)) or isinstance(value, bool) or value <= 0:
-            self.problem(f"{name} must be a number above 0, not '{value}'")
-            return 0.0
-        return float(value)
-
-    def choice(self, path: str | Key, options: tuple[str, ...], *, required: bool = True, default: str = "") -> str:
-        value = self.text(path, required=required, default=default)
-        if value and value not in options:
-            self.problem(f"{self.name(path)} must be one of {', '.join(options)}, not '{value}'")
+            return False
+        if isinstance(value, str) and value.strip().lower() in ("true", "false"):
+            value = value.strip().lower() == "true"
+        if not isinstance(value, bool):
+            self.problem(f"{name} must be true or false, not '{value}'")
+            return False
         return value

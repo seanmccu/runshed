@@ -34,9 +34,10 @@ from pathlib import Path
 from ._errors import CommandFailed, NotRunning, RunshedError
 from ._http import Http
 from ._report import Report
-from ._runner import Completed, Runner
+from ._runner import Check, Completed, Runner, checks
 from ._settings import MacosSettings, System, Tool
 
+MACOS_FREE_GB = 80     # setup: the base image is about 27 GB to download and 50 GB on disk
 BASE_PREFIX = "runshed-macos-base-"
 BUILD_PREFIX = "runshed-macos-build-"
 USER = "admin"   # the image's user: passwordless sudo, as on GitHub's macOS runners
@@ -56,6 +57,11 @@ _DONE = ".complete"
 def build_script() -> str:
     """payload/macos/build.sh, with LF line endings whatever the checkout did."""
     return files("runshed").joinpath("payload/macos/build.sh").read_text(encoding="utf-8").replace("\r\n", "\n")
+
+
+def probe_script() -> str:
+    """payload/macos/probe.sh, runshed test's checks, with LF line endings."""
+    return files("runshed").joinpath("payload/macos/probe.sh").read_text(encoding="utf-8").replace("\r\n", "\n")
 
 
 def base_name(macos: MacosSettings) -> str:
@@ -92,7 +98,7 @@ def setuid_root(path: Path) -> bool:
 
 
 def setuid_commands(path: Path) -> list[str]:
-    """What the owner runs (it needs their password) so softnet can filter the VMs' network."""
+    """What the user runs (it needs their password) so softnet can filter the VMs' network."""
     quoted = "'" + str(path).replace("'", "'\\''") + "'"
     return [f"sudo chown root:wheel {quoted}", f"sudo chmod u+s {quoted}"]
 
@@ -180,6 +186,7 @@ class TartMacos:
         self._runner = runner
         self._data_dir = data_dir
         self._macos = macos
+        self.settings = macos
         self._spawn = spawn
         self._sleep = sleep
         self._clock = clock
@@ -321,6 +328,15 @@ class TartMacos:
             raise RunshedError(f"VM {handle}: the job ran over {timeout / 60:g} minutes") from e
         return done.returncode
 
+    def probe(self, handle: str, timeout: float) -> list[Check]:
+        """runshed test's checks in the VM, as the image's user, as a job runs."""
+        try:
+            done = self._tart("exec", "-i", handle, *LOGIN_SHELL, "bash", "-s", input=probe_script(), check=False,
+                              timeout=timeout)
+        except CommandFailed as e:  # the timeout
+            raise RunshedError(f"VM {handle}: the checks ran over {timeout / 60:g} minutes") from e
+        return checks(done)
+
     def _stop(self, name: str) -> None:
         self._tart("stop", name, "--timeout", "30", check=False, timeout=120)
         vm = self._vms.pop(name, None)
@@ -330,3 +346,34 @@ class TartMacos:
     def destroy(self, handle: str) -> None:
         self._stop(handle)
         self._tart("delete", handle, check=False, timeout=300)
+
+
+# ---- setup ----
+
+def setup(runner: Runner, http: Http, data_dir: Path, macos: TartMacos, report: Report, *,
+          elevate: bool = False) -> bool:
+    """Tart and softnet downloaded, softnet made setuid root (elevate: with sudo, which asks for the password),
+    and the base VM built. Returns False: no reboot is needed."""
+    report.section("Tart and softnet")
+    prepare(http, data_dir, macos.settings, report)
+    report.section("macOS base VM (Tart)")
+    if elevate and not setuid_root(macos.softnet):
+        report.say("softnet must be owned by root with the setuid bit to filter the VMs' network: sudo asks for "
+                   "your password")
+        for command in (["sudo", "chown", "root:wheel", str(macos.softnet)],
+                        ["sudo", "chmod", "u+s", str(macos.softnet)]):
+            if runner.interactive(command) != 0:
+                raise RunshedError(f"{' '.join(command[:3])} ... failed")
+        report.good("softnet can filter the VMs' network")
+    if macos.base not in macos.vms():
+        home = tart_home(data_dir)
+        home.mkdir(parents=True, exist_ok=True)
+        free = shutil.disk_usage(home).free // 10**9
+        if free < MACOS_FREE_GB and macos.settings.base_image not in macos.vms("oci"):
+            raise RunshedError(f"building the macOS base VM needs about {MACOS_FREE_GB} GB free; "
+                                 f"{home} has {free} GB")
+        if macos.settings.base_image not in macos.vms("oci"):
+            report.say("downloading the macOS image (about 27 GB) for the base VM")
+    macos.build(report)
+    return False
+
