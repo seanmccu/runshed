@@ -7,7 +7,8 @@ clone of it (instant: APFS copy-on-write), started with no host folder, clipboar
 
 Its network is softnet's, a packet filter Tart runs on the Mac, outside the VM: the VM reaches the internet but no
 private, shared or link-local address. softnet allows the Mac itself (the VM's gateway) by default; runshed blocks
-it too, so the VM uses public DNS servers. That's why the job may run as the image's admin user with passwordless sudo,
+it too, so the VM uses public DNS servers, and the Mac's public address, looked up as the VM starts (_public: a
+router's NAT loopback leads home from it). That's why the job may run as the image's admin user with passwordless sudo,
 as on GitHub's runners: root in the VM can't change the filter. softnet needs root for that: setup checks it's owned
 by root with the setuid bit, and says how to set it.
 
@@ -26,11 +27,12 @@ import stat
 import tarfile
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from importlib.resources import files
 from pathlib import Path
 
+from . import _public
 from ._errors import CommandFailed, NotRunning, RunshedError
 from ._http import Http
 from ._report import Report
@@ -164,9 +166,10 @@ def _remove(folder: Path) -> None:
 
 @dataclass
 class _Vm:
-    """A VM that tart run keeps running, in a thread of its own."""
+    """A VM that tart run keeps running, in a thread of its own, and the public addresses softnet blocks for it."""
 
     done: threading.Event
+    public: tuple[str, ...] = ()
     result: Completed | None = None
 
 
@@ -180,10 +183,12 @@ def _thread(work: Callable[[], None]) -> None:
 class TartMacos:
     system = System.MACOS
 
-    def __init__(self, runner: Runner, data_dir: Path, macos: MacosSettings, *, spawn: Spawn = _thread,
+    def __init__(self, runner: Runner, data_dir: Path, macos: MacosSettings, *,
+                 public: _public.Lookup = _public.missing, spawn: Spawn = _thread,
                  sleep: Callable[[float], None] = time.sleep, clock: Callable[[], float] = time.monotonic,
                  path: str | None = None) -> None:
         self._runner = runner
+        self._public = public
         self._data_dir = data_dir
         self._macos = macos
         self.settings = macos
@@ -264,7 +269,7 @@ class TartMacos:
         self.destroy(build)  # one a failed build left
         self._tart("clone", self._macos.base_image, build, timeout=PULL_SECONDS)
         try:
-            self._start(build)
+            self._start(build, ())   # runs only the pinned build script, no job: setup needs no lookup
             m, r = self._macos, self._macos.runner
             done = self._tart("exec", "-i", build, "sudo", "bash", "-s", "--", r.version, r.sha256, ",".join(m.dns),
                               input=build_script(), check=False, timeout=BUILD_SECONDS)
@@ -279,12 +284,14 @@ class TartMacos:
 
     # ---- each job ----
 
-    def _start(self, name: str) -> None:
-        """Starts the VM (tart run, kept running in a thread) and waits until its guest agent answers."""
-        vm = _Vm(threading.Event())
+    def _start(self, name: str, public: tuple[str, ...]) -> None:
+        """Starts the VM (tart run, kept running in a thread) and waits until its guest agent answers. softnet's
+        list is set here, for the VM's life: the private addresses and the Mac's public ones."""
+        vm = _Vm(threading.Event(), public)
         self._vms[name] = vm
+        blocked = (*BLOCKED, *(f"{address}/32" for address in public))
         args = ["run", name, "--no-graphics", "--no-audio", "--no-clipboard",
-                f"--net-softnet-block={','.join(BLOCKED)}"]
+                f"--net-softnet-block={','.join(blocked)}"]
 
         def keep() -> None:
             try:
@@ -310,11 +317,12 @@ class TartMacos:
 
     def boot(self, name: str) -> str:
         m = self._macos
+        public = self._public()   # first: when it can't be found, no VM starts
         self._tart("clone", self.base, name, timeout=300)
         try:
             self._tart("set", name, "--cpu", str(m.cpus), "--memory", str(m.memory_mb), "--random-mac",
                        "--random-serial")
-            self._start(name)
+            self._start(name, public)
         except BaseException:
             self.destroy(name)
             raise
@@ -323,6 +331,12 @@ class TartMacos:
     def run(self, handle: str, jit_config: str, timeout: float) -> int:
         if not _JIT.fullmatch(jit_config):
             raise RunshedError("the runner's JIT config has characters it shouldn't")
+        # A warm VM may have waited a while: when the public address changed since it started, softnet blocks the old
+        # one, so a new VM takes the job
+        vm = self._vms.get(handle)
+        if vm is None or not set(self._public()) <= set(vm.public):
+            self.destroy(handle)
+            self.boot(handle)
         try:
             # The guest agent runs commands as the image's user; a login shell gives the runner its usual
             # environment (Homebrew's PATH, LANG), as on GitHub's runners
@@ -332,11 +346,14 @@ class TartMacos:
             raise RunshedError(f"VM {handle}: the job ran over {timeout / 60:g} minutes") from e
         return done.returncode
 
-    def probe(self, handle: str, timeout: float, port: int) -> list[Check]:
-        """runshed test's checks in the VM, as the image's user, as a job runs."""
+    def probe(self, handle: str, timeout: float, port: int, public: Sequence[str] = ()) -> list[Check]:
+        """runshed test's checks in the VM, as the image's user, as a job runs. public: the Mac's public address's
+        ports that answered from the Mac (address:port), which the checks try too."""
+        if any(not _public.TARGET.fullmatch(target) for target in public):
+            raise RunshedError(f"not address:port: {', '.join(public)}")
         try:
-            done = self._tart("exec", "-i", handle, *LOGIN_SHELL, "bash", "-s", "--", str(port), input=probe_script(),
-                              check=False, timeout=timeout)
+            done = self._tart("exec", "-i", handle, *LOGIN_SHELL, "bash", "-s", "--", str(port), ",".join(public),
+                              input=probe_script(), check=False, timeout=timeout)
         except CommandFailed as e:  # the timeout
             raise RunshedError(f"VM {handle}: the checks ran over {timeout / 60:g} minutes") from e
         return checks(done)

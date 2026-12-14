@@ -2,8 +2,10 @@
 # runshed test's checks of a macOS VM, run in a fresh one as the image's user, as a job runs. Each check prints
 # "ok: ..." or "fail: ...", which runshed reports; it exits 1 when any failed. The job has sudo, as on GitHub's
 # runners: what keeps it in is softnet, on the Mac, outside the VM. softnet filters by address only, so these checks
-# try addresses, not names. $1: the port of runshed test's listener on the Mac (_listener.py).
+# try addresses, not names. $1: the port of runshed test's listener on the Mac (_listener.py). $2: the Mac's public
+# address's ports that answered from the Mac, as address:port,...: NAT loopback would lead home from them.
 port=${1:?give the port of the listener runshed test opened}
+public=${2:-}
 fail=0
 ok() { echo "ok: $*"; }
 bad() { echo "fail: $*"; fail=1; }
@@ -26,8 +28,15 @@ for target in "$gateway $port" "$gateway 22" "$gateway 53" "$gateway 80" "$gatew
   # shellcheck disable=SC2086
   if nc -z -G 3 -w 3 $target 2> /dev/null; then bad "reached $target"; reached=1; fi
 done
+# $public is address:port,... with nothing else in it (_public.TARGET), split on purpose
+# shellcheck disable=SC2086
+for target in ${public//,/ }; do
+  if nc -z -G 3 -w 3 "${target%:*}" "${target##*:}" 2> /dev/null; then
+    bad "reached the public address $target"; reached=1
+  fi
+done
 if dig +time=2 +tries=1 +short "@$gateway" github.com > /dev/null 2>&1; then bad "the Mac's DNS answers"; reached=1; fi
-[ "$reached" = 0 ] && ok "no private address, not even the Mac's DNS"
+[ "$reached" = 0 ] && ok "no private address, not even the Mac's DNS${public:+, nor the public address}"
 # softnet filters IPv4: an IPv6 address beyond the link would get past it
 global=$(/sbin/ifconfig | awk '$1 == "inet6" && $2 !~ /^fe80/ && $2 != "::1" { print $2 }')
 if [ -n "$global" ]; then bad "IPv6 addresses: $global"; else ok "no IPv6 beyond the link"; fi

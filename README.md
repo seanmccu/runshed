@@ -260,6 +260,7 @@ CI runs whatever code a push or pull request brings, some of it written by agent
   - can't reach private addresses (`10/8`, `172.16/12`, `192.168/16`, `169.254/16`, `100.64/10`, `fc00::/7`,
     `fe80::/10`), so neither the host, nor your home network, nor a tailnet. The rules are in the sandbox's
     firewall, and a standard user can't change them;
+  - can't reach your public address either (see below);
   - use public DNS servers (`[windows] dns`);
   - have no clipboard, printers, audio, video or GPU from the host;
   - get nothing from the host but the tools, read-only.
@@ -279,11 +280,20 @@ CI runs whatever code a push or pull request brings, some of it written by agent
     `10/8`, `172.16/12`, `192.168/16`, `100.64/10`, `169.254/16`, `127/8`, `0/8`, `192.0.0/24`, `198.18/15` and
     multicast. So not the Mac (the VM's gateway), your home network, the tailnet or a metadata address. softnet
     filters IPv4 only; the VM gets no IPv6 address beyond its link, and the probe checks that;
+  - can't reach your public address either (see below);
   - use public DNS servers (`[macos] dns`): the Mac's own DNS is blocked too;
   - get nothing from the host: no shared folder, clipboard, audio or screen. The base VM has SSH and screen
     sharing off, and each VM gets a random MAC address and serial number;
   - runshed reaches into the VM through Tart's guest agent, to start the runner; nothing in the VM can use it
     to reach the Mac.
+- **Your public address.** A home router with NAT loopback (hairpin NAT, on by default on most) sends a connection
+  to its own public address from inside back in: to the router, whose admin page often answers there even with
+  remote admin off, or to a port forward, whose service may see a client on your home network and skip its
+  password. So before each Windows or macOS job, runshed looks up this computer's public IPv4 address (from
+  `1.1.1.1/cdn-cgi/trace` and `checkip.amazonaws.com`, blocking every address either gives) and blocks it in the
+  VM: in the sandbox's firewall, or in softnet's list. If neither answers, no job starts, and a warm macOS VM is
+  replaced when the address changed since it started. Linux jobs reach only names in sbx's policy, so a bare
+  address doesn't pass; the probe checks that too.
 - **A service on the host** that listens on localhost only is out of every VM's reach.
 - **Never a public repo.** The service skips one, and `test` fails on it.
 - **No secrets in a job here** but its `GITHUB_TOKEN`. runshed doesn't check this, so it's up to the repos you
@@ -320,5 +330,9 @@ To show a VM can't reach the host, `runshed test` tries ports that are sure to a
   whether Python may accept incoming connections: allow it, or the check proves less.
 - **Windows jobs:** the sandbox first notes which of the host's usual Windows ports (135, 139, 445, 3389, 5985)
   answer, before its network rules are set, then checks a job can't reach them. If none answered, it says so.
+
+For the public address, `runshed test` tries the usual ports of a router's admin page and of port forwards (22,
+80, 443, 445, 3389, 5000, 5001, 8080, 8123, 8443 and 32400) on it from the host, then checks that no VM reaches those
+that answered. If none answered (your router has no NAT loopback, or nothing listens there), it says so.
 
 The probe workflow runs without runshed, so it tries only the usual addresses, where nothing may be listening.

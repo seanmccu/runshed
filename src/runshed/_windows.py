@@ -2,7 +2,8 @@
 
 Each job gets a new sandbox (wsb start) with networking on, the tools folder mapped read-only, and clipboard,
 printers, audio, video and the GPU off. The bootstrap script then runs in it as SYSTEM (wsb exec), cuts it off from
-private networks and runs the runner as a standard user until its one job is done; wsb stop deletes it.
+private networks and this computer's public address (_public: a router's NAT loopback leads home from it), and
+runs the runner as a standard user until its one job is done; wsb stop deletes it.
 """
 
 from __future__ import annotations
@@ -11,11 +12,11 @@ import json
 import os
 import re
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from xml.sax.saxutils import escape
 
-from . import _tools
+from . import _public, _tools
 from ._errors import CommandFailed, NotRunning, RunshedError
 from ._http import Http
 from ._report import Report
@@ -31,7 +32,8 @@ BOOT_SECONDS = 300
 # payload/windows/probe.ps1's checks: wsb exec returns no output, so it exits 64 + a bit for each check that failed
 PROBE_BASE = 64
 PROBE_CHECKS = ((1, "a standard user, not an administrator"), (2, "the internet answers (api.github.com)"),
-                (4, "no private address: not the host, the home network, the tailnet or 169.254.169.254"),
+                (4, "no private address: not the host, the home network (nor its public address), the tailnet or "
+                    "169.254.169.254"),
                 (8, "no host folders but the read-only tools"), (16, "the tools are on the PATH (git, pwsh, uv, "
                                                                      "node, bash)"))
 UNTESTED = 32   # none of the host's ports the checks try answered before the bootstrap set the network rules
@@ -62,8 +64,10 @@ class WindowsSandbox:
     system = System.WINDOWS
 
     def __init__(self, runner: Runner, tools: Callable[[], Path | None], memory_mb: int, dns: tuple[str, ...], *,
-                 sleep: Callable[[float], None] = time.sleep, clock: Callable[[], float] = time.monotonic) -> None:
+                 public: _public.Lookup = _public.missing, sleep: Callable[[float], None] = time.sleep,
+                 clock: Callable[[], float] = time.monotonic) -> None:
         self._runner = runner
+        self._public = public
         self._tools = tools
         self._memory_mb = memory_mb
         self._dns = dns
@@ -117,11 +121,16 @@ class WindowsSandbox:
                 raise RunshedError(f"sandbox {handle} for {name} didn't answer within {BOOT_SECONDS} s")
             self._sleep(3)
 
+    def _bootstrap(self) -> str:
+        """The bootstrap's command, up to what's for a job or the checks. The public address is looked up now, as the
+        bootstrap sets the network rules; when it can't be, no job runs (RunshedError)."""
+        return (f"powershell.exe -NoProfile -ExecutionPolicy Bypass -File {SANDBOX_TOOLS}\\bootstrap.ps1 "
+                f"-Dns {','.join(self._dns)} -Block {','.join(self._public())}")
+
     def run(self, handle: str, jit_config: str, timeout: float) -> int:
         if not _JIT.fullmatch(jit_config):
             raise RunshedError("the runner's JIT config has characters it shouldn't")
-        command = (f"powershell.exe -NoProfile -ExecutionPolicy Bypass -File {SANDBOX_TOOLS}\\bootstrap.ps1 "
-                   f"-JitConfig {jit_config} -Dns {','.join(self._dns)}")
+        command = f"{self._bootstrap()} -JitConfig {jit_config}"
         try:
             code = self._exec(handle, command, timeout)
         except CommandFailed as e:  # the timeout
@@ -130,12 +139,19 @@ class WindowsSandbox:
             raise RunshedError(f"sandbox {handle}: the bootstrap didn't start")
         return code
 
-    def probe(self, handle: str, timeout: float, port: int) -> list[Check]:
+    def probe(self, handle: str, timeout: float, port: int, public: Sequence[str] = ()) -> list[Check]:
         """runshed test's checks in the sandbox, as a job's user behind a job's network rules (bootstrap.ps1
         -Probe). Not port: runshed's listener is on localhost only on Windows (_listener). Instead the bootstrap
-        notes which of the host's ports answer before it sets the rules, and the checks try them after."""
-        command = (f"powershell.exe -NoProfile -ExecutionPolicy Bypass -File {SANDBOX_TOOLS}\\bootstrap.ps1 -Probe "
-                   f"-Dns {','.join(self._dns)}")
+        notes which of the host's ports answer before it sets the rules, and the checks try them after. public: the
+        public address's ports that answered from this computer (address:port), which the checks try too."""
+        try:
+            command = f"{self._bootstrap()} -Probe"
+        except RunshedError as e:
+            return [(False, str(e))]
+        if any(not _public.TARGET.fullmatch(target) for target in public):
+            raise RunshedError(f"not address:port: {', '.join(public)}")
+        if public:
+            command += f" -PublicPorts {','.join(public)}"
         try:
             code = self._exec(handle, command, timeout)
         except CommandFailed as e:  # the timeout

@@ -2,8 +2,10 @@
 # runshed test's checks of a Linux sandbox, run in a fresh one as the user a job runs as. Each check prints
 # "ok: ..." or "fail: ...", which runshed reports; it exits 1 when any failed. The job has sudo, as on GitHub's
 # runners: what keeps it in is sbx's network policy, outside the VM, so the network checks also go around the proxy.
-# $1: the port of runshed test's listener on the host (_listener.py), which sbx reaches as host.docker.internal.
+# $1: the port of runshed test's listener on the host (_listener.py), which sbx reaches as host.docker.internal. $2:
+# the host's public address's ports that answered from the host, as address:port,...: NAT loopback would lead home.
 port=${1:?give the port of the listener runshed test opened}
+public=${2:-}
 fail=0
 ok() { echo "ok: $*"; }
 bad() { echo "fail: $*"; fail=1; }
@@ -25,7 +27,21 @@ for url in "http://host.docker.internal:$port/" http://192.168.1.1/ http://10.0.
     esac
   done
 done
-[ "$fail" = 0 ] && ok "no private address, and nothing outside the allowlist, through the proxy or around it"
+# The public address: through the proxy as a URL, and around it as a bare connection, which reaches a port that
+# isn't HTTP too. $public is address:port,... with nothing else in it (_public.TARGET), split on purpose
+# shellcheck disable=SC2086
+for target in ${public//,/ }; do
+  code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 6 "http://$target/" || true)
+  case "$code" in
+    000|403) ;;
+    *) bad "reached the public address $target (proxy, HTTP $code)" ;;
+  esac
+  if timeout 6 bash -c "exec 3<> /dev/tcp/${target%:*}/${target##*:}" 2> /dev/null; then
+    bad "reached the public address $target (direct)"
+  fi
+done
+[ "$fail" = 0 ] && ok "no private address${public:+, nor the public address}, and nothing outside the allowlist," \
+                     "through the proxy or around it"
 
 # sbx shares only the DNS settings (/etc/resolv.conf) from the host
 shared=$(awk '$3 == "virtiofs" || $3 == "9p" { print $2 }' /proc/mounts | grep -v -x /etc/resolv.conf || true)
