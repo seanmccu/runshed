@@ -75,7 +75,8 @@ uv run pytest
 uv run python tests/check_repo.py
 ```
 
-On the maintainer's machines (a Windows PC, and a Mac for macOS changes): `runshed test`, which checks a fresh VM on each
+On the maintainer's machines (a Windows PC, a Mac for macOS changes, and a Linux computer for Linux-host
+changes): `runshed test`, which checks a fresh VM on each
 system, and `runshed test --workflow` for a change to how jobs run; put the result in the PR. The checks are in
 `payload/<system>/probe.*` and in `examples/runshed-probe.yml`: a change to one goes into the other.
 

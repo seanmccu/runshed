@@ -24,7 +24,7 @@ app_name = "runshed"
 # ---- How it runs -------------------------------------------------------------------------------------
 [service]
 # Which systems this computer runs jobs for: "windows", "linux", "macos". []: what it can run (windows and linux on
-# Windows, macos on a Mac). Apply with runshed restart.
+# Windows, macos on a Mac, linux on Linux). Apply with runshed restart.
 systems = []
 # Seconds between looks for queued jobs. Apply with runshed restart.
 poll_seconds = 15

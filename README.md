@@ -6,7 +6,7 @@ a fresh VM that is deleted afterwards. When a machine is off or asleep, jobs fal
 | System | Where | Isolated by |
 |---|---|---|
 | Windows | a Windows 11 Pro PC | Windows Sandbox: a throwaway VM per job |
-| Linux | the same Windows PC | Docker Sandboxes (sbx): a microVM per job |
+| Linux | the same Windows PC, or an x64 Linux computer | Docker Sandboxes (sbx): a microVM per job |
 | macOS | a Mac with Apple silicon | Tart: a clone of a base VM per job |
 
 [Getting started](#getting-started) · [Commands](#commands) · [Settings](#settings) ·
@@ -30,7 +30,8 @@ a fresh VM that is deleted afterwards. When a machine is off or asleep, jobs fal
    - **the Actions runner is too old:** GitHub stops sending jobs to a runner 63 days after a newer release, so the
      service stops taking them after 61 ([Updating](#updating) gets the newest);
    - **the machine stops:** `runshed stop`, or a Mac going to sleep, sets it to 0 at once. While a job runs, a Mac
-     doesn't idle to sleep (closing the lid still sleeps it).
+     doesn't idle to sleep (closing the lid still sleeps it). A Linux computer is taken to be always on: runshed
+     doesn't watch for sleep there.
 4. **Stranded jobs move.** A job left waiting 5 minutes for a machine that went quiet (off, asleep, crashed) is moved
    by another machine's service: it cancels the run and runs all of it again (jobs that had passed run again too),
    and the pick job sends the job to GitHub's runner. With no other machine running, it waits for its own.
@@ -94,8 +95,9 @@ CI runs whatever code a push or pull request brings, some of it written by agent
 
 **You need:**
 
-- **For Windows and Linux jobs:** a PC with Windows 11 Pro. For Linux jobs, also Docker Sandboxes (sbx), signed
-  in with `sbx login`.
+- **For Windows jobs:** a PC with Windows 11 Pro.
+- **For Linux jobs:** that PC, or an x64 Linux computer with virtualization on (KVM), on Ubuntu 24.04 or later. Either
+  way, Docker Sandboxes (sbx), signed in (`sbx login`), with its network policy set up (`sbx policy init balanced`).
 - **For macOS jobs:** a Mac with Apple silicon, on macOS 26 or newer, with about 80 GB free.
 - [uv](https://docs.astral.sh/uv/), and a real terminal (not one inside an app that keeps its own copy of your
   profile).
@@ -128,9 +130,9 @@ CI runs whatever code a push or pull request brings, some of it written by agent
    `examples/using-pick.yml` has a matrix too. The pick job's outputs are `linux`, `windows` and `macos`; its inputs
    `linux-hosted`, `windows-hosted` and `macos-hosted` name GitHub's runner to fall back to (default
    `ubuntu-latest`, `windows-latest`, `macos-latest`).
-5. **On another computer** (a Mac, for macOS jobs), run `runshed init --join`. It uses the same App with a key of
-   that computer's own: GitHub makes the key in your browser, and `init` picks up the download and asks for the
-   App's ID.
+5. **On another computer** (a Mac for macOS jobs, or a Linux computer for Linux jobs), run `runshed init --join`. It
+   uses the same App with a key of that computer's own: GitHub makes the key in your browser, and `init` picks up
+   the download and asks for the App's ID.
 
 **Check it's working:** `runshed status` shows the service, its heartbeat and the repos it serves, and the next run
 of a workflow you changed shows a `runshed-<computer>-...` runner in its jobs' logs. `runshed repo check
@@ -147,15 +149,32 @@ you fix it and run `init` again. Every download is checked against its pinned sh
   Windows Sandbox lacks the `wsb` command, open Windows Sandbox once from the Start menu to update it. Windows
   Sandbox runs one sandbox at a time, so Windows jobs run one after another, and you can't open it yourself while
   one runs: `runshed stop` first.
-- **Linux:** builds the template each job's sandbox is made from (a minute or two): sbx's shell image, with Docker
-  inside, plus the Actions runner and shellcheck. Without sbx, serve Windows only: `[service] systems =
-  ["windows"]`.
+- **Linux jobs:** builds the template each job's sandbox is made from (a minute or two): sbx's shell image, with
+  Docker inside, plus the Actions runner and shellcheck. runshed never sets sbx's network rules itself: `balanced`,
+  sbx's recommended policy, lets sandboxes reach GitHub, package registries and AI services and nothing else. Without
+  sbx on Windows, serve Windows only: `[service] systems = ["windows"]`.
+- **A Linux computer:** first checks the CPU is x64 and `/dev/kvm` is there, then adds you to the `kvm` group (sbx
+  needs it) and turns on lingering (so the service, a systemd user service, runs from boot without anyone signed
+  in): `init` runs the two `sudo` commands, and `setup` alone prints them. A new group takes a reboot to reach
+  your sessions, so `init` asks for one and picks up after it. runshed is tested on Ubuntu 24.04 in WSL 2; a
+  separate Linux computer isn't tested yet. To install sbx on Ubuntu:
+
+  ```sh
+  curl -fsSL https://get.docker.com | sudo REPO_ONLY=1 sh
+  sudo apt install docker-sbx
+  sbx login
+  sbx policy init balanced
+  ```
 - **macOS:** downloads Tart (the VMs) and softnet (their network filter), and builds the base VM from Cirrus Labs'
   macOS 26 image (a 27 GB download), adding the Actions runner, public DNS, and SSH and screen sharing off. Each
   job's VM is a clone of it, which takes no space until the job writes. softnet must be owned by root with the
   setuid bit to filter: `init` runs the two `sudo` commands, and `setup` alone prints them. macOS may say
   "Background Items Added" after `start`: that's the LaunchAgent. Tart and softnet are under the Functional Source
   License (FSL-1.1-ALv2): any use but a competing product, and Apache 2.0 two years after each release.
+
+**One computer per system.** Two computers serving the same system would each start a runner for every job. So
+if both the Windows PC and a Linux computer can serve Linux jobs, leave `linux` out of one's `[service] systems`
+(on the PC: `systems = ["windows"]`, then `runshed restart`).
 
 ### Updating
 
@@ -178,9 +197,9 @@ install and start again.
 | Command | Flags | What it does |
 |---|---|---|
 | `runshed init` | `--join`: another computer, using the App one of yours made | `setup`, `app`, `start` and `test`, asking for the rights it needs. Run again after the reboot, or to pick up where it stopped |
-| `runshed setup` | | What this computer needs: Windows Sandbox and the tools, the Linux template, Tart and the macOS base VM |
+| `runshed setup` | | What this computer needs: Windows Sandbox and the tools; the Linux template (on a Linux computer, KVM, the `kvm` group and lingering first); Tart and the macOS base VM |
 | `runshed app` | `--app-id ID --key PEM`: store an App you have, with this computer's key. `--name NAME`: the new App's name (default `[github] app_name`) | Creates runshed's GitHub App in your browser |
-| `runshed start` | | Starts the service, and at every sign-in (a scheduled task on Windows, a LaunchAgent on a Mac) |
+| `runshed start` | | Starts the service, and at every sign-in (a scheduled task on Windows, a LaunchAgent on a Mac) or boot (a systemd user service on Linux) |
 | `runshed stop` | | Stops it: heartbeat off (jobs go to GitHub's runners), its VMs deleted |
 | `runshed restart` | | `stop`, then `start`, after changing a setting. A service that couldn't start again keeps running |
 | `runshed status` | `--json`: for scripts (below) | The service, its heartbeat, the repos it serves and its VMs |
@@ -195,14 +214,15 @@ and `FAIL` lines); `runshed --version` prints the version.
 **Exit codes:** 0 when everything passed, 1 when something failed (a `FAIL` line says what), 2 for a usage mistake,
 130 when stopped with Ctrl+C.
 
-**`status --json`** has `running`; `phase` (while running: `starting` until its first pass over the repos ends,
-then `serving`; else `null`); `task` (the scheduled task's or LaunchAgent's state) and `service` (which of the two);
-`heartbeat_seconds_ago`; `stale_seconds` (older than this, jobs go to GitHub's runners); `systems`; `repos` (served
-now); `repos_filter` (`[github] repos`; empty: all); `fallback` (each system's setting); `ready` (each system: `null`,
-or why it isn't); `slots` (each VM: `name`, `phase`, `repo`); and `log`.
+**`status --json`** has `running`; `phase` (while running: `starting` until its first pass over the repos ends, then
+`serving`; else `null`); `task` (the state of the scheduled task, LaunchAgent or systemd service) and `service`
+(which of the three); `heartbeat_seconds_ago`; `stale_seconds` (older than this, jobs go to GitHub's runners);
+`systems`; `repos` (served now); `repos_filter` (`[github] repos`; empty: all); `fallback` (each system's setting);
+`ready` (each system: `null`, or why it isn't); `slots` (each VM: `name`, `phase`, `repo`); and `log`.
 
 **Logs:** the service writes to `logs/serve.log` in the home folder, and its state (what `status` reads) to
-`state.json` beside it. On a Mac, what launchd itself sees (a crash) goes to `launchd.log` there.
+`state.json` beside it. On a Mac, what launchd itself sees (a crash) goes to `launchd.log` there; on Linux, what
+systemd sees is in its journal (`journalctl --user -u runshed`).
 
 ## Settings
 
@@ -229,7 +249,7 @@ stay in the defaults: your settings can't change them.
 | `[github] repos` | empty: all | narrows the private repos the App is installed on to these, for a computer that should serve only some |
 | `[github] probe_repo` | empty | where the probe workflow is, for `test --workflow` |
 | `[github] app_name` | runshed | the name `app` offers for a new App |
-| `[service] systems` | empty: all it can | the systems this computer serves (`windows`, `linux` on Windows; `macos` on a Mac) |
+| `[service] systems` | empty: all it can | the systems this computer serves (`windows`, `linux` on Windows; `macos` on a Mac; `linux` on Linux) |
 | `[service] poll_seconds` | 15 | how often it looks for queued jobs |
 | `[service] heartbeat_seconds` | 60 | how often it writes the heartbeat (below) |
 | `[service] job_timeout_minutes` | 120 | a longer job's VM is deleted |

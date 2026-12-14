@@ -5,19 +5,28 @@ with Docker inside), where payload/linux/build.sh adds the runner and what GitHu
 image lacks; sbx template save keeps it. Each job's sandbox is made from it in about 5 seconds, with no host folder.
 
 Its network is sbx's policy, enforced outside the VM: what sbx's global rules allow (GitHub, package registries),
-nothing else, so never the PC, the home network or the tailnet. That's why the job may run as a user with sudo, as on
+nothing else, so never the host, the home network or the tailnet. That's why the job may run as a user with sudo, as on
 GitHub's runners. runshed adds no rule of its own. A secret set for every sandbox would reach jobs, so Linux jobs
 don't run while one exists.
 
 sbx stops a sandbox once nothing is attached to it, so the runner runs attached (sbx exec) until its job is done.
+
+The host is the Windows PC or a Linux computer. On Linux, sbx needs KVM and you in the kvm group, and the service
+runs without anyone signed in (lingering); LinuxHost checks those, and setup asks sudo for what's missing.
 """
 
 from __future__ import annotations
 
+import getpass
 import hashlib
 import json
+import os
+import platform as platform_module
 import re
+from collections.abc import Callable
+from dataclasses import dataclass, field
 from importlib.resources import files
+from pathlib import Path
 from typing import Any
 
 from ._errors import CommandFailed, NotRunning, RunshedError
@@ -30,6 +39,10 @@ REGISTRY = "docker.io/library/"  # where sbx keeps saved templates
 RUNNER = "/home/agent/actions-runner/run.sh"
 BUILD_SECONDS = 1800
 _JIT = re.compile(r"[A-Za-z0-9+/=]+")
+NO_POLICY = ("sbx's global network policy isn't set up: run sbx policy init balanced (what Linux jobs may reach: "
+             "GitHub, package registries; runshed never sets sbx's rules)")
+X64 = ("x86_64", "amd64")   # the runner's pin is the x64 build
+KVM = Path("/dev/kvm")
 
 
 def build_script() -> str:
@@ -58,12 +71,51 @@ def _json(done: Completed, what: str) -> Any:
         raise RunshedError(f"{what} didn't give JSON: {done.stdout.strip()[:200]}") from None
 
 
+def _can_open(path: Path) -> bool:
+    return os.access(path, os.R_OK | os.W_OK)
+
+
+@dataclass
+class LinuxHost:
+    """The Linux computer that serves Linux jobs (on Windows there is none: Windows Sandbox and sbx need no more)."""
+
+    runner: Runner
+    user: str = field(default_factory=getpass.getuser)
+    machine: str = field(default_factory=platform_module.machine)
+    kvm: Path = KVM
+    can_open: Callable[[Path], bool] = _can_open
+
+    def in_kvm_group(self) -> bool:
+        """Whether you are in the kvm group, as the group list says (a session started before you joined isn't)."""
+        done = self.runner.run(["id", "-nG", self.user], check=False, timeout=30)
+        return "kvm" in done.stdout.split()
+
+    def lingers(self) -> bool:
+        """Whether systemd starts your services at boot, without anyone signed in."""
+        done = self.runner.run(["loginctl", "show-user", self.user, "--property=Linger", "--value"], check=False,
+                               timeout=30)
+        return done.ok and done.stdout.strip() == "yes"
+
+    def problem(self) -> str | None:
+        """What keeps sbx's sandboxes from starting here, or None."""
+        if self.machine.lower() not in X64:
+            return f"runshed serves Linux jobs on x64 computers only, and this one is {self.machine}"
+        if not self.kvm.exists():
+            return ("there is no KVM (/dev/kvm): turn on virtualization (Intel VT-x or AMD-V) in the computer's "
+                    "firmware settings, or nested virtualization when this is a VM")
+        if not self.can_open(self.kvm):
+            return ("this session can't open /dev/kvm: runshed setup adds you to the kvm group, then reboot (signing "
+                    "out isn't enough while lingering keeps your services running)")
+        return None
+
+
 class SbxLinux:
     system = System.LINUX
 
-    def __init__(self, runner: Runner, linux: LinuxSettings) -> None:
+    def __init__(self, runner: Runner, linux: LinuxSettings, host: LinuxHost | None = None) -> None:
         self._runner = runner
         self._linux = linux
+        self.host = host   # a Linux computer's checks; None on Windows
 
     def _sbx(self, *args: str, timeout: float = 120, check: bool = True, input: str | None = None) -> Completed:
         return self._runner.run(["sbx", *args], timeout=timeout, check=check, input=input)
@@ -95,13 +147,24 @@ class SbxLinux:
                         found.append(str(s.get("name") or s.get("env") or "?"))
         return found
 
-    def ready(self) -> str | None:
+    def sbx_problem(self) -> str | None:
+        """Whether sbx is installed and signed in: None when it is."""
         try:
             self._sbx("ls", timeout=60)
         except NotRunning:
             return "sbx isn't installed (install Docker Sandboxes, then run sbx login)"
         except CommandFailed as e:
             return f"sbx ls failed (run sbx login?): {e.output.strip()[:200]}"
+        done = self._sbx("policy", "ls", check=False, timeout=60)
+        if "not been initialized" in done.stdout + done.stderr:
+            return NO_POLICY
+        return None
+
+    def ready(self) -> str | None:
+        if self.host is not None and (why := self.host.problem()) is not None:
+            return why
+        if (why := self.sbx_problem()) is not None:
+            return why
         secrets = self.global_secrets()
         if secrets:
             return (f"sbx has secrets for every sandbox ({', '.join(secrets)}), which jobs would get: scope them to "
@@ -181,9 +244,52 @@ class SbxLinux:
         self._sbx("rm", "-f", handle, check=False, timeout=300)
 
 
-def setup(linux: SbxLinux, report: Report) -> bool:
-    """The template built for the current pins. Returns False: no reboot is needed."""
+def host_setup(host: LinuxHost, report: Report, *, elevate: bool = False) -> bool:
+    """A Linux computer made ready for sbx and the service: x64 with KVM, you in the kvm group, and lingering on.
+    elevate: run what needs sudo (which asks for your password) instead of saying what to run. Returns True when you
+    were added to the kvm group: a reboot gives your sessions and services the group."""
+    report.section("This Linux computer")
+    if host.machine.lower() not in X64:
+        raise RunshedError(f"runshed serves Linux jobs on x64 computers only, and this one is {host.machine}")
+    if not host.kvm.exists():
+        raise RunshedError(host.problem() or "there is no KVM (/dev/kvm)")
+    report.good("x64, with KVM")
+    commands: list[tuple[list[str], str]] = []
+    joined = host.in_kvm_group()
+    if not joined:
+        commands.append((["sudo", "usermod", "-aG", "kvm", host.user], "added you to the kvm group, which sbx needs"))
+    lingering = host.lingers()
+    if not lingering:
+        commands.append((["sudo", "loginctl", "enable-linger", host.user],
+                         "lingering on: the service runs from boot, without anyone signed in"))
+    if commands and not elevate:
+        raise RunshedError(f"run {' && '.join(' '.join(c) for c, _ in commands)}, then "
+                           f"{'reboot and ' if not joined else ''}run runshed setup again")
+    if commands:
+        report.say("sudo asks for your password")
+    for command, said in commands:
+        if host.runner.interactive(command) != 0:
+            raise RunshedError(f"{' '.join(command[:3])} ... failed")
+        report.good(said)
+    if joined and host.can_open(host.kvm):
+        report.good("you're in the kvm group")
+    if lingering:
+        report.good("lingering is on: the service runs from boot, without anyone signed in")
+    if not host.can_open(host.kvm):
+        report.warn("you're in the kvm group, but this session started before: reboot (signing out isn't enough "
+                    "while lingering keeps your services running), then run this again")
+        return True
+    return False
+
+
+def setup(linux: SbxLinux, report: Report, *, elevate: bool = False) -> bool:
+    """On a Linux computer, its checks first (host_setup); then the template built for the current pins. Returns
+    True when a reboot is needed before the rest."""
+    if linux.host is not None and host_setup(linux.host, report, elevate=elevate):
+        return True
     report.section("Linux template (sbx)")
+    if (why := linux.sbx_problem()) is not None and (linux.host is not None or why == NO_POLICY):
+        raise RunshedError(why)
     try:
         linux.build(report)
     except NotRunning:

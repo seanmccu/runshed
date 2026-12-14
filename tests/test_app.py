@@ -152,12 +152,12 @@ def test_setup_elevate_on_a_mac_runs_the_sudo_commands_for_softnet(tmp_path: Pat
 
 def test_setup_needs_a_system_to_serve(tmp_path: Path) -> None:
     with pytest.raises(RunshedError, match="serves no system"):
-        make(tmp_path, settings=make_settings(platform="linux"), platform="linux").setup(Report())
+        make(tmp_path, settings=make_settings(platform="freebsd14"), platform="freebsd14").setup(Report())
 
 
 def test_no_service_where_runshed_runs_no_jobs(tmp_path: Path) -> None:
-    with pytest.raises(RunshedError, match="on Windows and macOS only"):
-        make(tmp_path, settings=make_settings(platform="linux"), platform="linux").start(Report())
+    with pytest.raises(RunshedError, match="on Windows, macOS and Linux only"):
+        make(tmp_path, settings=make_settings(platform="freebsd14"), platform="freebsd14").start(Report())
 
 
 def test_start_on_a_mac_loads_the_launch_agent(tmp_path: Path, pem: str, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -176,6 +176,37 @@ def test_start_on_a_mac_loads_the_launch_agent(tmp_path: Path, pem: str, monkeyp
     assert ("launchctl", "bootstrap", f"gui/{_uid()}", str(plist)) in vms.runner.calls
     assert texts(report, Level.OK) == ["serving macos jobs of 2 repos (LaunchAgent runshed, at your sign-in)"]
     assert app.status()["service"] == "LaunchAgent"
+
+
+def test_on_linux_start_runs_a_systemd_service_and_test_checks_lingering(
+        tmp_path: Path, pem: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    from runshed._linux import LinuxHost, SbxLinux
+    _github.store(tmp_path, 5, pem)
+    settings = make_settings(platform="linux")
+    tag = template_tag(settings.linux)
+    runner = (FakeRunner()
+              .on(["sbx", "template", "ls"], done(json.dumps([{"repository": "docker.io/library/runshed-linux",
+                                                                "tag": tag.split(":")[1]}])))
+              .on(["sbx", "secret", "ls"], done(json.dumps({"secrets": []})))
+              .on(["systemctl", "--user", "show"], done("LoadState=not-found\n"))
+              .on(["loginctl", "show-user"], done("no\n")))
+    device = tmp_path / "kvm"
+    device.write_text("", encoding="utf-8")
+    host = LinuxHost(runner, user="me", machine="x86_64", kvm=device, can_open=lambda path: True)
+    clock = Clock()
+    app = make(tmp_path, runner, probe_http(), settings=settings, platform="linux", clock=clock)
+    monkeypatch.setattr(app, "linux", lambda: SbxLinux(runner, settings.linux, host))
+    clock.on_sleep.append(lambda: _service.write_state(tmp_path, {"running": True, "updated": clock.now,
+                                                                  "serve": ["linux"], "repos": ["me/one", "me/two"]}))
+    report = Report()
+    app.start(report)
+    assert texts(report, Level.OK) == ["serving linux jobs of 2 repos (systemd user service runshed, at boot)"]
+    assert (tmp_path / "home" / ".config" / "systemd" / "user" / "runshed.service").is_file()
+    assert ("systemctl", "--user", "start", "runshed.service") in runner.calls
+    report = Report()
+    app.test(report, probe=False)
+    assert "linux sandboxes can start" in texts(report, Level.OK)
+    assert [t for t in texts(report, Level.FAIL) if t.startswith("lingering is off")]
 
 
 def _uid() -> int:

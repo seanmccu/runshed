@@ -65,11 +65,14 @@ class System(StrEnum):
 
 
 def can_serve(platform: str = sys.platform) -> tuple[System, ...]:
-    """The systems this computer can run jobs for: Windows and Linux (in sbx) on Windows, macOS (in Tart) on a Mac."""
+    """The systems this computer can run jobs for: Windows and Linux (in sbx) on Windows, macOS (in Tart) on a Mac,
+    Linux (in sbx) on Linux."""
     if platform == "win32":
         return (System.WINDOWS, System.LINUX)
     if platform == "darwin":
         return (System.MACOS,)
+    if platform.startswith("linux"):
+        return (System.LINUX,)
     return ()
 
 

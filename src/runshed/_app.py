@@ -98,32 +98,34 @@ class Runshed:
         return found
 
     def linux(self) -> SbxLinux:
-        return SbxLinux(self._runner, self.settings.linux)
+        host = _linux.LinuxHost(self._runner) if self._platform.startswith("linux") else None
+        return SbxLinux(self._runner, self.settings.linux, host)
 
     def macos(self) -> TartMacos:
         return TartMacos(self._runner, self.data_dir, self.settings.macos, sleep=self._sleep)
 
     def _service(self) -> _service.Service:
         if self._task is None:
-            raise RunshedError("runshed runs as a service on Windows and macOS only")
+            raise RunshedError("runshed runs as a service on Windows, macOS and Linux only")
         return self._task
 
     # ---- setup ----
 
     def setup(self, report: Report, *, elevate: bool = False, keep_going: bool = False) -> bool:
         """What this computer needs for the systems it serves: for Windows, Windows Sandbox turned on (elevated, then
-        a reboot) and the tools downloaded; for Linux, the sbx template built; for macOS, Tart and softnet downloaded
-        and the base VM built. Returns True when a reboot is needed before the rest.
-        elevate: ask for the rights a step needs (Windows' permission prompt; sudo on a Mac, which asks for the
-        password) instead of saying what to run. keep_going: a system that can't be set up is reported and the
+        a reboot) and the tools downloaded; for Linux, the sbx template built (on a Linux computer, after KVM, the kvm
+        group and lingering); for macOS, Tart and softnet downloaded and the base VM built. Returns True when a
+        reboot is needed before the rest.
+        elevate: ask for the rights a step needs (Windows' permission prompt; sudo on a Mac or Linux, which asks for
+        the password) instead of saying what to run. keep_going: a system that can't be set up is reported and the
         others are set up all the same (its jobs go to GitHub's runners)."""
         if not self.settings.serve:
             raise RunshedError("this computer serves no system: runshed runs Windows and Linux jobs on Windows, "
-                                 "macOS jobs on a Mac")
+                                 "macOS jobs on a Mac, Linux jobs on an x64 Linux computer")
         steps: list[tuple[System, Callable[[Report, bool], bool]]] = [
             (System.WINDOWS, lambda report, elevate: _windows.setup(
                 self._runner, self._http, self.data_dir, self.settings.windows, report, elevate=elevate)),
-            (System.LINUX, lambda report, elevate: _linux.setup(self.linux(), report)),
+            (System.LINUX, lambda report, elevate: _linux.setup(self.linux(), report, elevate=elevate)),
             (System.MACOS, lambda report, elevate: _macos.setup(
                 self._runner, self._http, self.data_dir, self.macos(), report, elevate=elevate))]
         for system, step in steps:
@@ -284,7 +286,7 @@ class Runshed:
             if state and state.get("running") and float(state.get("updated", 0)) >= since:
                 repos = state.get("repos", [])
                 report.good(f"serving {', '.join(state.get('serve', []))} jobs of {len(repos)} repos "
-                            f"({task.kind} {_service.TASK}, at your sign-in)")
+                            f"({task.kind} {_service.TASK}, {task.when})")
                 if not repos:
                     report.warn("no repos to serve yet: install the App on your private repos (runshed test says "
                                 "where)")
@@ -395,6 +397,13 @@ class Runshed:
                 report.good(f"{system} sandboxes can start")
             else:
                 report.bad(f"{system}: {why}")
+        host = self.linux().host if System.LINUX in self.settings.serve else None
+        if host is not None:
+            if host.lingers():
+                report.good("lingering is on: the service starts at boot, without anyone signed in")
+            else:
+                report.bad(f"lingering is off, so the service runs only while you're signed in: sudo loginctl "
+                           f"enable-linger {host.user} (runshed setup does it)")
         status = self.status()
         if status["running"]:
             beat = status["heartbeat_seconds_ago"]

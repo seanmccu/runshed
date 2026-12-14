@@ -23,8 +23,10 @@ def test_the_defaults_load_and_serve_windows_and_linux_on_windows() -> None:
     assert s.defaults == DEFAULTS and s.config is None
 
 
-def test_a_mac_serves_macos_and_elsewhere_nothing() -> None:
-    assert can_serve("linux") == ()
+def test_a_mac_serves_macos_linux_serves_linux_and_elsewhere_nothing() -> None:
+    assert can_serve("linux") == (System.LINUX,)
+    assert make_settings(platform="linux").serve == (System.LINUX,)
+    assert can_serve("freebsd14") == ()
     s = make_settings(platform="darwin")
     assert s.serve == (System.MACOS,)
     assert s.max(System.MACOS) == 1 and s.warm(System.MACOS) == 0
