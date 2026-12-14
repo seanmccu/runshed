@@ -20,6 +20,7 @@ from runshed._runner import Completed
 from runshed._settings import MacosSettings, Tool
 
 MACOS = make_settings(platform="darwin").macos
+PUBLIC = ("93.184.215.14",)
 BASE = base_name(MACOS)
 
 
@@ -222,7 +223,7 @@ def test_an_old_vm_that_cant_be_removed_is_a_warning(tmp_path: Path, monkeypatch
 
 def test_each_job_gets_a_clone_of_the_base_vm_and_the_runner_runs_attached(tmp_path: Path) -> None:
     vms = Vms(tmp_path, [BASE])
-    macos = TartMacos(vms.runner, tmp_path, MACOS, spawn=vms.spawn, sleep=lambda _: None)
+    macos = TartMacos(vms.runner, tmp_path, MACOS, public=lambda: PUBLIC, spawn=vms.spawn, sleep=lambda _: None)
     name = "runshed-air-macos-abc"
     assert macos.boot(name) == name
     assert vms.calls("clone") == [("clone", BASE, name)]
@@ -237,11 +238,33 @@ def test_each_job_gets_a_clone_of_the_base_vm_and_the_runner_runs_attached(tmp_p
 
 def test_the_vm_runs_without_graphics_audio_clipboard_or_private_networks(tmp_path: Path) -> None:
     vms = Vms(tmp_path, [BASE])
-    macos = TartMacos(vms.runner, tmp_path, MACOS, spawn=vms.spawn, sleep=lambda _: None)
+    macos = TartMacos(vms.runner, tmp_path, MACOS, public=lambda: PUBLIC, spawn=vms.spawn, sleep=lambda _: None)
     macos.boot("vm")
     macos.destroy("vm")
     assert vms.calls("run") == [("run", "vm", "--no-graphics", "--no-audio", "--no-clipboard",
-                                 f"--net-softnet-block={','.join(BLOCKED)}")]
+                                 f"--net-softnet-block={','.join(BLOCKED)},93.184.215.14/32")]
+
+
+def test_no_vm_starts_without_the_public_address(tmp_path: Path) -> None:
+    vms = Vms(tmp_path, [BASE])
+    with pytest.raises(RunshedError, match="public address"):
+        TartMacos(vms.runner, tmp_path, MACOS, spawn=vms.spawn, sleep=lambda _: None).boot("vm")
+    assert vms.calls("clone") == [] and vms.local == [BASE]
+
+
+def test_a_warm_vm_is_replaced_when_the_public_address_changed(tmp_path: Path) -> None:
+    vms = Vms(tmp_path, [BASE])
+    public = [("93.184.215.14",)]
+    macos = TartMacos(vms.runner, tmp_path, MACOS, public=lambda: public[0], spawn=vms.spawn, sleep=lambda _: None)
+    macos.boot("vm")
+    assert macos.run("vm", "abc", 600) == 0
+    assert len(vms.calls("clone")) == 1
+    public[0] = ("93.184.215.99",)
+    assert macos.run("vm", "abc", 600) == 0
+    assert len(vms.calls("clone")) == 2 and ("delete", "vm") in vms.calls("delete")
+    assert vms.calls("exec")[-1][-2:] == ("--jitconfig", "abc")
+    macos.destroy("vm")   # tart run's thread runs now (Vms.spawn)
+    assert [call[-1].rsplit(",", 1)[-1] for call in vms.calls("run")] == ["93.184.215.14/32", "93.184.215.99/32"]
 
 
 def test_a_guest_agent_check_that_times_out_is_tried_again(tmp_path: Path) -> None:
@@ -254,19 +277,20 @@ def test_a_guest_agent_check_that_times_out_is_tried_again(tmp_path: Path) -> No
         return answer
 
     vms = Vms(tmp_path, [BASE]).on("exec", agent)
-    macos = TartMacos(vms.runner, tmp_path, MACOS, spawn=vms.spawn, sleep=lambda _: None)
+    macos = TartMacos(vms.runner, tmp_path, MACOS, public=lambda: PUBLIC, spawn=vms.spawn, sleep=lambda _: None)
     assert macos.boot("vm") == "vm"
     assert vms.calls("exec") == [("exec", "vm", "true")] * 3
 
 
 def test_a_vm_that_stops_while_starting_or_doesnt_answer_is_deleted(tmp_path: Path) -> None:
     vms = Vms(tmp_path, [BASE]).on("run", done("", 1, "softnet: not setuid")).on("exec", done("", 1))
-    macos = TartMacos(vms.runner, tmp_path, MACOS, sleep=lambda _: None, spawn=lambda work: work())
+    macos = TartMacos(vms.runner, tmp_path, MACOS, public=lambda: PUBLIC, sleep=lambda _: None,
+                      spawn=lambda work: work())
     with pytest.raises(RunshedError, match="stopped while starting: softnet: not setuid"):
         macos.boot("vm")
     assert vms.local == [BASE]
     clock = iter(range(0, 10_000, 100))
-    macos = TartMacos(vms.runner, tmp_path, MACOS, sleep=lambda _: None, spawn=vms.spawn,
+    macos = TartMacos(vms.runner, tmp_path, MACOS, public=lambda: PUBLIC, sleep=lambda _: None, spawn=vms.spawn,
                       clock=lambda: float(next(clock)))
     with pytest.raises(RunshedError, match="didn't answer within 300 s"):
         macos.boot("vm")
@@ -276,20 +300,25 @@ def test_a_vm_that_stops_while_starting_or_doesnt_answer_is_deleted(tmp_path: Pa
 def test_run_refuses_an_odd_jit_config_and_reports_a_timeout(tmp_path: Path) -> None:
     with pytest.raises(RunshedError, match="characters"):
         TartMacos(FakeRunner(), tmp_path, MACOS).run("x", "abc; rm -rf /", 600)
-    vms = Vms(tmp_path).on("exec", CommandFailed(["tart"], -1, "timed out"))
+    vms = Vms(tmp_path, [BASE])
+    macos = TartMacos(vms.runner, tmp_path, MACOS, public=lambda: PUBLIC, spawn=vms.spawn, sleep=lambda _: None)
+    macos.boot("x")
+    vms.on("exec", CommandFailed(["tart"], -1, "timed out"), "x", *_macos.LOGIN_SHELL)
     with pytest.raises(RunshedError, match="ran over 10 minutes"):
-        TartMacos(vms.runner, tmp_path, MACOS).run("x", "abc", 600)
-    vms = Vms(tmp_path).on("exec", done("", 3))
-    assert TartMacos(vms.runner, tmp_path, MACOS).run("x", "abc", 600) == 3
+        macos.run("x", "abc", 600)
+    vms.on("exec", done("", 3), "x", *_macos.LOGIN_SHELL)
+    assert macos.run("x", "abc", 600) == 3
 
 
 def test_probe_pipes_the_checks_into_the_vm_in_a_login_shell(tmp_path: Path) -> None:
     from runshed._macos import LOGIN_SHELL, probe_script
     mac = TartMacos(FakeRunner(), tmp_path, MACOS)
     fake = FakeRunner().on([str(mac.tart), "exec"], done("ok: a VM (macOS 15.5)\nok: no IPv6 beyond the link\n"))
-    found = TartMacos(fake, tmp_path, MACOS).probe("runshed-mac-test-abc", 600, 50123)
+    found = TartMacos(fake, tmp_path, MACOS).probe("runshed-mac-test-abc", 600, 50123, ["93.184.215.14:443"])
     assert fake.calls[-1] == (str(mac.tart), "exec", "-i", "runshed-mac-test-abc", *LOGIN_SHELL, "bash", "-s", "--",
-                              "50123")
+                              "50123", "93.184.215.14:443")
+    with pytest.raises(RunshedError, match="not address:port"):
+        TartMacos(fake, tmp_path, MACOS).probe("x", 600, 50123, ["93.184.215.14:443 x"])
     assert found == [(True, "a VM (macOS 15.5)"), (True, "no IPv6 beyond the link")]
     assert "\r" not in probe_script() and "kern.hv_vmm_present" in probe_script()
     timed_out = FakeRunner().on([str(mac.tart), "exec"], CommandFailed(["tart"], -1, "timed out"))

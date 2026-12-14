@@ -13,7 +13,7 @@ import queue
 import secrets
 import threading
 import time
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
@@ -47,9 +47,11 @@ class Backend(Protocol):
         starting it failed (the job's own result is on GitHub)."""
         ...
 
-    def probe(self, handle: str, timeout: float, port: int) -> list[Check]:
+    def probe(self, handle: str, timeout: float, port: int, public: Sequence[str] = ()) -> list[Check]:
         """runshed test's checks in the VM, as a job's user would run them: what it can and can't reach. port:
-        runshed test's listener on this computer (_listener), which the VM tries and mustn't reach."""
+        runshed test's listener on this computer (_listener), which the VM tries and mustn't reach. public: this
+        computer's public address's ports that answered from here (address:port, _public), which it mustn't reach
+        either."""
         ...
 
     def destroy(self, handle: str) -> None:

@@ -1,24 +1,28 @@
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
 from fakes import FakeRunner, done, missing
 
 from runshed._errors import CommandFailed, RunshedError
+from runshed._public import missing as no_lookup
 from runshed._windows import WindowsSandbox, config_xml
 
 ID = "0b7f6c2e-1111-2222-3333-444455556666"
+PUBLIC = ("93.184.215.14", "93.184.215.15")
 
 
-def sandbox(runner: FakeRunner, tools: Path | None = Path(r"C:\data\tools"), clock: list[float] | None = None
-            ) -> WindowsSandbox:
+def sandbox(runner: FakeRunner, tools: Path | None = Path(r"C:\data\tools"), clock: list[float] | None = None,
+            public: Callable[[], tuple[str, ...]] = lambda: PUBLIC) -> WindowsSandbox:
     t = clock or [0.0]
 
     def sleep(seconds: float) -> None:
         t[0] += seconds
 
-    return WindowsSandbox(runner, lambda: tools, 4096, ("1.1.1.1", "8.8.8.8"), sleep=sleep, clock=lambda: t[0])
+    return WindowsSandbox(runner, lambda: tools, 4096, ("1.1.1.1", "8.8.8.8"), public=public, sleep=sleep,
+                          clock=lambda: t[0])
 
 
 def test_the_config_maps_only_the_tools_read_only_and_turns_off_the_rest() -> None:
@@ -66,7 +70,17 @@ def test_run_starts_the_bootstrap_as_system_and_returns_its_exit_code() -> None:
     assert sandbox(runner).run(ID, "abc+/=", 600) == 7
     call = runner.calls[0]
     assert call[:4] == ("wsb", "exec", "--id", ID) and call[-3:] == ("--run-as", "System", "--raw")
-    assert r"-File C:\ci-tools\bootstrap.ps1 -JitConfig abc+/= -Dns 1.1.1.1,8.8.8.8" in call[5]
+    assert (r"-File C:\ci-tools\bootstrap.ps1 -Dns 1.1.1.1,8.8.8.8 -Block 93.184.215.14,93.184.215.15 "
+            "-JitConfig abc+/=") in call[5]
+
+
+def test_no_job_runs_without_the_public_address() -> None:
+    runner = FakeRunner()
+    with pytest.raises(RunshedError, match="public address"):
+        sandbox(runner, public=no_lookup).run(ID, "abc", 600)
+    assert runner.calls == []
+    found = sandbox(runner, public=no_lookup).probe(ID, 600, 50123)
+    assert len(found) == 1 and not found[0][0] and "public address" in found[0][1] and runner.calls == []
 
 
 def test_run_reports_a_bootstrap_that_didnt_start_or_an_odd_answer() -> None:
@@ -95,10 +109,13 @@ def test_destroy_stops_it() -> None:
 def test_probe_runs_the_checks_through_the_bootstrap_and_reads_their_bits() -> None:
     from runshed._windows import PROBE_CHECKS
     fake = FakeRunner().on(["wsb", "exec"], done('{"ExitCode": 69}'))   # 64 + 1 + 4
-    found = sandbox(fake).probe(ID, 600, 50123)
+    found = sandbox(fake).probe(ID, 600, 50123, ["93.184.215.14:443", "93.184.215.14:22"])
     assert fake.calls[-1] == ("wsb", "exec", "--id", ID, "--command",
                               r"powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\ci-tools\bootstrap.ps1 "
-                              "-Probe -Dns 1.1.1.1,8.8.8.8", "--run-as", "System", "--raw")
+                              "-Dns 1.1.1.1,8.8.8.8 -Block 93.184.215.14,93.184.215.15 -Probe "
+                              "-PublicPorts 93.184.215.14:443,93.184.215.14:22", "--run-as", "System", "--raw")
+    with pytest.raises(RunshedError, match="not address:port"):
+        sandbox(fake).probe(ID, 600, 50123, ["1.2.3.4:443; calc"])
     assert [ok for ok, _ in found] == [False, True, False, True, True]
     assert [text for _, text in found] == [text for _, text in PROBE_CHECKS]
     found = sandbox(FakeRunner().on(["wsb", "exec"], done('{"ExitCode": 96}'))).probe(ID, 600, 50123)   # 64 + 32

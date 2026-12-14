@@ -15,7 +15,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from . import _github, _linux, _macos, _pin, _power, _repos, _service, _tools, _windows
+from . import _github, _linux, _macos, _pin, _power, _public, _repos, _service, _tools, _windows
 from ._errors import GitHubError, NotRunning, RunshedError, SettingsError
 from ._fleet import Backend, Fleet
 from ._github import AppInfo, GitHub
@@ -67,7 +67,8 @@ class Runshed:
     def __init__(self, settings: Settings, runner: Runner, http: Http, data_dir: Path, *,
                  platform: str = sys.platform, clock: Callable[[], float] = time.time,
                  sleep: Callable[[float], None] = time.sleep, power: _power.Power | None = None,
-                 home: Path | None = None) -> None:
+                 home: Path | None = None,
+                 answering: Callable[[Sequence[str]], list[str]] = _public.answering) -> None:
         self.settings = settings
         self._runner = runner
         self._http = http
@@ -77,11 +78,16 @@ class Runshed:
         self._sleep = sleep
         self._task = _service.service_for(platform, runner, data_dir, home)
         self._power = power
+        self._answering = answering
     # ---- pieces ----
 
     def github(self) -> GitHub:
         """GitHub, through each App stored here: one per account whose repos it serves."""
         return GitHub(self._http, _github.stored(self.data_dir), clock=self._clock)
+
+    def public(self) -> tuple[str, ...]:
+        """This computer's public addresses, which every VM is kept from (_public)."""
+        return _public.addresses(self._http)
 
     def tools(self) -> Path | None:
         return _tools.ready(self.data_dir, self.settings.windows)
@@ -90,7 +96,8 @@ class Runshed:
         w = self.settings.windows
         found: dict[System, Backend] = {}
         if System.WINDOWS in self.settings.serve:
-            found[System.WINDOWS] = WindowsSandbox(self._runner, self.tools, w.memory_mb, w.dns, sleep=self._sleep)
+            found[System.WINDOWS] = WindowsSandbox(self._runner, self.tools, w.memory_mb, w.dns, public=self.public,
+                                                   sleep=self._sleep)
         if System.LINUX in self.settings.serve:
             found[System.LINUX] = self.linux()
         if System.MACOS in self.settings.serve:
@@ -102,7 +109,7 @@ class Runshed:
         return SbxLinux(self._runner, self.settings.linux, host)
 
     def macos(self) -> TartMacos:
-        return TartMacos(self._runner, self.data_dir, self.settings.macos, sleep=self._sleep)
+        return TartMacos(self._runner, self.data_dir, self.settings.macos, public=self.public, sleep=self._sleep)
 
     def _service(self) -> _service.Service:
         if self._task is None:
@@ -423,12 +430,31 @@ class Runshed:
         """A fresh VM on each system this computer serves, with the checks a job would run in it, then deleted:
         no repo, no runner, no workflow. A system that isn't ready was already reported."""
         report.section("A fresh VM on each system")
+        public = self._public_ports(report)
         with HostListener() as listener:
             for system, backend in self.backends().items():
                 if backend.ready() is None:
-                    self._check_vm(report, system, backend, listener)
+                    self._check_vm(report, system, backend, listener, public)
 
-    def _check_vm(self, report: Report, system: System, backend: Backend, listener: HostListener) -> None:
+    def _public_ports(self, report: Report) -> list[str]:
+        """This computer's public address, which every VM is kept from, and its ports that answer from here, as
+        address:port: a router's NAT loopback would send a VM's connection to them home (_public)."""
+        try:
+            found = self.public()
+        except RunshedError as e:
+            report.bad(f"{e}: no Windows or macOS job runs until it can be")
+            return []
+        answered = self._answering(found)
+        if answered:
+            report.good(f"the public address {', '.join(found)} answers from here on {', '.join(answered)}: each VM "
+                        "tries them")
+        else:
+            report.good(f"the public address {', '.join(found)} answers from here on none of the ports tried, so the "
+                        "check that a VM can't reach it proves less")
+        return answered
+
+    def _check_vm(self, report: Report, system: System, backend: Backend, listener: HostListener,
+                  public: Sequence[str] = ()) -> None:
         started = self._clock()
         try:
             handle = backend.boot(f"runshed-{host_name()}-test-{secrets.token_hex(3)}")
@@ -437,7 +463,7 @@ class Runshed:
             return
         listener.take()
         try:
-            found = backend.probe(handle, VM_CHECK_SECONDS, listener.port)
+            found = backend.probe(handle, VM_CHECK_SECONDS, listener.port, public)
         except RunshedError as e:
             found = [(False, str(e))]
         finally:

@@ -25,7 +25,10 @@ Five rules follow (AGENTS.md has them as rules for changing the code):
   are. Always in a throwaway VM, with no Docker socket and no
   host folder but read-only tools.
 - **One job per VM, and one runner per job.** See the next section.
-- **No private networks.** A job reaches the internet, never the host, the home network or the tailnet.
+- **No private networks.** A job reaches the internet, never the host, the home network or the tailnet. Nor the
+  home's own public address (decided 2026-12-14): a router with NAT loopback sends a connection to it back in, to
+  the router itself or to a port forward that may trust it as a client on the home network. Windows and macOS VMs
+  get it blocked, looked up before each job, and no job runs when it can't be found.
 - **No secrets** but the job's own `GITHUB_TOKEN`. Each runner gets a just-in-time config (`POST
   /repos/{owner}/{repo}/actions/runners/generate-jitconfig`), good for one runner and one job, so no reusable
   registration token is ever in a VM. A repo's other secrets stay off the machine: only environment secrets,
@@ -71,9 +74,9 @@ its labels, `[self-hosted, runshed-<system>]`.
 
 | System | Isolated by | Network | The job's user |
 |---|---|---|---|
-| Windows | Windows Sandbox: a throwaway VM, gone when it stops | The internet; private addresses blocked by the sandbox's firewall | a standard user |
+| Windows | Windows Sandbox: a throwaway VM, gone when it stops | The internet; private addresses and the public address blocked by the sandbox's firewall | a standard user |
 | Linux | Docker Sandboxes (sbx): a microVM per job, from a template | What sbx's global policy allows, enforced by its proxy outside the VM | `sudo` |
-| macOS | Tart: a clone of a base VM per job, deleted afterwards | The internet; private addresses blocked by softnet, on the Mac | `admin`, with `sudo` |
+| macOS | Tart: a clone of a base VM per job, deleted afterwards | The internet; private addresses and the public address blocked by softnet, on the Mac | `admin`, with `sudo` |
 
 ### Windows
 
@@ -85,6 +88,11 @@ its labels, `[self-hosted, runshed-<system>]`.
   internet, minus private addresses. The stronger choice, a Hyper-V VM behind its own switch, needs its own Windows
   license.
 - **A scheduled task at sign-in** runs the service, because `wsb` needs a signed-in session.
+- **The public address** (decided 2026-12-14): blocking private ranges by address left the home's public address
+  open, which NAT loopback leads home. runshed looks it up on the host just before each job (two services; every
+  address either gives is blocked, so a wrong answer only blocks one more) and passes it to the bootstrap, which
+  blocks it with the private ranges. No answer, no job. An ISP that changes the address during a job leaves the new
+  one open until the next job; leases rarely change that fast.
 
 ### Linux: sbx, not WSL
 
@@ -111,6 +119,8 @@ enforced outside it, as agent sandboxes in sbx have, and doesn't touch WSL.
 - **softnet** carries the VM's network and drops private addresses, the Mac, the tailnet and link-local included.
   It filters by address only, with no list of allowed sites (checked 2026-12-12), so macOS jobs, like Windows jobs,
   reach the whole internet. It filters IPv4 only; the VMs get no IPv6 beyond their link, and the probe checks that.
+  Its list is set when a VM starts, so the Mac's public address is looked up then (as on Windows) and again when the
+  job comes: a warm VM started under an address that changed is replaced.
   It needs to be owned by root with the setuid bit, which the user sets with `sudo` (`runshed init` runs it).
 - **`admin` with `sudo`** (decided 2026-12-12: match GitHub): jobs run as the image's admin user,
   as on GitHub's macOS runners, so jobs that install with `sudo` or Homebrew work as they do there. It gives nothing

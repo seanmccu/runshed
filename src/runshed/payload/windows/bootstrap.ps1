@@ -1,15 +1,23 @@
 # Runs inside a fresh Windows Sandbox as SYSTEM (wsb exec --run-as System), started by runshed for one job.
-# It cuts the sandbox off from private networks, makes a standard user, and runs the GitHub Actions runner as that
-# user until its one job is done. It exits non-zero only when it failed itself: run.cmd exits 0 whatever the job did
-# (GitHub has the job's result), and starts the runner again after a self-update. With -Probe (runshed test) it runs
-# probe.ps1 as that user instead, and exits with its code. Windows PowerShell 5.1: the sandbox has nothing else.
+# It cuts the sandbox off from private networks and this computer's public address, makes a standard user, and runs
+# the GitHub Actions runner as that user until its one job is done. It exits non-zero only when it failed itself:
+# run.cmd exits 0 whatever the job did (GitHub has the job's result), and starts the runner again after a
+# self-update. With -Probe (runshed test) it runs probe.ps1 as that user instead, and exits with its code.
+# Windows PowerShell 5.1: the sandbox has nothing else.
+# -Block: this computer's public IPv4 addresses, looked up by runshed just before (_public.py). -PublicPorts (with
+# -Probe): those addresses' ports that answered from the host, as address:port, for probe.ps1 to try.
 param(
     [string]$JitConfig,
     [switch]$Probe,
-    [string]$Dns = '1.1.1.1,8.8.8.8'
+    [string]$Dns = '1.1.1.1,8.8.8.8',
+    [string]$Block = '',
+    [string]$PublicPorts = ''
 )
 $ErrorActionPreference = 'Stop'
 if (-not $Probe -and -not $JitConfig) { throw 'give -JitConfig, or -Probe' }
+if (-not $Block) { throw 'give -Block: the public addresses no job may reach' }
+$blocked = @($Block -split ',' | ForEach-Object { [System.Net.IPAddress]::Parse($_).ToString() })
+if ($PublicPorts -notmatch '^[0-9.:,]*$') { throw "-PublicPorts takes address:port, ...: $PublicPorts" }
 $tools = 'C:\ci-tools'
 $runnerDir = 'C:\actions-runner'
 $user = 'runner'
@@ -39,6 +47,10 @@ Clear-DnsClientCache
 $private = '10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', '169.254.0.0/16', '100.64.0.0/10', 'fc00::/7', 'fe80::/10'
 New-NetFirewallRule -DisplayName 'runshed: no private networks' -Direction Outbound -Action Block `
     -RemoteAddress $private | Out-Null
+#    Nor this computer's public address: a router with NAT loopback sends a connection to it back home, to the router
+#    itself or to a port forward, which may trust it as a client on the home network
+New-NetFirewallRule -DisplayName 'runshed: not the public address' -Direction Outbound -Action Block `
+    -RemoteAddress $blocked | Out-Null
 
 # 2. A standard user, not an administrator, so a job can't undo the rules above
 $password = 'Ci1!' + [guid]::NewGuid().ToString('N') + [guid]::NewGuid().ToString('N').ToUpper()
@@ -86,6 +98,7 @@ Copy-Item $provider $providers
 if ($Probe) {
     $arguments = "-NoProfile -ExecutionPolicy Bypass -File $tools\probe.ps1"
     if ($hostPorts) { $arguments += " -HostPorts $($hostPorts -join ',')" }   # -File passes quotes on as they are
+    if ($PublicPorts) { $arguments += " -PublicPorts $PublicPorts" }
     $action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument $arguments -WorkingDirectory $runnerDir
 } else {
     $action = New-ScheduledTaskAction -Execute "$runnerDir\run.cmd" -Argument "--jitconfig $JitConfig" `

@@ -6,7 +6,7 @@ import shutil
 import socket
 import time
 import tomllib
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -44,11 +44,20 @@ class Clock:
             hook()  # type: ignore[operator]
 
 
+PUBLIC = "93.184.215.14"   # what the fake lookup services say is this computer's public address
+
+
+def no_ports(found: Sequence[str]) -> list[str]:
+    return []
+
+
 def make(tmp_path: Path, runner: FakeRunner | None = None, http: FakeHttp | None = None,
-         settings: Settings | None = None, platform: str = "win32", clock: Clock | None = None) -> Runshed:
+         settings: Settings | None = None, platform: str = "win32", clock: Clock | None = None,
+         answering: Callable[[Sequence[str]], list[str]] = no_ports) -> Runshed:
     c = clock or Clock()
     return Runshed(settings or make_settings(), runner or FakeRunner(), http or github_http(), tmp_path,
-                     platform=platform, clock=c, sleep=c.sleep, power=NoPower(), home=tmp_path / "home")
+                     platform=platform, clock=c, sleep=c.sleep, power=NoPower(), home=tmp_path / "home",
+                     answering=answering)
 
 
 def texts(report: Report, level: Level | None = None) -> list[str]:
@@ -489,6 +498,8 @@ def probe_http() -> FakeHttp:
     http.on("POST", r"/dispatches$", reply(204))
     http.on("GET", r"/actions/runs/2/jobs", reply(200, {"jobs": [
         {"name": "windows", "conclusion": "success", "runner_name": "r1"}]}))
+    http.on("GET", r"^https://1\.1\.1\.1/cdn-cgi/trace$", reply(200, f"fl=1\nip={PUBLIC}\nts=1\n".encode()))
+    http.on("GET", r"^https://checkip\.amazonaws\.com/$", reply(200, f"{PUBLIC}\n".encode()))
     return http
 
 
@@ -508,12 +519,33 @@ def test_test_boots_a_fresh_vm_on_each_system_checks_it_and_deletes_it(tmp_path:
     runner.on(["wsb", "exec"], lambda args: done('{"ExitCode": 68}' if "-Probe" in " ".join(args)
                                                  else '{"ExitCode": 0}'))
     report = Report()
-    make(tmp_path, runner, probe_http(), settings).test(report)
+    make(tmp_path, runner, probe_http(), settings, answering=lambda found: [f"{found[0]}:443"]).test(report)
     assert [t for t in texts(report, Level.FAIL) if t.startswith("windows:")] == [
-        "windows: no private address: not the host, the home network, the tailnet or 169.254.169.254"]
+        "windows: no private address: not the host, the home network (nor its public address), the tailnet or "
+        "169.254.169.254"]
     assert "windows: a standard user, not an administrator" in texts(report, Level.OK)
     assert [t for t in texts(report) if t.startswith("windows: booted, checked and deleted a VM in")]
     assert ("wsb", "stop", "--id", sid) in runner.calls
+    assert f"the public address {PUBLIC} answers from here on {PUBLIC}:443: each VM tries them" in texts(
+        report, Level.OK)
+    probe = next(" ".join(c) for c in runner.calls if "-Probe" in " ".join(c))
+    assert f"-Block {PUBLIC} -Probe -PublicPorts {PUBLIC}:443" in probe
+
+
+def test_test_fails_when_the_public_address_cant_be_found(tmp_path: Path, pem: str) -> None:
+    _github.store(tmp_path, 5, pem)
+    settings = replace(make_settings(), windows=pinned(b"x"))
+    windows_ready(tmp_path, settings)
+    runner = FakeRunner().on(["wsb", "start"], done('{"Id": "0b7f6c2e-1111-2222-3333-444455556666"}'))
+    runner.on(["wsb", "exec"], done('{"ExitCode": 0}'))
+    http = probe_http().on("GET", r"checkip|cdn-cgi", reply(503))
+    report = Report()
+    make(tmp_path, runner, http, settings).test(report)
+    failed = texts(report, Level.FAIL)
+    assert any(t.startswith("can't find this computer's public address") and t.endswith(
+        "no Windows or macOS job runs until it can be") for t in failed)
+    assert any(t.startswith("windows: can't find this computer's public address") for t in failed)
+    assert not any("-Probe" in " ".join(c) for c in runner.calls)
 
 
 class ProbedVm:
@@ -531,7 +563,7 @@ class ProbedVm:
     def boot(self, name: str) -> str:
         return name
 
-    def probe(self, handle: str, timeout: float, port: int) -> list[tuple[bool, str]]:
+    def probe(self, handle: str, timeout: float, port: int, public: Sequence[str] = ()) -> list[tuple[bool, str]]:
         self.ports.append(port)
         if self.reach:
             with socket.create_connection(("127.0.0.1", port), timeout=5):

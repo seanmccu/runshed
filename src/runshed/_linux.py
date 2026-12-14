@@ -23,12 +23,13 @@ import json
 import os
 import platform as platform_module
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from importlib.resources import files
 from pathlib import Path
 from typing import Any
 
+from . import _public
 from ._errors import CommandFailed, NotRunning, RunshedError
 from ._report import Report
 from ._runner import Check, Completed, Runner, checks
@@ -232,11 +233,15 @@ class SbxLinux:
             raise RunshedError(f"sandbox {handle}: the job ran over {timeout / 60:g} minutes") from e
         return done.returncode
 
-    def probe(self, handle: str, timeout: float, port: int) -> list[Check]:
-        """runshed test's checks in the sandbox, as the user a job runs as."""
+    def probe(self, handle: str, timeout: float, port: int, public: Sequence[str] = ()) -> list[Check]:
+        """runshed test's checks in the sandbox, as the user a job runs as. public: this computer's public address's
+        ports that answered from it (address:port), which the checks try too: sbx's policy allows names, not
+        addresses, so it should refuse them."""
+        if any(not _public.TARGET.fullmatch(target) for target in public):
+            raise RunshedError(f"not address:port: {', '.join(public)}")
         try:
-            done = self._sbx("exec", "-i", handle, "bash", "-s", "--", str(port), input=probe_script(), check=False,
-                             timeout=timeout)
+            done = self._sbx("exec", "-i", handle, "bash", "-s", "--", str(port), ",".join(public),
+                             input=probe_script(), check=False, timeout=timeout)
         except CommandFailed as e:  # the timeout
             raise RunshedError(f"sandbox {handle}: the checks ran over {timeout / 60:g} minutes") from e
         return checks(done)
