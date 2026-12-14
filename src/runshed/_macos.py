@@ -332,11 +332,11 @@ class TartMacos:
             raise RunshedError(f"VM {handle}: the job ran over {timeout / 60:g} minutes") from e
         return done.returncode
 
-    def probe(self, handle: str, timeout: float) -> list[Check]:
+    def probe(self, handle: str, timeout: float, port: int) -> list[Check]:
         """runshed test's checks in the VM, as the image's user, as a job runs."""
         try:
-            done = self._tart("exec", "-i", handle, *LOGIN_SHELL, "bash", "-s", input=probe_script(), check=False,
-                              timeout=timeout)
+            done = self._tart("exec", "-i", handle, *LOGIN_SHELL, "bash", "-s", "--", str(port), input=probe_script(),
+                              check=False, timeout=timeout)
         except CommandFailed as e:  # the timeout
             raise RunshedError(f"VM {handle}: the checks ran over {timeout / 60:g} minutes") from e
         return checks(done)

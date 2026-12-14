@@ -95,21 +95,23 @@ def test_destroy_stops_it() -> None:
 def test_probe_runs_the_checks_through_the_bootstrap_and_reads_their_bits() -> None:
     from runshed._windows import PROBE_CHECKS
     fake = FakeRunner().on(["wsb", "exec"], done('{"ExitCode": 69}'))   # 64 + 1 + 4
-    found = sandbox(fake).probe(ID, 600)
+    found = sandbox(fake).probe(ID, 600, 50123)
     assert fake.calls[-1] == ("wsb", "exec", "--id", ID, "--command",
                               r"powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\ci-tools\bootstrap.ps1 "
                               "-Probe -Dns 1.1.1.1,8.8.8.8", "--run-as", "System", "--raw")
     assert [ok for ok, _ in found] == [False, True, False, True, True]
     assert [text for _, text in found] == [text for _, text in PROBE_CHECKS]
+    found = sandbox(FakeRunner().on(["wsb", "exec"], done('{"ExitCode": 96}'))).probe(ID, 600, 50123)   # 64 + 32
+    assert all(ok for ok, _ in found) and found[-1][1].startswith("the host answered on none of the ports tried")
 
 
 @pytest.mark.parametrize("answer", [done('{"ExitCode": 1}'), done('{"ExitCode": 128}'), done("", 1)])
 def test_probe_that_didnt_run_says_so(answer: object) -> None:
-    found = sandbox(FakeRunner().on(["wsb", "exec"], answer)).probe(ID, 600)   # type: ignore[arg-type]
+    found = sandbox(FakeRunner().on(["wsb", "exec"], answer)).probe(ID, 600, 50123)   # type: ignore[arg-type]
     assert len(found) == 1 and not found[0][0] and "the checks didn't run" in found[0][1]
 
 
 def test_probe_over_time_is_an_error() -> None:
     fake = FakeRunner().on(["wsb", "exec"], CommandFailed(["wsb"], -1, "timed out"))
     with pytest.raises(RunshedError, match="ran over 10 minutes"):
-        sandbox(fake).probe(ID, 600)
+        sandbox(fake).probe(ID, 600, 50123)

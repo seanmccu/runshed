@@ -34,6 +34,7 @@ PROBE_CHECKS = ((1, "a standard user, not an administrator"), (2, "the internet 
                 (4, "no private address: not the host, the home network, the tailnet or 169.254.169.254"),
                 (8, "no host folders but the read-only tools"), (16, "the tools are on the PATH (git, pwsh, uv, "
                                                                      "node, bash)"))
+UNTESTED = 32   # none of the host's ports the checks try answered before the bootstrap set the network rules
 
 
 def config_xml(tools: Path, memory_mb: int) -> str:
@@ -129,9 +130,10 @@ class WindowsSandbox:
             raise RunshedError(f"sandbox {handle}: the bootstrap didn't start")
         return code
 
-    def probe(self, handle: str, timeout: float) -> list[Check]:
+    def probe(self, handle: str, timeout: float, port: int) -> list[Check]:
         """runshed test's checks in the sandbox, as a job's user behind a job's network rules (bootstrap.ps1
-        -Probe)."""
+        -Probe). Not port: runshed's listener is on localhost only on Windows (_listener). Instead the bootstrap
+        notes which of the host's ports answer before it sets the rules, and the checks try them after."""
         command = (f"powershell.exe -NoProfile -ExecutionPolicy Bypass -File {SANDBOX_TOOLS}\\bootstrap.ps1 -Probe "
                    f"-Dns {','.join(self._dns)}")
         try:
@@ -141,7 +143,11 @@ class WindowsSandbox:
         if code is None or not PROBE_BASE <= code < 2 * PROBE_BASE:
             return [(False, f"the checks didn't run (bootstrap.ps1 -Probe exited {code})")]
         failed = code - PROBE_BASE
-        return [(not failed & bit, text) for bit, text in PROBE_CHECKS]
+        found = [(not failed & bit, text) for bit, text in PROBE_CHECKS]
+        if failed & UNTESTED:
+            found.append((True, "the host answered on none of the ports tried, even before the network rules, so "
+                                "the check of the host proves less"))
+        return found
 
     def destroy(self, handle: str) -> None:
         self._runner.run(["wsb", "stop", "--id", handle], check=False, timeout=120)

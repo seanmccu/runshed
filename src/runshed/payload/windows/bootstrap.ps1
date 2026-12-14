@@ -15,6 +15,20 @@ $runnerDir = 'C:\actions-runner'
 $user = 'runner'
 $task = 'ci-runner'
 
+# 0. With -Probe: which of the host's ports answer before the rules below, for probe.ps1 to try after them. On another
+#    machine a port the probe tries may have nothing behind it, and then a check that nothing answered proves nothing.
+#    (runshed test's own listener is on the host's localhost only, out of a sandbox's reach either way: _listener.py.)
+$hostPorts = @()
+if ($Probe) {
+    $gateway = (Get-NetRoute -DestinationPrefix 0.0.0.0/0 | Select-Object -First 1).NextHop
+    foreach ($port in 135, 139, 445, 3389, 5985) {
+        $client = New-Object System.Net.Sockets.TcpClient
+        try { if ($client.ConnectAsync($gateway, $port).Wait(2000) -and $client.Connected) { $hostPorts += $port } }
+        catch { }
+        $client.Dispose()
+    }
+}
+
 # 1. Network: public DNS servers, then nothing out to private, link-local or tailnet (CGNAT) addresses: not the
 #    host, not the home network, not the tailnet. The rules are the machine's; a standard user can't change them.
 Set-NetFirewallProfile -All -Enabled True -DefaultInboundAction Block -DefaultOutboundAction Allow
@@ -70,8 +84,9 @@ Copy-Item $provider $providers
 
 # 5. The runner, as the user, for one job (or the probe's checks); wait for it
 if ($Probe) {
-    $action = New-ScheduledTaskAction -Execute 'powershell.exe' `
-        -Argument "-NoProfile -ExecutionPolicy Bypass -File $tools\probe.ps1" -WorkingDirectory $runnerDir
+    $arguments = "-NoProfile -ExecutionPolicy Bypass -File $tools\probe.ps1"
+    if ($hostPorts) { $arguments += " -HostPorts $($hostPorts -join ',')" }   # -File passes quotes on as they are
+    $action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument $arguments -WorkingDirectory $runnerDir
 } else {
     $action = New-ScheduledTaskAction -Execute "$runnerDir\run.cmd" -Argument "--jitconfig $JitConfig" `
         -WorkingDirectory $runnerDir

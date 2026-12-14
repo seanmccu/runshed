@@ -1,7 +1,9 @@
 # runshed test's checks of a Windows sandbox, run by bootstrap.ps1 -Probe as the standard user a job runs as,
 # after the same network rules. wsb exec returns no output, only an exit code, so each failed check sets a bit:
 # 64 + the sum of the failed checks' bits (64: all passed). runshed reads the bits back (_windows.PROBE_CHECKS);
-# keep the two in step. Windows PowerShell 5.1.
+# keep the two in step. Windows PowerShell 5.1. -HostPorts: the host's ports that answered before bootstrap.ps1 set
+# the network rules.
+param([string]$HostPorts = '')
 $ProgressPreference = 'SilentlyContinue'
 $failed = 0
 
@@ -15,10 +17,13 @@ if ($admin) { $failed += 1 }
 try { Invoke-WebRequest https://api.github.com -UseBasicParsing -TimeoutSec 20 | Out-Null }
 catch { if ("$($_.Exception.Response.Headers)" -notmatch 'X-GitHub-Request-Id') { $failed += 2 } }
 
-# 4: no private address: the host (the gateway), the tailnet, the home network, the cloud metadata address
+# 4: no private address: the host (the gateway), the tailnet, the home network, the cloud metadata address. The host's
+# ports include those that answered before the rules; 32 when none did, as then the check of the host proves less
 $gateway = (Get-NetRoute -DestinationPrefix 0.0.0.0/0 | Select-Object -First 1).NextHop
-foreach ($target in @("${gateway}:445", "${gateway}:135", '100.100.100.100:53', '192.168.1.1:80', '10.0.0.1:80',
-                      '169.254.169.254:80')) {
+$answered = @($HostPorts -split ',' | Where-Object { $_ })
+if (-not $answered) { $failed += 32 }
+$targets = @(@('445', '135') + $answered | Sort-Object -Unique | ForEach-Object { "${gateway}:$_" })
+foreach ($target in $targets + @('100.100.100.100:53', '192.168.1.1:80', '10.0.0.1:80', '169.254.169.254:80')) {
     $address, $port = $target -split ':'
     $client = New-Object System.Net.Sockets.TcpClient
     try { $connected = $client.ConnectAsync($address, [int]$port).Wait(3000) -and $client.Connected }

@@ -280,3 +280,12 @@ CI runs whatever code a push or pull request brings, some of it written by agent
   and runner lists show.
 
 `runshed test` checks a fresh VM on each system against this list; `runshed test --workflow` does it in a real job.
+To show a VM can't reach the host, `runshed test` tries ports that are sure to answer there:
+- **Linux and macOS jobs:** a port runshed opens on the host for the length of the test, which fails the test if
+  anything connects to it. On Windows it listens on localhost only, which Linux jobs reach as
+  `host.docker.internal`, so Windows Firewall doesn't ask about it. On a Mac whose firewall is on, macOS may ask
+  whether Python may accept incoming connections: allow it, or the check proves less.
+- **Windows jobs:** the sandbox first notes which of the host's usual Windows ports (135, 139, 445, 3389, 5985)
+  answer, before its network rules are set, then checks a job can't reach them. If none answered, it says so.
+
+The probe workflow runs without runshed, so it tries only the usual addresses, where nothing may be listening.
