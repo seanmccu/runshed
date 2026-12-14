@@ -39,5 +39,9 @@ jobs:
           fi
       - name: Build
         run: uv build --no-sources
+      # Uploads dist/ through Trusted Publishing, with a PEP 740 attestation for each file: its provenance (this repo,
+      # this workflow, this tag), which PyPI shows and anyone can verify. uv publish doesn't make them.
       - name: Upload
-        run: uv publish --trusted-publishing always
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          attestations: true
