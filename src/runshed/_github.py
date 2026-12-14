@@ -493,20 +493,20 @@ class GitHub:
         """Runs a finished workflow run again, all its jobs, with the repo's variables as they are now."""
         self.call("POST", f"/repos/{repo}/actions/runs/{run_id}/rerun", ok_statuses=(201,))
 
-    def dispatch(self, repo: str, workflow: str, ref: str, inputs: dict[str, str]) -> None:
-        self.call("POST", f"/repos/{repo}/actions/workflows/{quote(workflow)}/dispatches",
-                  {"ref": ref, "inputs": inputs}, ok_statuses=(204,))
+    def dispatch(self, repo: str, workflow: str, ref: str, inputs: dict[str, str]) -> tuple[int, str]:
+        """Starts a workflow, and returns the ID and page of the run it started: GitHub says which when asked
+        (return_run_details), so a run someone else started at the same time is never taken for it."""
+        data = self.call("POST", f"/repos/{repo}/actions/workflows/{quote(workflow)}/dispatches",
+                         {"ref": ref, "inputs": inputs, "return_run_details": True}, ok_statuses=(204,))
+        run_id = data.get("workflow_run_id") if isinstance(data, dict) else None
+        if not isinstance(run_id, int):
+            raise GitHubError(f"GitHub started {workflow} in {repo} but didn't say which run it started")
+        return run_id, str(data.get("html_url", ""))
 
     def run_jobs(self, repo: str, run_id: int) -> list[dict[str, Any]]:
         data = self.call("GET", f"/repos/{repo}/actions/runs/{run_id}/jobs?per_page=100")
         jobs = data.get("jobs", []) if isinstance(data, dict) else []
         return [j for j in jobs if isinstance(j, dict)]
-
-    def workflow_runs(self, repo: str, workflow: str) -> list[dict[str, Any]]:
-        data = self.call("GET", f"/repos/{repo}/actions/workflows/{quote(workflow)}/runs?event=workflow_dispatch"
-                                "&per_page=10")
-        runs = data.get("workflow_runs", []) if isinstance(data, dict) else []
-        return [r for r in runs if isinstance(r, dict)]
 
 
 def _timestamp(text: object) -> float:

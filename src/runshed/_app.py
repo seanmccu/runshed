@@ -17,7 +17,7 @@ from typing import Any
 
 from . import _github, _linux, _macos, _pin, _power, _public, _repos, _service, _tools, _windows
 from ._errors import GitHubError, NotRunning, RunshedError, SettingsError
-from ._fleet import Backend, Fleet
+from ._fleet import Backend, Fleet, runner_prefix
 from ._github import AppInfo, GitHub
 from ._http import Http, WithGitHubToken
 from ._linux import SbxLinux
@@ -579,31 +579,41 @@ class Runshed:
             report.bad("the probe needs the service running")
             return
         ref = str(github.repo(repo).get("default_branch", "main"))
+        # Another computer serving the same system can have an idle runner that GitHub gives the job to
+        mine = runner_prefix(host_name(), computer_id(self.data_dir))
         for system in self.settings.serve:
             started = self._clock()
-            known = {int(r["id"]) for r in github.workflow_runs(repo, PROBE_WORKFLOW)}
-            github.dispatch(repo, PROBE_WORKFLOW, ref, {"system": system.value})
-            run = self._wait_for_probe(github, repo, known, started + timeout)
-            if run is None:
-                report.bad(f"{system}: the probe didn't finish within {timeout / 60:g} minutes")
+            # Only the run this dispatch started: another computer may start one at the same time
+            run_id, url = github.dispatch(repo, PROBE_WORKFLOW, ref, {"system": system.value})
+            if not self._wait_for_run(github, repo, run_id, started + timeout):
+                report.bad(f"{system}: the probe didn't finish within {timeout / 60:g} minutes ({url})")
                 continue
             # A run whose jobs were all skipped (a probe workflow without this system's job) can still say success
-            job = next((j for j in github.run_jobs(repo, int(run["id"])) if j.get("name") == system.value), None)
+            job = next((j for j in github.run_jobs(repo, run_id) if j.get("name") == system.value), None)
             if job is None or job.get("conclusion") == "skipped":
                 report.bad(f"{system}: the probe workflow in {repo} has no {system} job that ran: copy "
-                           f"examples/{PROBE_WORKFLOW} from runshed ({run.get('html_url')})")
+                           f"examples/{PROBE_WORKFLOW} from runshed ({url})")
+                continue
+            runner = str(job.get("runner_name") or "")
+            if not runner.startswith(mine):
+                elsewhere = f"on {runner or 'no runner'}, not on this computer ({mine}...)"
+                if job.get("conclusion") == "success":
+                    report.warn(f"{system}: the probe passed {elsewhere}, so it checked another computer: GitHub gives "
+                                f"a job to any idle runner with its label; run the test again ({url})")
+                else:
+                    report.bad(f"{system}: probe {job.get('conclusion')} {elsewhere} ({url})")
             elif job.get("conclusion") == "success":
-                report.good(f"{system}: probe passed on {job.get('runner_name')} ({run.get('html_url')})")
+                report.good(f"{system}: probe passed on {runner} ({url})")
             else:
-                report.bad(f"{system}: probe {job.get('conclusion')} ({run.get('html_url')})")
+                report.bad(f"{system}: probe {job.get('conclusion')} on {runner} ({url})")
 
-    def _wait_for_probe(self, github: GitHub, repo: str, known: set[int], deadline: float) -> dict[str, Any] | None:
+    def _wait_for_run(self, github: GitHub, repo: str, run_id: int, deadline: float) -> bool:
+        """Whether the run completed before the deadline."""
         while self._clock() < deadline:
-            for run in github.workflow_runs(repo, PROBE_WORKFLOW):
-                if int(run["id"]) not in known and run.get("status") == "completed":
-                    return run
+            if github.run_state(repo, run_id)[0] == "completed":
+                return True
             self._sleep(10)
-        return None
+        return False
 
     # ---- pins ----
 

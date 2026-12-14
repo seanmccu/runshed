@@ -21,7 +21,8 @@ from test_tools import pinned, zipped
 
 from runshed import _github, _macos, _pin, _repos, _service, _windows
 from runshed._app import ID_FILE, STATE_SECONDS, Runshed, computer_id, host_name
-from runshed._errors import RunshedError, SettingsError
+from runshed._errors import GitHubError, RunshedError, SettingsError
+from runshed._fleet import runner_prefix
 from runshed._http import Response
 from runshed._linux import template_tag
 from runshed._macos import TartMacos, base_name
@@ -526,12 +527,10 @@ def probe_http() -> FakeHttp:
     http.on("GET", r"/repos/me/\w+/actions/runners\?", reply(200, {"runners": []}))
     http.on("GET", r"api\.github\.com/repos/actions/runner/releases", reply(200, [
         {"tag_name": "v2.338.2", "published_at": "2026-10-26T00:00:00Z"}]))
-    runs = [{"workflow_runs": [{"id": 1, "status": "completed"}]},
-            {"workflow_runs": [{"id": 2, "status": "completed", "conclusion": "success", "html_url": "u"},
-                               {"id": 1, "status": "completed"}]}]
-    http.on("GET", r"/workflows/runshed-probe\.yml/runs", lambda *_: reply(200, runs.pop(0) if len(runs) > 1
-                                                                              else runs[0]))
-    http.on("POST", r"/dispatches$", reply(204))
+    http.on("POST", r"/dispatches$", reply(200, {"workflow_run_id": 2, "run_url": "api", "html_url": "u"}))
+    states = ["queued", "in_progress", "completed"]
+    http.on("GET", r"/actions/runs/2$", lambda *_: reply(200, {"status": states.pop(0) if len(states) > 1
+                                                                else states[0]}))
     http.on("GET", r"/actions/runs/2/jobs", reply(200, {"jobs": [
         {"name": "windows", "conclusion": "success", "runner_name": "r1"}]}))
     http.on("GET", r"^https://1\.1\.1\.1/cdn-cgi/trace$", reply(200, f"fl=1\nip={PUBLIC}\nts=1\n".encode()))
@@ -654,9 +653,14 @@ def test_test_checks_everything_and_runs_the_probe(tmp_path: Path, pem: str) -> 
     folder.mkdir(parents=True)
     (folder / _tools.DONE).write_text("ok", encoding="utf-8")
     report = Report()
-    make(tmp_path, FakeRunner(), probe_http(), settings, clock=clock).test(report, probe=False, workflow=True)
+    http = probe_http().on("GET", r"/actions/runs/2/jobs", reply(200, {"jobs": [
+        {"name": "windows", "conclusion": "success", "runner_name": mine(tmp_path)}]}))
+    make(tmp_path, FakeRunner(), http, settings, clock=clock).test(report, probe=False, workflow=True)
     assert report.ok, [line.render() for line in report.failures]
-    assert "windows: probe passed on r1 (u)" in texts(report, Level.OK)
+    assert f"windows: probe passed on {mine(tmp_path)} (u)" in texts(report, Level.OK)
+    [dispatch] = http.calls("POST", r"/dispatches$")
+    assert dispatch[2] == {"ref": "main", "inputs": {"system": "windows"}, "return_run_details": True}
+    assert not http.calls("GET", r"/workflows/.*/runs")   # never another run from the list
     assert "Actions runner 2.338.2 is the newest" in texts(report, Level.OK)
 
 
@@ -718,12 +722,17 @@ def test_the_services_runner_check(tmp_path: Path) -> None:
     assert make(tmp_path, http=http).runner_check() is None
 
 
-def run_probe(tmp_path: Path, pem: str, jobs: list[dict[str, str]]) -> Report:
+def mine(tmp_path: Path, system: str = "windows") -> str:
+    """A runner name this computer would make."""
+    return f"{runner_prefix(host_name(), computer_id(tmp_path))}{system}-abc123"
+
+
+def run_probe(tmp_path: Path, pem: str, jobs: list[dict[str, str]], http: FakeHttp | None = None) -> Report:
     _github.store(tmp_path, 5, pem)
     clock = Clock()
     _service.write_state(tmp_path, {"running": True, "updated": clock.now, "last_heartbeat": clock.now})
     settings = make_settings(RUNSHED_GITHUB_PROBE_REPO="me/probe")
-    http = probe_http().on("GET", r"/actions/runs/2/jobs", reply(200, {"jobs": jobs}))
+    http = (http or probe_http()).on("GET", r"/actions/runs/2/jobs", reply(200, {"jobs": jobs}))
     report = Report()
     make(tmp_path, FakeRunner(), http, settings, clock=clock)._probe(report, make(tmp_path, http=http).github(), 900)
     return report
@@ -734,8 +743,46 @@ def test_the_probe_fails_without_a_job_for_the_system(tmp_path: Path, pem: str) 
     assert any("has no windows job that ran" in t for t in texts(skipped, Level.FAIL))
     missing_job = run_probe(tmp_path, pem, [{"name": "linux", "conclusion": "success"}])
     assert any("has no windows job that ran" in t for t in texts(missing_job, Level.FAIL))
-    failed = run_probe(tmp_path, pem, [{"name": "windows", "conclusion": "failure"}])
-    assert "windows: probe failure (u)" in texts(failed, Level.FAIL)
+    failed = run_probe(tmp_path, pem, [{"name": "windows", "conclusion": "failure", "runner_name": mine(tmp_path)}])
+    assert f"windows: probe failure on {mine(tmp_path)} (u)" in texts(failed, Level.FAIL)
+
+
+def test_the_probe_checks_only_the_run_it_started(tmp_path: Path, pem: str) -> None:
+    # Another computer's linux run (3) finished first, and is the newest in the list: it's never looked at
+    http = probe_http()
+    http.on("GET", r"/workflows/runshed-probe\.yml/runs", reply(200, {"workflow_runs": [
+        {"id": 3, "status": "completed", "conclusion": "success", "html_url": "theirs"}]}))
+    http.on("GET", r"/actions/runs/3/jobs", reply(200, {"jobs": [
+        {"name": "windows", "conclusion": "skipped"}, {"name": "linux", "conclusion": "success"}]}))
+    report = run_probe(tmp_path, pem, [{"name": "windows", "conclusion": "success", "runner_name": mine(tmp_path)}],
+                       http)
+    assert report.ok, [line.render() for line in report.failures]
+    assert texts(report, Level.OK) == [f"windows: probe passed on {mine(tmp_path)} (u)"]
+    assert len(http.calls("GET", r"/actions/runs/2$")) == 3   # waited for its own run to complete
+    assert not http.calls("GET", r"/actions/runs/3")
+
+
+def test_the_probe_says_when_its_job_ran_on_another_computer(tmp_path: Path, pem: str) -> None:
+    other = "runshed-other-pc-abc123-windows-def456"
+    passed = run_probe(tmp_path, pem, [{"name": "windows", "conclusion": "success", "runner_name": other}])
+    assert passed.ok and not texts(passed, Level.OK)
+    [warning] = texts(passed, Level.WARN)
+    assert warning.startswith(f"windows: the probe passed on {other}, not on this computer "
+                              f"({runner_prefix(host_name(), computer_id(tmp_path))}...), so it checked another")
+    failed = run_probe(tmp_path, pem, [{"name": "windows", "conclusion": "failure", "runner_name": other}])
+    assert any(t.startswith(f"windows: probe failure on {other}, not on this computer") for t in
+               texts(failed, Level.FAIL))
+
+
+def test_the_probe_fails_when_github_doesnt_say_which_run_it_started(tmp_path: Path, pem: str) -> None:
+    with pytest.raises(GitHubError, match="didn't say which run it started"):
+        run_probe(tmp_path, pem, [], probe_http().on("POST", r"/dispatches$", reply(204)))
+
+
+def test_the_probe_that_doesnt_finish_names_its_run(tmp_path: Path, pem: str) -> None:
+    http = probe_http().on("GET", r"/actions/runs/2$", reply(200, {"status": "queued"}))
+    report = run_probe(tmp_path, pem, [], http)
+    assert "windows: the probe didn't finish within 15 minutes (u)" in texts(report, Level.FAIL)
 
 
 def test_test_reports_what_is_wrong(tmp_path: Path, pem: str) -> None:
