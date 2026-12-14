@@ -1,12 +1,15 @@
 # Changelog
 
-## 0.2.0 - 2026-12-14
+## 0.2.1 - 2026-12-14
 
 - Windows and macOS jobs can't reach this computer's public address any more. A home router with NAT loopback
   (hairpin NAT) sent a connection to it back in, to the router's admin page or to a port forward that may trust a
   client on the home network. runshed looks the address up before each job (`1.1.1.1` and `checkip.amazonaws.com`)
   and blocks it in the VM; no job starts when it can't be found. `runshed test` tries the ports that answer there
   from the host, from each VM, Linux included.
+
+## 0.2.0 - 2026-12-14
+
 - The README says which secrets a served repo may have: environment secrets on an environment only `main` can deploy
   to, used by jobs on GitHub's runners. Repository, organization and Dependabot secrets stay out.
 - `runshed test` shows a VM can't reach the host with ports that are sure to answer: one runshed opens on the host
