@@ -5,6 +5,8 @@
 - Several computers can serve the same system, say Linux jobs on both the Windows PC and a Linux computer: each
   counts the others' idle runners before starting one, so their VMs add up and a job gets one runner. Give them the
   same `fallback` and `heartbeat_seconds`; `runshed test` warns when a repo's differ from this computer's.
+- A job no longer gets a second runner while GitHub still lists it as queued after handing it to a runner, on one
+  computer too: a busy runner that runs none of the jobs in progress counts as covering one.
 - Runner names carry an ID for the computer, made on its first start and kept in the home folder:
   `runshed-<host>-<id>-<system>-<random>`. Two computers with the same host name, like WSL and its Windows host,
   no longer take each other's runners for their own. Runners named before the ID are still cleaned up.

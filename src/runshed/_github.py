@@ -205,6 +205,14 @@ class QueuedJob:
 
 
 @dataclass(frozen=True)
+class ActiveJobs:
+    """A repo's jobs in queued and in-progress runs."""
+
+    queued: list[QueuedJob]
+    running: frozenset[str] = frozenset()   # the runners running the in-progress jobs, by name
+
+
+@dataclass(frozen=True)
 class RunnerInfo:
     runner_id: int
     name: str
@@ -411,10 +419,11 @@ class GitHub:
                 page += 1
         return found
 
-    def queued_jobs(self, repo: str) -> list[QueuedJob]:
-        """The repo's queued jobs. A run is in progress once its first job (the pick job) has started, so queued
-        jobs are looked for in queued and in-progress runs."""
+    def active_jobs(self, repo: str) -> ActiveJobs:
+        """The repo's queued jobs, and the runners running its jobs in progress. A run is in progress once its first
+        job (the pick job) has started, so queued jobs are looked for in queued and in-progress runs."""
         jobs: list[QueuedJob] = []
+        running: set[str] = set()
         for status in ("queued", "in_progress"):
             runs = self.call("GET", f"/repos/{repo}/actions/runs?status={status}&per_page=50")
             for run in runs.get("workflow_runs", []) if isinstance(runs, dict) else []:
@@ -425,7 +434,9 @@ class GitHub:
                         jobs.append(QueuedJob(repo, int(job["id"]), int(run["id"]), str(job.get("name", "")),
                                               tuple(str(label).lower() for label in job.get("labels", [])),
                                               _timestamp(job.get("created_at"))))
-        return jobs
+                    elif job.get("status") == "in_progress" and job.get("runner_name"):
+                        running.add(str(job["runner_name"]))
+        return ActiveJobs(jobs, frozenset(running))
 
     def runners(self, repo: str) -> list[RunnerInfo]:
         data = self.call("GET", f"/repos/{repo}/actions/runners?per_page=100")

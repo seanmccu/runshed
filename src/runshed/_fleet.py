@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 from typing import Any, Protocol
 
 from ._errors import RunshedError
-from ._github import GitHub, QueuedJob, RunnerInfo, served
+from ._github import ActiveJobs, GitHub, QueuedJob, RunnerInfo, served
 from ._runner import Check
 from ._settings import STALE_BEATS, STALE_DEFAULT, STRANDED_BEATS, Settings, System
 
@@ -162,9 +162,9 @@ class Fleet:
             self._heartbeat(now)
         for repo in self._each():
             try:
-                jobs = self._github.queued_jobs(repo)
+                jobs = self._github.active_jobs(repo)
                 self._fill(repo, jobs, now)
-                self._move_stranded(repo, jobs, now)
+                self._move_stranded(repo, jobs.queued, now)
             except RunshedError as e:
                 self._log("error", f"{repo}: {e}")
         self._rerun_cancelled(now)
@@ -294,14 +294,15 @@ class Fleet:
                     self._log("error", f"{repo}: heartbeat: {e}")
         self.last_heartbeat = now
 
-    def _fill(self, repo: str, jobs: list[QueuedJob], now: float) -> None:
+    def _fill(self, repo: str, jobs: ActiveJobs, now: float) -> None:
         """Gives each of the repo's queued jobs for a system served here a runner, within each system's limit. What
-        already covers a job: this computer's VMs whose runner hasn't started one, and other computers' idle runners
-        (_others), as GitHub gives a queued job to any idle runner with its labels."""
+        already covers a job: this computer's VMs whose runner hasn't started one, other computers' idle runners
+        (_others), as GitHub gives a queued job to any idle runner with its labels, and any computer's busy runner
+        that runs none of the jobs in progress: GitHub marks a runner busy when it hands it a job, and lists the job
+        as queued until the runner starts it, which can take a minute."""
         up = self._systems_up()
         mine = [s for s in self.slots if s.repo == repo]
-        wanted = {system: sum(1 for j in jobs if system.label in j.labels) for system in up}
-        if not mine and not any(wanted.values()):
+        if not mine and not any(system.label in j.labels for j in jobs.queued for system in up):
             return
         listed = self._github.runners(repo)
         by_id = {r.runner_id: r for r in listed}
@@ -310,15 +311,20 @@ class Fleet:
             if info is not None and info.busy and slot.phase in ("waiting", "booting"):
                 slot.phase, slot.busy_since = "busy", now
         others = self._others(repo, listed, now)
-        covered = {system: sum(1 for s in mine if s.system is system and s.covering)
-                   + sum(1 for r in others if system.label in r.labels) for system in up}
-        if any(wanted[system] > covered[system] for system in up):
-            # A runner may have taken a job between the two lists: it's busy in the runners, so it covers nothing,
-            # while the job was still queued in the jobs. Jobs listed after the runners leave it out.
-            jobs = self._github.queued_jobs(repo)
-            wanted = {system: sum(1 for j in jobs if system.label in j.labels) for system in up}
+
+        def short(jobs: ActiveJobs) -> dict[System, int]:
+            handed = [r for r in listed if r.busy and r.name.startswith("runshed-") and r.name not in jobs.running]
+            return {system: sum(1 for j in jobs.queued if system.label in j.labels)
+                    - sum(1 for s in mine if s.system is system and s.covering)
+                    - sum(1 for r in others + handed if system.label in r.labels) for system in up}
+
+        missing = short(jobs)
+        if any(n > 0 for n in missing.values()):
+            # A runner may have taken a job between the two lists: busy in the runners while the job was still
+            # queued in the jobs. Jobs listed after the runners say which jobs are in progress now.
+            missing = short(self._github.active_jobs(repo))
         for system in up:
-            for _ in range(max(0, wanted[system] - covered[system])):
+            for _ in range(max(0, missing[system])):
                 if not self._room(system):
                     self._once(f"full-{repo}-{system}-{int(now) // 300}", "info",
                                f"{repo}: a {system} job waits for a free VM ({self._settings.max(system)} at once)")

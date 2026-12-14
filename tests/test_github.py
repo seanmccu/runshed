@@ -152,10 +152,13 @@ def test_queued_jobs_come_from_queued_and_running_runs(app: _github.StoredApp) -
     http.on("GET", r"runs/1/jobs", reply(200, {"jobs": [{"id": 10, "status": "queued", "name": "a",
                                                          "labels": ["self-hosted", "Runshed-Windows"]}]}))
     http.on("GET", r"runs/2/jobs", reply(200, {"jobs": [{"id": 20, "status": "completed", "labels": []},
-                                                        {"id": 21, "status": "queued", "labels": ["ubuntu-24.04"]}]}))
-    jobs = gh(http, app).queued_jobs("me/one")
-    assert [(j.job_id, j.run_id, j.labels) for j in jobs] == [
+                                                        {"id": 21, "status": "queued", "labels": ["ubuntu-24.04"]},
+                                                        {"id": 22, "status": "in_progress", "runner_name": "r1"},
+                                                        {"id": 23, "status": "in_progress", "runner_name": None}]}))
+    jobs = gh(http, app).active_jobs("me/one")
+    assert [(j.job_id, j.run_id, j.labels) for j in jobs.queued] == [
         (10, 1, ("self-hosted", "runshed-windows")), (21, 2, ("ubuntu-24.04",))]
+    assert jobs.running == {"r1"}
 
 
 def test_runners_jit_and_delete(app: _github.StoredApp) -> None:

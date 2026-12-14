@@ -191,8 +191,12 @@ while another serves. There's no lock or leader between them; each one's service
 - **Counting from GitHub:** a computer used to count only its own VMs as covering a queued job, so two computers
   each started a runner for every job. Now it also counts other computers' runshed runners that GitHub lists in
   the repo with the system's label and not busy. GitHub gives a queued job to any idle runner with its labels, so a
-  count is enough, and it lists a JIT runner as soon as it's made, so a VM still booting counts. The runner list
-  costs one call per repo on a tick when a job waits.
+  count is enough, and it lists a JIT runner as soon as it's made, so a VM still booting counts. A busy runner that
+  runs none of the jobs in progress counts too: GitHub marks a runner busy when it hands it a job, and lists the job
+  as queued until the runner starts it, which the live test saw take up to a minute. Before starting a runner, a
+  computer lists the jobs again, after the runners, so a job taken between the two lists isn't counted as waiting.
+  The runner list costs one call per repo on a tick when a job waits, and the second job list only when a runner is
+  about to start.
 - **Offline runners count for a stranded job's wait** (5 minutes by default), from when this computer first saw
   them offline. A computer that crashed or sleeps leaves its runners listed offline, and GitHub removes one that
   never connected only after about a day: counted all that time, they would keep the job waiting.

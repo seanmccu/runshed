@@ -9,7 +9,7 @@ from conftest import make_settings
 
 from runshed._errors import GitHubError
 from runshed._fleet import REPOS_RETRY_SECONDS, REPOS_SECONDS, RUNNER_CHECK_SECONDS, Fleet, RunnerCheck
-from runshed._github import GitHub, Jit, QueuedJob, RunnerInfo
+from runshed._github import ActiveJobs, GitHub, Jit, QueuedJob, RunnerInfo
 from runshed._settings import Settings, System
 
 WIN = System.WINDOWS
@@ -19,6 +19,7 @@ class FakeGitHub:
     def __init__(self) -> None:
         self.private: dict[str, bool] = {"me/one": True, "me/two": True}
         self.jobs: dict[str, list[QueuedJob]] = {}
+        self.running: dict[str, set[str]] = {}   # the runners running a job in progress
         self.runner_list: dict[str, list[RunnerInfo]] = {}
         self.variables: list[tuple[str, str, str]] = []
         self.fallback = []
@@ -39,10 +40,10 @@ class FakeGitHub:
 
     fail_list = False
 
-    def queued_jobs(self, repo: str) -> list[QueuedJob]:
+    def active_jobs(self, repo: str) -> ActiveJobs:
         if self.fail_jobs:
             raise GitHubError("down")
-        return self.jobs.get(repo, [])
+        return ActiveJobs(self.jobs.get(repo, []), frozenset(self.running.get(repo, ())))
 
     def runners(self, repo: str) -> list[RunnerInfo]:
         return self.runner_list.get(repo, [])
@@ -720,9 +721,10 @@ def test_an_online_runner_covers_a_job_until_it_goes_offline() -> None:
     assert len(h.github.made) == 1
 
 
-@pytest.mark.parametrize("runner", [other(1, busy=True), other(1, online=True, label="runshed-linux"),
-                                    other(1, online=True, name="someone-elses-runner")])
-def test_busy_other_system_and_other_tools_runners_dont_cover_a_job(runner: RunnerInfo) -> None:
+@pytest.mark.parametrize("runner", [other(1, online=True, label="runshed-linux"),
+                                    other(1, online=True, name="someone-elses-runner"),
+                                    other(1, online=True, busy=True, name="someone-elses-busy-runner")])
+def test_other_systems_and_other_tools_runners_dont_cover_a_job(runner: RunnerInfo) -> None:
     h = Harness()
     h.github.jobs["me/one"] = [job()]
     h.github.runner_list["me/one"] = [runner]
@@ -799,7 +801,30 @@ def test_a_re_run_that_fails_on_its_own_is_an_error() -> None:
 def test_a_job_taken_between_listing_jobs_and_runners_gets_no_runner() -> None:
     h = Harness()
     h.github.runner_list["me/one"] = [other(1, online=True, busy=True)]   # it took the job just now
-    lists = iter([[job()], []])   # queued in the first list of jobs, gone from the one after the runners
-    h.github.queued_jobs = lambda repo: next(lists) if repo == "me/one" else []   # type: ignore[method-assign]
+    first = ActiveJobs([job()])
+    after = ActiveJobs([], frozenset({other(1).name}))   # gone from the jobs listed after the runners
+    lists = iter([first, after])
+    h.github.active_jobs = lambda repo: next(lists) if repo == "me/one" else ActiveJobs([])   # type: ignore[method-assign]
     h.fleet.tick()
     assert h.github.made == []
+
+
+def test_a_busy_runner_running_no_job_was_handed_a_queued_one() -> None:
+    h = Harness()
+    h.github.jobs["me/one"] = [job()]   # GitHub lists it as queued until the runner starts it
+    h.github.runner_list["me/one"] = [other(1, online=True, busy=True)]
+    h.fleet.tick()
+    assert h.github.made == []
+    h.github.running["me/one"] = {other(1).name}   # it runs another job: this one needs a runner
+    h.fleet.tick()
+    assert len(h.github.made) == 1
+
+
+def test_this_computers_own_runner_handed_a_job_gets_no_second_one() -> None:
+    h = Harness()
+    h.github.jobs["me/one"] = [job()]
+    h.fleet.tick()
+    mine = h.github.runner_list["me/one"][0]
+    h.github.runner_list["me/one"] = [replace(mine, online=True, busy=True)]
+    h.fleet.tick()
+    assert len(h.github.made) == 1 and h.fleet.slots[0].phase == "busy"
