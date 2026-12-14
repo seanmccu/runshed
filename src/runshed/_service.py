@@ -305,7 +305,9 @@ class SystemdUser:
             "Restart=on-failure",        # again after a crash, not after a clean stop
             "RestartSec=60",
             "TimeoutStopSec=180",        # time to clear the heartbeat and delete the VMs
-            "KillMode=mixed",            # stop signals serve alone, which stops its sandboxes itself
+            # stop signals serve alone, which deletes its sandboxes itself. Not the rest of its processes: sbx's daemon,
+            # when serve's first sbx command started it, runs here too, and your own sandboxes need it
+            "KillMode=process",
             "",
             "[Install]",
             "WantedBy=default.target",   # your services, which lingering starts at boot

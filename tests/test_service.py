@@ -141,7 +141,7 @@ def test_the_systemd_service_runs_serve_from_boot(tmp_path: Path) -> None:
     assert ('ExecStart="/home/me/.local/share/uv/tools/runshed/bin/python" "-m" "runshed" "--home" '
             '"/home/me/my 100%% runshed" "serve"') in unit
     assert 'Environment="PATH=/home/me/.local/bin:/usr/bin"' in unit
-    for line in ("Restart=on-failure", "TimeoutStopSec=180", "KillMode=mixed", "WantedBy=default.target"):
+    for line in ("Restart=on-failure", "TimeoutStopSec=180", "KillMode=process", "WantedBy=default.target"):
         assert line in unit.splitlines()
     assert runner.calls == [("systemctl", "--user", "daemon-reload"),
                             ("systemctl", "--user", "enable", "runshed.service")]
