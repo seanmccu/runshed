@@ -210,6 +210,7 @@ class RunnerInfo:
     name: str
     online: bool
     busy: bool
+    labels: tuple[str, ...] = ()   # lower case, as GitHub lists them: self-hosted, runshed-linux, ...
 
 
 @dataclass(frozen=True)
@@ -428,7 +429,9 @@ class GitHub:
 
     def runners(self, repo: str) -> list[RunnerInfo]:
         data = self.call("GET", f"/repos/{repo}/actions/runners?per_page=100")
-        return [RunnerInfo(int(r["id"]), str(r["name"]), r.get("status") == "online", bool(r.get("busy")))
+        return [RunnerInfo(int(r["id"]), str(r["name"]), r.get("status") == "online", bool(r.get("busy")),
+                           tuple(str(label.get("name", "")).lower() for label in r.get("labels", [])
+                                 if isinstance(label, dict)))
                 for r in (data.get("runners", []) if isinstance(data, dict) else [])]
 
     def jit_runner(self, repo: str, name: str, labels: list[str]) -> Jit:
@@ -463,10 +466,13 @@ class GitHub:
         data = self.call("GET", f"/repos/{repo}/actions/variables/{name}", ok_statuses=(404,))
         return str(data.get("value", "")) if isinstance(data, dict) else None
 
-    def run_status(self, repo: str, run_id: int) -> str:
-        """queued, in_progress, completed, ..."""
+    def run_state(self, repo: str, run_id: int) -> tuple[str, int]:
+        """The run's status (queued, in_progress, completed, ...) and its attempt, which a re-run adds one to."""
         data = self.call("GET", f"/repos/{repo}/actions/runs/{run_id}")
-        return str(data.get("status", "")) if isinstance(data, dict) else ""
+        if not isinstance(data, dict):
+            return "", 0
+        attempt = data.get("run_attempt")
+        return str(data.get("status", "")), attempt if isinstance(attempt, int) else 0
 
     def cancel_run(self, repo: str, run_id: int) -> None:
         """Cancels a workflow run; one that has already finished is fine."""

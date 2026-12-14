@@ -141,9 +141,14 @@ you fix it and run `init` again. Every download is checked against its pinned sh
   "Background Items Added" after `start`: that's the LaunchAgent. Tart and softnet are under the Functional Source
   License (FSL-1.1-ALv2): any use but a competing product, and Apache 2.0 two years after each release.
 
-**One computer per system.** Two computers serving the same system would each start a runner for every job. So
-if both the Windows PC and a Linux computer can serve Linux jobs, leave `linux` out of one's `[service] systems`
-(on the PC: `systems = ["windows"]`, then `runshed restart`).
+**Several computers per system.** Two computers can serve the same system, say Linux jobs on both the Windows PC
+and a Linux computer: their VMs add up, and while one is off the other serves. Each counts the other's idle runners
+before starting one, so a job gets one VM; when both see a new job at the same moment it can get two, and the extra
+one takes the next job or is deleted after `idle_minutes`. Give the computers serving a system the same `fallback`
+and `heartbeat_seconds`: each writes them to the repos it serves, and `runshed test` warns when a repo's differ
+from this computer's. Runner names carry the computer's host name and an ID made on its first start (the `id` file
+in the home folder), so two computers with the same host name, like WSL and its Windows host, never take each
+other's runners for their own. Don't copy a home folder from one computer to another.
 
 ### Updating
 
@@ -196,8 +201,8 @@ systemd sees is in its journal (`journalctl --user -u runshed`).
 ## Settings
 
 **The home folder** is `~/.runshed` (`%USERPROFILE%\.runshed` on Windows), or the folder `RUNSHED_HOME` names. It
-holds your `config.toml`, the App's key (a file only you can read, not in a keychain), the tools, the VMs, and the
-service's state and log.
+holds your `config.toml`, the App's key (a file only you can read, not in a keychain), this computer's ID, the
+tools, the VMs, and the service's state and log.
 
 **Your settings** go in `config.toml` there, read on top of the defaults a key at a time, so it needs only what you
 change. Keep it where you like (a settings repo, say) and copy it in; run `runshed restart` after a change.

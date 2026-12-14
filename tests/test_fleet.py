@@ -28,6 +28,8 @@ class FakeGitHub:
         self.fail_jobs = False
         self.seen = {}
         self.statuses = {}
+        self.attempts: dict[int, int] = {}
+        self.rerun_error: GitHubError | None = None
         self.calls: list[tuple[str, str, int]] = []
 
     def installed_repos(self) -> dict[str, bool]:
@@ -49,12 +51,15 @@ class FakeGitHub:
         self.next_id += 1
         self.made.append((repo, name))
         self.labels = labels
+        # GitHub lists a runner as soon as it's made: offline until its VM boots
+        self.runner_list.setdefault(repo, []).append(RunnerInfo(self.next_id, name, False, False, tuple(labels)))
         return Jit(self.next_id, f"jit{self.next_id}")
 
     labels: list[str] = []
 
     def delete_runner(self, repo: str, runner_id: int) -> None:
         self.deleted.append((repo, runner_id))
+        self.runner_list[repo] = [r for r in self.runner_list.get(repo, []) if r.runner_id != runner_id]
 
     def set_variable(self, repo: str, name: str, value: str) -> None:
         if name.endswith(("_FALLBACK", "_STALE_SECONDS")):
@@ -80,11 +85,15 @@ class FakeGitHub:
         self.calls.append(("cancel", repo, run_id))
         self.statuses[run_id] = "in_progress"
 
-    def run_status(self, repo: str, run_id: int) -> str:
-        return self.statuses.get(run_id, "completed")
+    def run_state(self, repo: str, run_id: int) -> tuple[str, int]:
+        return self.statuses.get(run_id, "completed"), self.attempts.get(run_id, 1)
 
     def rerun(self, repo: str, run_id: int) -> None:
+        if self.rerun_error is not None:
+            raise self.rerun_error
         self.calls.append(("rerun", repo, run_id))
+        self.attempts[run_id] = self.attempts.get(run_id, 1) + 1
+        self.statuses[run_id] = "queued"
 
 
 class FakeBackend:
@@ -121,14 +130,16 @@ def job(repo: str = "me/one", label: str = "runshed-windows", n: int = 1) -> Que
 
 class Harness:
     def __init__(self, settings: Settings | None = None, runner_check: RunnerCheck | None = None,
-                 progress: Callable[[], bool] = lambda: True) -> None:
-        self.github = FakeGitHub()
+                 progress: Callable[[], bool] = lambda: True, *, github: FakeGitHub | None = None,
+                 ident: str = "a1b2c3", now: list[float] | None = None) -> None:
+        self.github = github or FakeGitHub()
         self.backend = FakeBackend()
-        self.now = [10_000.0]
+        self.now = now or [10_000.0]
         self.logs: list[tuple[str, str]] = []
         self.pending: list[Callable[[], None]] = []
         self.fleet = Fleet(settings or make_settings(), cast(GitHub, self.github), {WIN: self.backend}, "pc",
-                           lambda level, text: self.logs.append((level, text)), clock=lambda: self.now[0],
+                           lambda level, text: self.logs.append((level, text)), ident=ident,
+                           clock=lambda: self.now[0],
                            spawn=self.pending.append, runner_check=runner_check, progress=progress)
 
     def run_threads(self) -> None:
@@ -649,3 +660,137 @@ def test_a_stranded_job_is_moved_after_five_of_its_machines_heartbeats(stale: st
     h.github.jobs["me/one"] = [stranded(age=age)]
     h.fleet.tick()
     assert (h.github.calls == [("cancel", "me/one", 70)]) is moved
+
+
+# ---- several computers serving one system ----
+
+def other(n: int, *, online: bool = False, busy: bool = False, name: str = "",
+          label: str = "runshed-windows") -> RunnerInfo:
+    return RunnerInfo(n, name or f"runshed-mac-ffffff-windows-{n:06x}", online, busy, ("self-hosted", label))
+
+
+def two_computers() -> tuple[Harness, Harness]:
+    """Two computers with the same host name, serving Windows jobs of the same repos through one GitHub."""
+    first = Harness(ident="aaaaaa")
+    return first, Harness(ident="bbbbbb", github=first.github, now=first.now)
+
+
+def test_one_queued_job_gets_one_runner_across_two_computers() -> None:
+    first, second = two_computers()
+    first.github.jobs["me/one"] = [job()]
+    first.fleet.tick()
+    second.fleet.tick()
+    assert [name[:22] for _, name in first.github.made] == ["runshed-pc-aaaaaa-wind"]
+    assert second.fleet.slots == []   # the first computer's runner, still booting, covers the job
+
+
+def test_when_one_computer_is_full_the_other_takes_the_job() -> None:
+    first, second = two_computers()
+    first.github.jobs["me/one"] = [job(), job(n=2)]
+    first.fleet.tick()   # room for one Windows VM
+    second.fleet.tick()
+    assert [name[:17] for _, name in first.github.made] == ["runshed-pc-aaaaaa", "runshed-pc-bbbbbb"]
+    assert first.said("a windows job waits for a free VM")
+
+
+def test_another_computers_offline_runner_counts_for_a_stranded_jobs_wait() -> None:
+    h = Harness()
+    h.github.jobs["me/one"] = [job()]
+    h.github.runner_list["me/one"] = [other(1)]
+    h.fleet.tick()
+    h.now[0] += 299
+    h.fleet.tick()
+    assert h.github.made == []   # it may be booting
+    h.now[0] += 2
+    h.fleet.tick()
+    assert len(h.github.made) == 1   # 5 minutes offline: its computer crashed or sleeps
+
+
+def test_an_online_runner_covers_a_job_until_it_goes_offline() -> None:
+    h = Harness()
+    h.github.jobs["me/one"] = [job()]
+    h.github.runner_list["me/one"] = [other(1, online=True)]
+    h.now[0] += 1000
+    h.fleet.tick()
+    assert h.github.made == []
+    h.github.runner_list["me/one"] = [other(1)]
+    h.fleet.tick()
+    h.now[0] += 301
+    h.fleet.tick()
+    assert len(h.github.made) == 1
+
+
+@pytest.mark.parametrize("runner", [other(1, busy=True), other(1, online=True, label="runshed-linux"),
+                                    other(1, online=True, name="someone-elses-runner")])
+def test_busy_other_system_and_other_tools_runners_dont_cover_a_job(runner: RunnerInfo) -> None:
+    h = Harness()
+    h.github.jobs["me/one"] = [job()]
+    h.github.runner_list["me/one"] = [runner]
+    h.fleet.tick()
+    assert len(h.github.made) == 1
+
+
+def test_no_runner_list_without_a_job_this_computer_serves() -> None:
+    h = Harness()
+    h.github.jobs["me/one"] = [job(label="runshed-macos")]
+    calls: list[str] = []
+    h.github.runners = lambda repo: calls.append(repo) or []   # type: ignore[method-assign]
+    h.fleet.tick()
+    assert calls == [] and h.github.made == []
+
+
+def test_old_runners_are_only_this_computers_with_either_name() -> None:
+    h = Harness()
+    h.github.runner_list["me/one"] = [RunnerInfo(1, "runshed-pc-a1b2c3-windows-0a0b0c", False, False),
+                                      RunnerInfo(2, "runshed-pc-linux-0a0b0c", False, False),   # before the ID
+                                      RunnerInfo(3, "runshed-pc-ffffff-linux-0a0b0c", False, False),
+                                      RunnerInfo(4, "runshed-pc-2-linux-0a0b0c", False, False),
+                                      RunnerInfo(5, "runshed-pc-a1b2c3-linux-0a0b0c", True, True)]
+    h.fleet.clean_up({})
+    h.fleet.remove_old_runners()
+    assert h.github.deleted == [("me/one", 1), ("me/one", 2)]
+
+
+def test_two_computers_moving_the_same_run_re_run_it_once() -> None:
+    first, second = two_computers()
+    first.github.seen = {("me/one", "RUNSHED_MACOS_SEEN"): "9000"}
+    first.github.jobs["me/one"] = [stranded()]
+    first.fleet.tick()
+    second.fleet.tick()
+    assert first.github.calls == [("cancel", "me/one", 70), ("cancel", "me/one", 70)]
+    first.github.statuses[70] = "completed"
+    first.github.jobs["me/one"] = []
+    first.fleet.tick()
+    second.fleet.tick()
+    assert first.github.calls[2:] == [("rerun", "me/one", 70)]
+    assert second.said("run 70 runs again: another computer re-ran it")
+    first.now[0] += 700
+    first.fleet.tick()
+    second.fleet.tick()
+    assert not [t for level, t in first.logs + second.logs if level == "error"]
+
+
+def test_a_re_run_that_fails_because_another_computer_re_ran_it_is_fine() -> None:
+    h = Harness()
+    h.github.seen = {("me/one", "RUNSHED_MACOS_SEEN"): "9000"}
+    h.github.jobs["me/one"] = [stranded()]
+    h.fleet.tick()
+    h.github.statuses[70] = "completed"
+    h.github.jobs["me/one"] = []
+    h.github.rerun_error = GitHubError("HTTP 403: this run cannot be re-run")
+    answers = iter([("completed", 1), ("queued", 2)])   # the other's re-run lands in between
+    h.github.run_state = lambda repo, run_id: next(answers)   # type: ignore[method-assign]
+    h.fleet.tick()
+    assert h.said("run 70 runs again: another computer re-ran it") and not h.said("re-running run 70")
+
+
+def test_a_re_run_that_fails_on_its_own_is_an_error() -> None:
+    h = Harness()
+    h.github.seen = {("me/one", "RUNSHED_MACOS_SEEN"): "9000"}
+    h.github.jobs["me/one"] = [stranded()]
+    h.fleet.tick()
+    h.github.statuses[70] = "completed"
+    h.github.jobs["me/one"] = []
+    h.github.rerun_error = GitHubError("HTTP 500")
+    h.fleet.tick()
+    assert h.said("me/one: re-running run 70: HTTP 500")

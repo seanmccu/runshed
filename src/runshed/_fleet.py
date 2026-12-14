@@ -10,6 +10,7 @@ without waiting for the boot.
 from __future__ import annotations
 
 import queue
+import re
 import secrets
 import threading
 import time
@@ -18,7 +19,7 @@ from dataclasses import dataclass, field
 from typing import Any, Protocol
 
 from ._errors import RunshedError
-from ._github import GitHub, QueuedJob, served
+from ._github import GitHub, QueuedJob, RunnerInfo, served
 from ._runner import Check
 from ._settings import STALE_BEATS, STALE_DEFAULT, STRANDED_BEATS, Settings, System
 
@@ -103,12 +104,13 @@ class Slot:
 
 class Fleet:
     def __init__(self, settings: Settings, github: GitHub, backends: Mapping[System, Backend], host: str,
-                 log: Log, *, clock: Callable[[], float] = time.time, spawn: Spawn = thread_spawn,
+                 log: Log, *, ident: str, clock: Callable[[], float] = time.time, spawn: Spawn = thread_spawn,
                  runner_check: RunnerCheck | None = None, progress: Progress = lambda: True) -> None:
         self._settings = settings
         self._github = github
         self._backends = {s: b for s, b in backends.items() if s in settings.serve}
         self._host = host
+        self._ident = ident   # this computer's ID (_app.computer_id): runner names carry it, so they never clash
         self._log = log
         self._clock = clock
         self._spawn = spawn
@@ -126,15 +128,17 @@ class Fleet:
         self._failures: dict[System, int] = {}
         self.paused_until: dict[System, float] = {}
         self.sleeping = False
-        self._cancelled_runs: dict[tuple[str, int], float] = {}   # (repo, run): when it was cancelled, to re-run
+        # (repo, run): when it was cancelled, to re-run, and its attempt then (another computer's re-run adds one)
+        self._cancelled_runs: dict[tuple[str, int], tuple[float, int]] = {}
+        self._offline_since: dict[tuple[str, int], float] = {}   # (repo, runner): another computer's, seen offline
         self._runner_check = runner_check
         self._runner_next_check = 0.0
         self.runner_stops: tuple[float, str] | None = None   # what the last runner check said
 
     @property
     def prefix(self) -> str:
-        """The start of every runner name this computer makes."""
-        return f"runshed-{self._host}-"
+        """The start of every runner name this computer makes: its host name, then its ID."""
+        return f"runshed-{self._host}-{self._ident}-"
 
     # ---- the loop ----
 
@@ -291,26 +295,52 @@ class Fleet:
         self.last_heartbeat = now
 
     def _fill(self, repo: str, jobs: list[QueuedJob], now: float) -> None:
-        """Gives each of the repo's queued jobs for a system served here a runner, within each system's limit."""
+        """Gives each of the repo's queued jobs for a system served here a runner, within each system's limit. What
+        already covers a job: this computer's VMs whose runner hasn't started one, and other computers' idle runners
+        (_others), as GitHub gives a queued job to any idle runner with its labels."""
         up = self._systems_up()
         mine = [s for s in self.slots if s.repo == repo]
-        if not jobs and not mine:
+        wanted = {system: sum(1 for j in jobs if system.label in j.labels) for system in up}
+        if not mine and not any(wanted.values()):
             return
-        if mine:
-            by_id = {r.runner_id: r for r in self._github.runners(repo)}
-            for slot in mine:
-                info = by_id.get(slot.runner_id or -1)
-                if info is not None and info.busy and slot.phase in ("waiting", "booting"):
-                    slot.phase, slot.busy_since = "busy", now
+        listed = self._github.runners(repo)
+        by_id = {r.runner_id: r for r in listed}
+        for slot in mine:
+            info = by_id.get(slot.runner_id or -1)
+            if info is not None and info.busy and slot.phase in ("waiting", "booting"):
+                slot.phase, slot.busy_since = "busy", now
+        others = self._others(repo, listed, now)
         for system in up:
-            wanted = sum(1 for j in jobs if system.label in j.labels)
-            covered = sum(1 for s in self.slots if s.repo == repo and s.system is system and s.covering)
-            for _ in range(max(0, wanted - covered)):
+            covered = (sum(1 for s in mine if s.system is system and s.covering)
+                       + sum(1 for r in others if system.label in r.labels))
+            for _ in range(max(0, wanted[system] - covered)):
                 if not self._room(system):
                     self._once(f"full-{repo}-{system}-{int(now) // 300}", "info",
                                f"{repo}: a {system} job waits for a free VM ({self._settings.max(system)} at once)")
                     break
                 self._assign(repo, system, now)
+
+    def _others(self, repo: str, listed: Sequence[RunnerInfo], now: float) -> list[RunnerInfo]:
+        """Other computers' runshed runners in the repo that will take a queued job: idle, and online, or offline
+        for less than a stranded job's wait. GitHub lists a runner as soon as it's made, offline while its VM boots;
+        one left by a computer that crashed or sleeps stays listed offline for up to a day, and mustn't keep jobs
+        waiting that long."""
+        limit = self._settings.stale_seconds * STRANDED_BEATS / STALE_BEATS
+        counted: list[RunnerInfo] = []
+        idle: set[tuple[str, int]] = set()
+        for runner in listed:
+            if not runner.name.startswith("runshed-") or runner.name.startswith(self.prefix) or runner.busy:
+                continue
+            key = (repo, runner.runner_id)
+            idle.add(key)
+            if runner.online:
+                self._offline_since.pop(key, None)
+                counted.append(runner)
+            elif now - self._offline_since.setdefault(key, now) < limit:
+                counted.append(runner)
+        for key in [k for k in self._offline_since if k[0] == repo and k not in idle]:
+            del self._offline_since[key]
+        return counted
 
     # ---- jobs whose machine went quiet ----
 
@@ -346,8 +376,9 @@ class Fleet:
             if beat is None or now - beat >= limits[system]:
                 runs.add(job.run_id)
         for run_id in sorted(runs):
+            _, attempt = self._github.run_state(repo, run_id)
             self._github.cancel_run(repo, run_id)
-            self._cancelled_runs[(repo, run_id)] = now
+            self._cancelled_runs[(repo, run_id)] = (now, attempt)
             self._log("warn", f"{repo}: run {run_id} has a job waiting for a machine that went quiet: cancelled, "
                               "to run again on GitHub's runners")
 
@@ -368,10 +399,21 @@ class Fleet:
         return seen or None
 
     def _rerun_cancelled(self, now: float) -> None:
-        for (repo, run_id), since in list(self._cancelled_runs.items()):
+        """Re-runs each run _move_stranded cancelled, once it has finished. Another computer may have moved the same
+        run: once its attempt has gone up, that one re-ran it, and there's nothing left to do."""
+        for (repo, run_id), (since, attempt) in list(self._cancelled_runs.items()):
             try:
-                if self._github.run_status(repo, run_id) == "completed":
-                    self._github.rerun(repo, run_id)
+                status, now_attempt = self._github.run_state(repo, run_id)
+                if now_attempt > attempt:
+                    self._rerun_by_another(repo, run_id)
+                elif status == "completed":
+                    try:
+                        self._github.rerun(repo, run_id)
+                    except RunshedError:
+                        if self._github.run_state(repo, run_id)[1] <= attempt:
+                            raise
+                        self._rerun_by_another(repo, run_id)
+                        continue
                     del self._cancelled_runs[(repo, run_id)]
                     self._log("info", f"{repo}: run {run_id} runs again, on GitHub's runners for the quiet machine")
                 elif now - since > RERUN_WAIT_SECONDS:
@@ -380,6 +422,10 @@ class Fleet:
                                        f"{RERUN_WAIT_SECONDS // 60} minutes: re-run it by hand")
             except RunshedError as e:
                 self._log("error", f"{repo}: re-running run {run_id}: {e}")
+
+    def _rerun_by_another(self, repo: str, run_id: int) -> None:
+        del self._cancelled_runs[(repo, run_id)]
+        self._log("info", f"{repo}: run {run_id} runs again: another computer re-ran it")
 
     # ---- sleep (a Mac) ----
 
@@ -524,11 +570,14 @@ class Fleet:
         self._list_repos(self._clock())
 
     def remove_old_runners(self) -> None:
-        """Deletes this computer's runners that are offline, left from an earlier run."""
+        """Deletes this computer's idle runners, left from an earlier run: those with its prefix, and those named
+        before runner names had its ID (the host name, then the system)."""
+        systems = "|".join(s.value for s in System)
+        old = re.compile(rf"runshed-{re.escape(self._host)}-({systems})-[0-9a-f]+")
         for repo in self._each():
             try:
                 for runner in self._github.runners(repo):
-                    if runner.name.startswith(self.prefix) and not runner.busy:
+                    if (runner.name.startswith(self.prefix) or old.fullmatch(runner.name)) and not runner.busy:
                         self._github.delete_runner(repo, runner.runner_id)
                         self._log("info", f"{repo}: removed runner {runner.name}, left from an earlier run")
             except RunshedError as e:

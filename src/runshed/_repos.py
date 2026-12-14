@@ -11,7 +11,7 @@ from ._errors import RunshedError
 from ._github import GitHub
 from ._report import Report
 from ._runner import Runner
-from ._settings import Settings
+from ._settings import STALE_DEFAULT, Settings
 
 PICK_REPO = "seanmccu/runshed"   # where the pick workflow is, which a served repo's workflows call
 # The pick workflow as an Actions policy's patterns see it, at a commit (callers pin one)
@@ -142,6 +142,24 @@ def pick_allowed(patterns: list[str]) -> bool:
     if any(fnmatchcase(PICK_USES.lower(), w[1:].lower()) for w in words if w.startswith("!")):
         return False
     return any(fnmatchcase(PICK_USES.lower(), w.lower()) for w in words if not w.startswith("!"))
+
+
+def check_shared_settings(report: Report, github: GitHub, settings: Settings, repo: str) -> None:
+    """Whether the repo's fallback and stale-limit variables say what this computer's settings do. Each computer
+    serving a system writes them when its service starts, and the last write wins, so computers serving one system
+    need the same fallback and heartbeat_seconds."""
+    stale = None if settings.stale_seconds == STALE_DEFAULT else str(settings.stale_seconds)
+    for system in settings.serve:
+        wants: list[tuple[str, str | None, str]] = [
+            (system.fallback_variable, None if settings.fallback(system) else "false", f"[{system}] fallback"),
+            (system.stale_variable, stale, "[service] heartbeat_seconds")]
+        for name, want, setting in wants:
+            have = github.variable(repo, name)
+            if have != want:
+                report.warn(f"{repo}: {name} is {have or 'unset'}, but this computer's {setting} makes it "
+                            f"{want or 'unset'}: another computer serving {system} jobs there has other settings, "
+                            "or this one's service hasn't started since they changed (runshed restart). Computers "
+                            f"serving {system} jobs need the same fallback and heartbeat_seconds")
 
 
 def check_pick_access(report: Report, github: GitHub) -> None:

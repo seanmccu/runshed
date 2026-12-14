@@ -20,7 +20,7 @@ from test_macos import pinned as macos_pinned
 from test_tools import pinned, zipped
 
 from runshed import _github, _macos, _pin, _repos, _service, _windows
-from runshed._app import STATE_SECONDS, Runshed, host_name
+from runshed._app import ID_FILE, STATE_SECONDS, Runshed, computer_id, host_name
 from runshed._errors import RunshedError, SettingsError
 from runshed._http import Response
 from runshed._linux import template_tag
@@ -69,6 +69,42 @@ def with_tools(tmp_path: Path) -> tuple[Settings, FakeHttp]:
     settings = replace(make_settings(), windows=pinned(data))
     http = github_http().on("GET", r"github\.com/[^/]+/[^/]+/releases/download|cdn\.oneget\.org", reply(200, data))
     return settings, http
+
+
+def test_computer_id_is_made_once_and_kept(tmp_path: Path) -> None:
+    made = computer_id(tmp_path)
+    assert len(made) == 6 and int(made, 16) >= 0
+    assert computer_id(tmp_path) == made == (tmp_path / ID_FILE).read_text(encoding="utf-8").strip()
+    (tmp_path / ID_FILE).write_text("not an id\n", encoding="utf-8")
+    assert computer_id(tmp_path) != "not an id"
+
+
+class Variables:
+    def __init__(self, values: dict[str, str]) -> None:
+        self.values = values
+
+    def variable(self, repo: str, name: str) -> str | None:
+        return self.values.get(name)
+
+
+def test_shared_settings_match_when_both_are_the_defaults() -> None:
+    report = Report()
+    _repos.check_shared_settings(report, Variables({}), make_settings(), "me/one")   # type: ignore[arg-type]
+    assert report.lines == []
+
+
+def test_shared_settings_that_differ_are_warned_about() -> None:
+    report = Report()
+    settings = make_settings(RUNSHED_SERVICE_SYSTEMS="windows linux", RUNSHED_LINUX_FALLBACK="false",
+                             RUNSHED_SERVICE_HEARTBEAT_SECONDS="30")
+    variables = Variables({"RUNSHED_LINUX_FALLBACK": "false", "RUNSHED_WINDOWS_FALLBACK": "false",
+                           "RUNSHED_WINDOWS_STALE_SECONDS": "90"})
+    _repos.check_shared_settings(report, variables, settings, "me/one")   # type: ignore[arg-type]
+    assert [line.level for line in report.lines] == [Level.WARN, Level.WARN]
+    assert report.lines[0].text.startswith("me/one: RUNSHED_WINDOWS_FALLBACK is false, but this computer's "
+                                           "[windows] fallback makes it unset: another computer serving windows")
+    assert report.lines[1].text.startswith("me/one: RUNSHED_LINUX_STALE_SECONDS is unset, but this computer's "
+                                           "[service] heartbeat_seconds makes it 90")
 
 
 def test_host_name() -> None:
