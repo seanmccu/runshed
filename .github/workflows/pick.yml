@@ -2,16 +2,16 @@
 # writes a heartbeat (the repo variable RUNSHED_<SYSTEM>_SEEN, the time in seconds) every minute, or every
 # [service] heartbeat_seconds; when it is under the stale limit the system's jobs go to [self-hosted,
 # runshed-<system>], else to GitHub's runner. The stale limit is RUNSHED_<SYSTEM>_STALE_SECONDS, which runshed writes
-# to the repo when the machine's heartbeat isn't every minute, else the stale-seconds input (180: 3 heartbeats).
+# to the repo when the machine's heartbeat isn't every minute, else 180 s (3 heartbeats).
 # Unless the fallback is off: when the repo variable RUNSHED_<SYSTEM>_FALLBACK is false (runshed writes it from the
 # machine's [<system>] fallback setting; an organization variable works too), a stale heartbeat still sends the jobs
 # to [self-hosted, runshed-<system>], where they wait for the machine. Only for a system the repo has a heartbeat for:
 # one no machine has served goes to GitHub's runner, as its jobs would otherwise wait forever.
 #
 # When a system the repo is set up for (it has the system's heartbeat variable) falls back to GitHub's runner, which
-# costs paid minutes, or waits for a machine that's off, the pick job says so: in a comment on the pull request, one per PR, edited on later runs (and
-# when they are back on local runners), and in the run's job summary. Commenting needs the caller to give its
-# pick job pull-requests: write; without it the job only writes the summary.
+# costs paid minutes, or waits for a machine that's off, the pick job says so: in a comment on the pull request, one
+# per PR, edited on later runs (and when they are back on local runners), and in the run's job summary. Commenting
+# needs the caller to give its pick job pull-requests: write; without it the job only writes the summary.
 #
 # Use it from a workflow in a private repo (see examples/using-pick.yml):
 #   jobs:
@@ -20,7 +20,7 @@
 #       permissions:
 #         pull-requests: write    # for the comment; leave it out for none
 #       with:
-#         seen: ${{ toJSON(vars) }}
+#         vars: ${{ toJSON(vars) }}
 #     test:
 #       needs: pick
 #       runs-on: ${{ fromJSON(needs.pick.outputs.windows) }}
@@ -29,26 +29,22 @@ name: Pick runners
 on:
   workflow_call:
     inputs:
-      seen:
-        description: "The calling repo's variables: toJSON(vars)"
+      vars:
+        description: "The calling repo's variables, toJSON(vars): runshed's heartbeat, fallback and stale limit"
         type: string
         required: true
-      linux:
+      linux-hosted:
         description: "GitHub's runner for Linux jobs when no machine serves them"
         type: string
-        default: ubuntu-24.04
-      windows:
+        default: ubuntu-latest
+      windows-hosted:
         description: "GitHub's runner for Windows jobs when no machine serves them"
         type: string
         default: windows-latest
-      macos:
+      macos-hosted:
         description: "GitHub's runner for macOS jobs when no machine serves them"
         type: string
         default: macos-latest
-      stale-seconds:
-        description: "A heartbeat older than this means the machine is off, unless the repo's RUNSHED_<SYSTEM>_STALE_SECONDS says otherwise"
-        type: number
-        default: 180
     outputs:
       linux:
         description: "runs-on for Linux jobs, as JSON: fromJSON() it"
@@ -75,19 +71,19 @@ jobs:
     steps:
       - id: pick
         env:
-          LINUX_SEEN: ${{ fromJSON(inputs.seen).RUNSHED_LINUX_SEEN }}
-          WINDOWS_SEEN: ${{ fromJSON(inputs.seen).RUNSHED_WINDOWS_SEEN }}
-          MACOS_SEEN: ${{ fromJSON(inputs.seen).RUNSHED_MACOS_SEEN }}
-          LINUX_FALLBACK: ${{ fromJSON(inputs.seen).RUNSHED_LINUX_FALLBACK }}
-          WINDOWS_FALLBACK: ${{ fromJSON(inputs.seen).RUNSHED_WINDOWS_FALLBACK }}
-          MACOS_FALLBACK: ${{ fromJSON(inputs.seen).RUNSHED_MACOS_FALLBACK }}
-          LINUX_STALE: ${{ fromJSON(inputs.seen).RUNSHED_LINUX_STALE_SECONDS }}
-          WINDOWS_STALE: ${{ fromJSON(inputs.seen).RUNSHED_WINDOWS_STALE_SECONDS }}
-          MACOS_STALE: ${{ fromJSON(inputs.seen).RUNSHED_MACOS_STALE_SECONDS }}
-          LINUX_HOSTED: ${{ inputs.linux }}
-          WINDOWS_HOSTED: ${{ inputs.windows }}
-          MACOS_HOSTED: ${{ inputs.macos }}
-          STALE: ${{ inputs.stale-seconds }}
+          LINUX_SEEN: ${{ fromJSON(inputs.vars).RUNSHED_LINUX_SEEN }}
+          WINDOWS_SEEN: ${{ fromJSON(inputs.vars).RUNSHED_WINDOWS_SEEN }}
+          MACOS_SEEN: ${{ fromJSON(inputs.vars).RUNSHED_MACOS_SEEN }}
+          LINUX_FALLBACK: ${{ fromJSON(inputs.vars).RUNSHED_LINUX_FALLBACK }}
+          WINDOWS_FALLBACK: ${{ fromJSON(inputs.vars).RUNSHED_WINDOWS_FALLBACK }}
+          MACOS_FALLBACK: ${{ fromJSON(inputs.vars).RUNSHED_MACOS_FALLBACK }}
+          LINUX_STALE: ${{ fromJSON(inputs.vars).RUNSHED_LINUX_STALE_SECONDS }}
+          WINDOWS_STALE: ${{ fromJSON(inputs.vars).RUNSHED_WINDOWS_STALE_SECONDS }}
+          MACOS_STALE: ${{ fromJSON(inputs.vars).RUNSHED_MACOS_STALE_SECONDS }}
+          LINUX_HOSTED: ${{ inputs.linux-hosted }}
+          WINDOWS_HOSTED: ${{ inputs.windows-hosted }}
+          MACOS_HOSTED: ${{ inputs.macos-hosted }}
+          STALE: 180   # 3 heartbeats of 60 s, when the repo has no RUNSHED_<SYSTEM>_STALE_SECONDS
           EVENT: ${{ github.event_name }}
           PR: ${{ github.event.pull_request.number }}
           REPO: ${{ github.repository }}
@@ -107,7 +103,7 @@ jobs:
             else echo "$(( s / 86400 )) days"; fi
           }
           pick() {  # system, its heartbeat ("" when the repo has none), GitHub's runner, its fallback setting, its
-                    # stale limit ("" for the input's)
+                    # stale limit ("" for the default)
             local system=$1 seen=$2 hosted=$3 fallback=$4 stale=$STALE why
             [[ "$5" =~ ^[1-9][0-9]*$ ]] && stale=$5
             if [[ "$seen" =~ ^[0-9]+$ ]] && (( now - seen < stale && seen <= now + 60 )); then

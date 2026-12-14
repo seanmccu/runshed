@@ -75,7 +75,3 @@ class Report:
     @property
     def failures(self) -> list[Line]:
         return [line for line in self.lines if line.level is Level.FAIL]
-
-    @property
-    def warnings(self) -> list[Line]:
-        return [line for line in self.lines if line.level is Level.WARN]

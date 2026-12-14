@@ -18,7 +18,7 @@ repos = []
 # A private repo with the probe workflow (.github/workflows/runshed-probe.yml), which runshed test starts to
 # check what a job can and can't reach. "": test skips the probe.
 probe_repo = ""
-# The name runshed github offers the new GitHub App under (names are global on GitHub)
+# The name runshed app offers the new GitHub App under (names are global on GitHub)
 app_name = "runshed"
 
 # ---- How it runs -------------------------------------------------------------------------------------
@@ -52,7 +52,7 @@ osx_arm64_sha256 = "25a065af409ffa317ab4d5a3b614dd15fc9c40f2172bc1b35a1b1258e919
 
 # ---- Linux jobs, in sbx (Docker Sandboxes) -----------------------------------------------------------
 # Each job gets a new sandbox (a microVM) from a template runshed setup builds, deleted when the job ends. Its
-# network is sbx's policy: what sbx's global rules allow (GitHub, package registries), nothing else; never the PC,
+# network is sbx's policy: what sbx's global rules allow (GitHub, package registries), nothing else; never the host,
 # the home network or the tailnet. The job runs as a user with sudo, as on GitHub's runners: the policy holds outside
 # the VM, so root inside can't lift it.
 [linux]

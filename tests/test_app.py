@@ -14,7 +14,7 @@ from test_macos import MACOS, Vms, installed, tarred
 from test_macos import pinned as macos_pinned
 from test_tools import pinned, zipped
 
-from runshed import _app, _github, _macos, _pin, _service
+from runshed import _github, _macos, _pin, _service, _windows
 from runshed._app import Runshed, host_name
 from runshed._errors import RunshedError, SettingsError
 from runshed._linux import template_tag
@@ -73,13 +73,13 @@ def test_setup_downloads_the_tools_when_windows_sandbox_is_on(tmp_path: Path) ->
 
 @pytest.fixture(autouse=True)
 def no_classic_sandbox(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(_app, "CLASSIC_SANDBOX", tmp_path / "no-such" / "WindowsSandbox.exe")
+    monkeypatch.setattr(_windows, "CLASSIC_SANDBOX", tmp_path / "no-such" / "WindowsSandbox.exe")
 
 
 def test_setup_says_to_update_a_classic_windows_sandbox(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     classic = tmp_path / "WindowsSandbox.exe"
     classic.write_text("", encoding="utf-8")
-    monkeypatch.setattr(_app, "CLASSIC_SANDBOX", classic)
+    monkeypatch.setattr(_windows, "CLASSIC_SANDBOX", classic)
     runner = FakeRunner().on(["wsb"], missing("wsb"))
     with pytest.raises(RunshedError, match="from the Start menu"):
         make(tmp_path, runner).setup(Report())
@@ -203,7 +203,7 @@ def macos_app(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, vms: Vms, *, free
     settings = replace(settings, macos=replace(macos_pinned(data), base_image=settings.macos.base_image))
     http = github_http().on("GET", r"github\.com/openai/(tart|softnet)/releases/download/", reply(200, data))
     monkeypatch.setattr(_macos, "setuid_root", lambda path: True)
-    monkeypatch.setattr(_app.shutil, "disk_usage", lambda path: shutil._ntuple_diskusage(1, 1, free_gb * 10**9))
+    monkeypatch.setattr(_macos.shutil, "disk_usage", lambda path: shutil._ntuple_diskusage(1, 1, free_gb * 10**9))
     return make(tmp_path, vms.runner, http, settings, platform="darwin")
 
 
@@ -231,7 +231,7 @@ def test_setup_checks_the_space_for_the_macos_image(tmp_path: Path, monkeypatch:
 def test_start_needs_the_macos_base_vm(tmp_path: Path, pem: str, monkeypatch: pytest.MonkeyPatch) -> None:
     _github.store(tmp_path, 5, pem)
     app = macos_app(tmp_path, monkeypatch, Vms(tmp_path))
-    with pytest.raises(SettingsError, match="macOS: Tart and softnet aren't downloaded"):
+    with pytest.raises(SettingsError, match="macos: Tart and softnet aren.t downloaded"):
         app._can_start()
 
 
@@ -243,7 +243,7 @@ def test_the_app_from_a_manifest_and_by_hand(tmp_path: Path, pem: str) -> None:
     key = tmp_path / "other.pem"
     key.write_text(pem, encoding="utf-8")
     assert app.connect_app(6, key) == "runshed"
-    with pytest.raises(SettingsError, match="runshed github"):
+    with pytest.raises(SettingsError, match="runshed app"):
         make(tmp_path / "empty").github()
 
 
@@ -264,7 +264,7 @@ def test_serve_runs_ticks_writes_state_and_stops_cleanly(tmp_path: Path, pem: st
 
 
 def test_start_needs_the_app_and_the_tools(tmp_path: Path, pem: str) -> None:
-    with pytest.raises(SettingsError, match="runshed github"):
+    with pytest.raises(SettingsError, match="runshed app"):
         make(tmp_path).start(Report())
     _github.store(tmp_path, 5, pem)
     with pytest.raises(SettingsError, match="runshed setup"):
@@ -732,9 +732,10 @@ def test_restart_leaves_a_running_service_alone_when_it_couldnt_start_again(tmp_
     _github.store(tmp_path, 5, pem)
     _service.write_state(tmp_path, {"running": True})
     runner = FakeRunner()
-    with pytest.raises(SettingsError, match="runshed setup\nthe service was left as it was"):
+    with pytest.raises(SettingsError, match="(run runshed setup)\\)\nthe service was left as it was"):
         make(tmp_path, runner).restart(Report())
-    assert not _service.stop_file(tmp_path).exists() and runner.calls == []  # not stopped, task untouched
+    # Not stopped, and the task untouched: the only command was the readiness check
+    assert not _service.stop_file(tmp_path).exists() and runner.calls == [("wsb", "list")]
 
 
 def test_restart_stops_then_starts(tmp_path: Path, pem: str) -> None:
@@ -780,7 +781,7 @@ def test_setup_builds_the_linux_template_when_linux_is_served(tmp_path: Path) ->
 def test_start_needs_the_linux_template(tmp_path: Path, pem: str) -> None:
     _github.store(tmp_path, 5, pem)
     settings = make_settings(RUNSHED_SERVICE_SYSTEMS="linux")
-    with pytest.raises(SettingsError, match="Linux template isn't built"):
+    with pytest.raises(SettingsError, match="linux: its template isn.t built"):
         make(tmp_path, linux_runner("runshed-linux:old"), settings=settings).start(Report())
     with pytest.raises(SettingsError, match="sbx isn't installed"):
         make(tmp_path, FakeRunner().on(["sbx"], missing("sbx")), settings=settings).start(Report())

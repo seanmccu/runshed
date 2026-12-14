@@ -1,4 +1,4 @@
-"""runshed's settings: the package's defaults/config.toml with the owner's config.toml on top, and environment
+"""runshed's settings: the package's defaults/config.toml with the user's config.toml on top, and environment
 variables (RUNSHED_<TABLE>_<KEY>) over both, typed and checked. Every problem is reported at once, as one
 SettingsError."""
 
@@ -12,12 +12,13 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
+from typing import Any
 
 from . import _config
 from ._config import Key
 
 PREFIX = "RUNSHED"
-CONFIG_ENV_VAR = "RUNSHED_CONFIG"     # the owner's config.toml, when it isn't the home folder's
+CONFIG_ENV_VAR = "RUNSHED_CONFIG"     # the user's config.toml, when it isn't the home folder's
 HOME_ENV_VAR = "RUNSHED_HOME"         # the home folder, when it isn't ~/.runshed
 # The defaults and pins, shipped in the package, so an installed tool finds them. pin writes them in a checkout.
 DEFAULTS = Path(__file__).resolve().parent / "defaults" / _config.CONFIG_NAME
@@ -130,7 +131,7 @@ class MacosSettings:
 @dataclass(frozen=True)
 class Settings:
     defaults: Path                # the package's defaults/config.toml
-    config: Path | None           # the owner's config.toml read on top, if any
+    config: Path | None           # the user's config.toml read on top, if any
     repos: tuple[str, ...]
     serve: tuple[System, ...]
     probe_repo: str
@@ -147,6 +148,11 @@ class Settings:
         return {System.WINDOWS: self.windows.max, System.LINUX: self.linux.max, System.MACOS: self.macos.max}[system]
 
     @property
+    def runner_version(self) -> str:
+        """[runner] version: one for every system (each system's settings carry its own build's sha256)."""
+        return self.windows.runner.version
+
+    @property
     def stale_seconds(self) -> int:
         """How old this computer's heartbeat may get before the pick job counts it as off."""
         return self.heartbeat_seconds * STALE_BEATS
@@ -159,6 +165,31 @@ class Settings:
     def warm(self, system: System) -> int:
         return {System.WINDOWS: self.windows.warm, System.LINUX: self.linux.warm,
                 System.MACOS: self.macos.warm}[system]
+
+
+def tables(s: Settings) -> dict[str, Any]:
+    """The settings as config.toml lays them out (what config --json prints), with the files they came from: a key
+    has the same name here as in the TOML."""
+    def tool(t: Tool) -> dict[str, str]:
+        return {"version": t.version, "sha256": t.sha256}
+
+    w, lx, m = s.windows, s.linux, s.macos
+    return {
+        "files": {"defaults": str(s.defaults), "config": str(s.config) if s.config else None},
+        "github": {"repos": list(s.repos), "probe_repo": s.probe_repo, "app_name": s.app_name},
+        "service": {"systems": [x.value for x in s.serve], "poll_seconds": s.poll_seconds,
+                    "heartbeat_seconds": s.heartbeat_seconds, "job_timeout_minutes": s.job_timeout_minutes,
+                    "idle_minutes": s.idle_minutes},
+        "runner": {"version": w.runner.version, "win_x64_sha256": w.runner.sha256,
+                   "linux_x64_sha256": lx.runner.sha256, "osx_arm64_sha256": m.runner.sha256},
+        "linux": {"max": lx.max, "fallback": lx.fallback, "warm": lx.warm, "memory_mb": lx.memory_mb, "cpus": lx.cpus,
+                  "image": lx.base_image, "sbx": {"version": lx.sbx_version}, "shellcheck": tool(lx.shellcheck)},
+        "macos": {"max": m.max, "fallback": m.fallback, "warm": m.warm, "memory_mb": m.memory_mb, "cpus": m.cpus,
+                  "dns": list(m.dns), "image": m.base_image, "tart": tool(m.tart), "softnet": tool(m.softnet)},
+        "windows": {"fallback": w.fallback, "warm": w.warm, "memory_mb": w.memory_mb, "dns": list(w.dns),
+                    "git": tool(w.git), "pwsh": tool(w.pwsh), "uv": tool(w.uv), "node": tool(w.node),
+                    "nuget_provider": tool(w.nuget)},
+    }
 
 
 def _tool(v: _config.Values, name: str, table: str, sha: str = "sha256") -> Tool:
@@ -271,7 +302,7 @@ def settings_from_values(values: Mapping[Key, object], defaults: Path = DEFAULTS
 
 def load_settings(config: Path | None, home: Path, platform: str = sys.platform,
                   environ: Mapping[str, str] = os.environ) -> Settings:
-    """Reads and checks the settings. config: the owner's config.toml (default: the file RUNSHED_CONFIG names,
+    """Reads and checks the settings. config: the user's config.toml (default: the file RUNSHED_CONFIG names,
     else home's config.toml, else none). Raises SettingsError."""
     found = _config.find_config(config, CONFIG_ENV_VAR, home, environ)
     loaded = _config.load(DEFAULTS, found)

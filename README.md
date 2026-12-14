@@ -3,11 +3,13 @@
 Runs the GitHub Actions jobs of your private repos on your own machines instead of GitHub's paid runners, each job in
 a fresh VM that is deleted afterwards. When a machine is off or asleep, jobs fall back to GitHub's runners.
 
-| System | Where | Isolated by | Status |
-|---|---|---|---|
-| Windows | Windows 11 Pro PC | Windows Sandbox: a throwaway VM per job | since 0.1.0 |
-| Linux | the same PC | Docker Sandboxes (sbx): a microVM per job | since 0.2.0 |
-| macOS | a Mac with Apple silicon | Tart: a clone of a base VM per job | since 0.3.0 |
+| System | Where | Isolated by |
+|---|---|---|
+| Windows | a Windows 11 Pro PC | Windows Sandbox: a throwaway VM per job |
+| Linux | the same Windows PC | Docker Sandboxes (sbx): a microVM per job |
+| macOS | a Mac with Apple silicon | Tart: a clone of a base VM per job |
+
+runshed is not released yet: the first release will be 0.1.0.
 
 Why it works this way, and the decisions behind it, are in [docs/design.md](docs/design.md).
 
@@ -30,7 +32,7 @@ Why it works this way, and the decisions behind it, are in [docs/design.md](docs
    stops meanwhile, so new jobs go to GitHub's runners.
    The heartbeat also stops when the pinned Actions runner is too old: GitHub stops sending jobs to a runner 63 days
    after a newer release, so the service stops taking them after 61 (it checks every 6 hours; `status` says so).
-   Update runshed before then: Renovate opens a pull request with the new runner (Working on it).
+   Update runshed before then (Install, Updating): each release has the newest runner.
 4. **The pick job** decides where each job runs. Each workflow starts with this small job on GitHub's `ubuntu-slim`
    runner (`.github/workflows/pick.yml`). It reads the heartbeats:
    - **under 3 minutes old** (3 heartbeats): the job goes to your machine;
@@ -55,20 +57,20 @@ CI runs code from pull requests, some written by agents. So:
 - **Windows jobs:**
   - run as a standard user, not an administrator;
   - can't reach private addresses (`10/8`, `172.16/12`, `192.168/16`, `169.254/16`, `100.64/10`, `fc00::/7`,
-    `fe80::/10`), so neither the PC, nor your home network, nor the tailnet. The rules are in the sandbox's
+    `fe80::/10`), so neither the host, nor your home network, nor a tailnet. The rules are in the sandbox's
     firewall, and a standard user can't change them;
   - use public DNS servers (`RUNSHED_WINDOWS_DNS`);
   - have no clipboard, printers, audio, video or GPU from the host;
   - get nothing from the host but the tools, read-only.
 - **Linux jobs:**
   - reach only what sbx's network policy allows (GitHub, package and container registries, OS packages): never
-    the PC, your home network, the tailnet or any other site. The policy is enforced outside the VM, by sbx's
+    the host, your home network, a tailnet or any other site. The policy is enforced outside the VM, by sbx's
     proxy, so the job may have `sudo`, as on GitHub's runners;
   - get nothing from the host but its DNS settings: no folder;
   - get no sbx secret: the service runs no Linux job while sbx has a secret for every sandbox (one scoped to a
-    sandbox, like the agents' GitHub tokens, stays there).
+    sandbox, like an agent's GitHub token, stays there).
 - **macOS jobs:**
-  - run as the image's `admin` user, with `sudo`, as on GitHub's macOS runners. The owner chose this over a
+  - run as the image's `admin` user, with `sudo`, as on GitHub's macOS runners, rather than as a
     standard user ([docs/design.md](docs/design.md)): jobs that install with `sudo` or Homebrew work as they do on
     GitHub. It gives nothing outside the VM, because what keeps a job in is outside it: Tart and softnet run on the
     Mac, and the job can change anything in its own VM, which is deleted afterwards;
@@ -81,7 +83,7 @@ CI runs code from pull requests, some written by agents. So:
     sharing off, and each VM gets a random MAC address and serial number;
   - runshed reaches into the VM through Tart's guest agent, to start the runner; nothing in the VM can use it
     to reach the Mac.
-- **The stack on the PC** listens on localhost only, which no VM can reach.
+- **A service on the host** that listens on localhost only is out of every VM's reach.
 - **Never a public repo.** The service skips one, and `test` fails on it.
 - **No secrets** but the job's `GITHUB_TOKEN`. Don't install the App on a repo whose workflows use secrets (Actions,
   environment or Dependabot secrets): its jobs would bring them onto your machine. runshed doesn't check this. The
@@ -89,11 +91,13 @@ CI runs code from pull requests, some written by agents. So:
 - **Limits.**
   - Windows Sandbox has no network allowlist, only on or off: a Windows job reaches the whole internet. So does a
     macOS job: softnet filters by address, not by site name.
-  - Linux jobs share sbx's global rules with every other sandbox on the PC (the agents' too): a global allow you add
-    for them reaches CI jobs as well.
+  - Linux jobs share sbx's global rules with every other sandbox on the computer (an agent's too): a global allow
+    you add for one reaches CI jobs as well.
   - A job's writes outside the VM are what its `GITHUB_TOKEN` allows.
 - **The GitHub App** has Administration, Actions and Variables (write), and is installed only on the repos you pick.
   Its key stays in the home folder (`~/.runshed`), one per machine, never in a VM or a repo.
+- **Runner names** carry the computer's name (`runshed-<computer>-<system>-<id>`), which the served repos' job logs
+  and runner lists show.
 
 ## Install
 
@@ -117,11 +121,11 @@ jobs. The rest of this section is what each step does, and how to run them one a
 names. It holds your `config.toml`, the App's key, the tools, the Linux template's files, the macOS VMs, and the
 service's state and log. Secrets are files only you can read there, not in a keychain.
 
-**The PC.** `init` runs these, which you can also run one at a time:
+**On Windows,** `init` runs these, which you can also run one at a time:
 
 ```powershell
 runshed setup      # elevated the first time: turns on Windows Sandbox; then reboot and run it again
-runshed github     # once: creates the App in your browser; install it on the private repos to serve
+runshed app        # once: creates the App in your browser; install it on the private repos to serve
 runshed start      # the scheduled task "runshed", at your sign-in, started now
 runshed test       # settings, App, repos, this computer, and a fresh VM on each system, checked
 ```
@@ -148,7 +152,7 @@ and while one runs (or `[windows] warm = 1` keeps one started) you can't open Wi
 
 ```sh
 runshed setup      # Tart, softnet, and the base VM (downloads a 27 GB macOS image the first time)
-runshed github --app-id <id> --key <file>      # the App made on the PC, with a key of its own for this Mac
+runshed app --app-id <id> --key <file>         # the App made on your other computer, with this Mac's own key
 runshed start      # the LaunchAgent "runshed", at your sign-in, started now
 runshed test
 ```
@@ -167,7 +171,7 @@ Tart is under the Functional Source License (FSL-1.1-ALv2): any use but offering
 allowed, and each release becomes Apache 2.0 two years on. softnet is under the same license.
 
 **Your settings** go in `config.toml` in the home folder, on top of the defaults a key at a time. Keep the file
-where you like (the owner keeps it in a settings repo) and copy it in. For example:
+where you like (in a settings repo of yours, say) and copy it in. For example:
 
 ```toml
 [linux]
@@ -186,7 +190,7 @@ file for that command only. A key nothing reads, a string where the defaults hav
 **Another computer** uses the same App with a key of its own: `runshed init --join` opens GitHub's list of your
 Apps, where you open runshed's App and click Generate a private key under Private keys; it picks the `.pem` up from
 your Downloads folder, asks for the App's ID (on the same page), checks the key and deletes the download. By hand:
-generate the key there, then `runshed github --app-id <id> --key <file>`.
+generate the key there, then `runshed app --app-id <id> --key <file>`.
 
 **Updating:** stop the service first: its program is in the folder the install replaces (on Windows, a running
 program can't even be deleted). `stop` deletes the VMs, so a job running in one fails: check `runshed status` first. Then
@@ -194,7 +198,7 @@ program can't even be deleted). `stop` deletes the VMs, so a job running in one 
 
 ```powershell
 runshed stop
-uv tool install --force git+https://github.com/seanmccu/runshed@<new tag>
+uv tool upgrade runshed      # until the first release: uv tool install --force git+https://github.com/seanmccu/runshed
 runshed setup
 runshed start
 ```
@@ -202,26 +206,6 @@ runshed start
 If an install already failed with "Access is denied" (the `runshed` command is gone, the service still runs), stop
 the service by hand, `New-Item "$HOME\.runshed\stop-requested" -ItemType File`, wait 15 seconds, then
 install and start again.
-
-**From ci-runners (0.5) to runshed (0.6)** everything is renamed: the command, the home folder (`~/.ci-runners` to
-`~/.runshed`), the variables (`CI_RUNNERS_*` to `RUNSHED_*`), the scheduled task or LaunchAgent, the runner labels
-(`runshed-<system>`) and the heartbeat variables (`RUNSHED_<SYSTEM>_SEEN`). There is no migration code: move by hand
-while no job runs, on each machine.
-
-1. `ci-runners status`: no VM busy. Then `ci-runners stop`.
-2. Take out the old service, so it doesn't start again at sign-in: on Windows
-   `Unregister-ScheduledTask -TaskName ci-runners -Confirm:$false`; on a Mac
-   `launchctl bootout gui/$(id -u)/ci-runners; rm ~/Library/LaunchAgents/ci-runners.plist`.
-3. `uv tool uninstall ci-runners`, then install runshed (above).
-4. Rename `~/.ci-runners` to `~/.runshed`. In `config.toml`, change `app_name` only if you want the App's new
-   default; the App you have keeps its name either way. On a Mac, the softnet copy keeps its owner and setuid bit.
-5. `runshed setup` (it builds the Linux template and the macOS base VM again under the new names), `start` and
-   `test`.
-6. Delete what the old names left: each old sbx template (`sbx template ls`, then
-   `sbx template rm --force docker.io/library/ci-runners-linux:<tag>`), and on a Mac each old base VM, now in
-   `~/.runshed/tart` (`TART_HOME=~/.runshed/tart tart list`, then `tart delete` with the same `TART_HOME` for each
-   `ci-runners-macos-` one). In each served repo, point the pick job at `seanmccu/runshed`, and delete the `CI_RUNNERS_<SYSTEM>_SEEN`
-   variables.
 
 ## Using it in a repo
 
@@ -241,14 +225,15 @@ jobs:
     permissions:
       pull-requests: write    # for the fallback comment (below); leave it out for none
     with:
-      seen: ${{ toJSON(vars) }}
+      vars: ${{ toJSON(vars) }}
   test:
     needs: pick
     runs-on: ${{ fromJSON(needs.pick.outputs.windows) }}
 ```
 
-`examples/using-pick.yml` has a matrix too. The pick workflow's inputs `linux`, `windows` and `macos` name GitHub's
-runner to fall back to (default `ubuntu-24.04`, `windows-latest`, `macos-latest`).
+`examples/using-pick.yml` has a matrix too. The pick workflow's inputs `linux-hosted`, `windows-hosted` and
+`macos-hosted` name GitHub's runner to fall back to (default `ubuntu-latest`, `windows-latest`, `macos-latest`).
+Its `vars` input is the repo's variables, where runshed keeps its heartbeat, fallback and stale limit.
 
 **When jobs fall back** to GitHub's runners (paid minutes), the pick job says so:
 - **On a pull request** it adds one comment: which systems ran on GitHub runners instead of local runners, and why
@@ -281,30 +266,36 @@ files from the clone, so the App needs no access to your code.
 ## Commands
 
 ```powershell
-runshed init               # setup, github, start and test in order, asking for the rights it needs; again
+runshed init               # setup, app, start and test in order, asking for the rights it needs; again
                               # after the reboot, or to pick up where it stopped (--join: another computer,
                               # with the App one of yours made)
 runshed setup              # what this computer needs (Windows: elevated once to turn on Windows Sandbox;
                               # Linux: builds the sbx template; macOS: Tart, softnet and the base VM)
-runshed github             # create the App in your browser (--app-id and --key: one you have)
+runshed app                # create the App in your browser (--app-id and --key: one you have)
 runshed start              # start the service, and at every sign-in (a scheduled task on Windows, a
                               # LaunchAgent on a Mac)
 runshed stop               # stop it: heartbeat off (jobs go to GitHub's runners), its VMs deleted
 runshed restart            # after changing a setting (a service that couldn't start again keeps running)
-runshed status             # the service, its heartbeat and its VMs (--json for scripts; "service" says
-                              # which kind)
+runshed status             # the service, its heartbeat and its VMs (--json for scripts: below)
 runshed test               # everything, then a fresh VM on each system, checked (--no-probe to skip the
                               # VMs; --workflow to also run the probe workflow through GitHub)
 runshed repo check <owner/name>  # one repo: private, served here, can call the pick workflow, and (in a
                               # clone of it, or --path) each job's runs-on from the pick job; changes nothing
 runshed repo add <owner/name>    # repo check, then the pick job and runs-on changes to paste into each
                               # workflow; edits nothing
-runshed config             # the settings it reads, checked (--json: "defaults" and "config" are the files)
-runshed pin                # maintainers, in a checkout: newest tools and base images at least 14 days old
-                              # (--dry-run; --checksums: the sha256s for the versions pinned)
+runshed config             # the settings it reads, checked, as config.toml names them (--json: the same,
+                              # with "files": the defaults and your config.toml)
 runshed --quiet test       # any command: print only the !! and FAIL lines
 runshed --config F test    # any command: read F instead of ~/.runshed/config.toml
 ```
+
+**Exit codes:** 0 when everything passed, 1 when something failed (a FAIL line says what), 2 for a usage mistake,
+130 when stopped with Ctrl+C.
+
+**`status --json`** has `running`, `task` (the scheduled task's or LaunchAgent's state) and `service` (which of
+the two), `heartbeat_seconds_ago`, `stale_seconds` (older than this, jobs go to GitHub's runners), `systems`,
+`repos` (served now), `repos_filter` (`[github] repos`; empty: all), `fallback` (each system's setting), `ready`
+(each system: `null`, or why it isn't), `slots` (each VM: `name`, `phase`, `repo`) and `log`.
 
 **Logs:** the service writes to `logs/serve.log` in the home folder, and its state (what `status` reads) to
 `state.json` beside it.
@@ -358,14 +349,14 @@ change them.
 
 ## Not captured here (by design)
 
-- **The GitHub App** lives on GitHub, made by `runshed github`; its key is in each machine's home folder.
+- **The GitHub App** lives on GitHub, made by `runshed app`; its key is in each machine's home folder.
 - **The repo setting** that lets your other private repos call the pick workflow (Using it in a repo, step 2).
 - **Renovate's GitHub App,** installed on this repo; `renovate.json` holds its settings.
 - **PyPI's trusted publisher** for `runshed`: this repo, `publish.yml`, environment `pypi`. No token exists.
 - **Your `config.toml`**, copied into each machine's home folder.
 - **softnet's setuid bit**, set by you with `sudo` (Install, a Mac).
 - **sbx** (Docker Sandboxes): installed and signed in by you, with its global network policy, which Linux jobs share
-  with every sandbox on the PC.
+  with every sandbox on the computer.
 
 ## Working on it
 
@@ -383,24 +374,26 @@ AGENTS.md has the rules, and docs/design.md the decisions.
 pull requests. A `# renovate:` comment above a pin in the defaults says where it comes from. For the tools the VMs
 get, it changes the versions only, in one PR labelled `needs-pin`: on that branch run `uv run runshed pin
 --checksums`, then commit and push the defaults (CI fails until the sha256s are the versions'). Each PR says how to
-apply it. `runshed pin` still takes everything at once, for an update outside Renovate.
+apply it. `runshed pin` still takes everything at once, for an update outside Renovate (`--dry-run` prints the
+pins without writing them). It's for maintainers, so `--help` doesn't list it.
 
 ## Layout
 
 ```
 src/runshed/             the package: cli.py (the commands), _app.py (what they do), _fleet.py (the service's
-                            core), _windows.py (Windows Sandbox), _tools.py (the Windows sandboxes' tools),
-                            _linux.py (sbx: the template and each job's sandbox), _macos.py (Tart: the base VM and
-                            each job's VM), _github.py (the App and GitHub's API), _service.py (the scheduled task
-                            or LaunchAgent, state and log), _power.py (a Mac's sleep), _pin.py, _config.py
-                            (reads the TOML layers), _settings.py (checks them), _paths.py (the home folder)
+                            core), _windows.py (Windows Sandbox: setup and each job's sandbox), _tools.py (the
+                            Windows sandboxes' tools), _linux.py (sbx: the template and each job's sandbox),
+                            _macos.py (Tart: setup, the base VM and each job's VM), _repos.py (repo check and add),
+                            _github.py (the App and GitHub's API), _service.py (the scheduled task or LaunchAgent,
+                            state and log), _power.py (a Mac's sleep), _pin.py (runshed pin), _config.py (reads the
+                            TOML layers), _settings.py (checks them), _paths.py (the home folder)
 src/runshed/defaults/    config.toml: the defaults and pins
 src/runshed/payload/     what runs inside a VM: windows/bootstrap.ps1, linux/build.sh (builds the Linux template),
                             macos/build.sh (builds the macOS base VM)
 .github/workflows/          ci.yml (this repo's CI, on GitHub's runners) and pick.yml (the pick job other repos call)
-.github/CODEOWNERS          the owner owns every file, so main's ruleset counts only their approval
+.github/CODEOWNERS          the maintainer owns every file, so main's ruleset counts only their approval
 renovate.json               Renovate's settings: which pins it updates, and how each PR says to apply it
-docs/                       design.md: why it works this way, and the owner's decisions
+docs/                       design.md: why it works this way, and the decisions behind it
 examples/                   using-pick.yml and the probe workflow
 tests/                      pytest, with fakes for programs and HTTP; check_repo.py (the rules a script can check)
 ```

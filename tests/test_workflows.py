@@ -19,7 +19,7 @@ jobs:
   pick:
     uses: {PICK}  # pinned
     with:
-      seen: ${{{{ toJSON(vars) }}}}
+      vars: ${{{{ toJSON(vars) }}}}
 
   build:
     needs: pick

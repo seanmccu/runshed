@@ -57,7 +57,7 @@ def convert_manifest(http: Http, code: str, api: str = API) -> tuple[int, str, s
     answer = http.request("POST", f"{api}/app-manifests/{code}/conversions", timeout=30, headers=_HEADERS)
     if not answer.ok:
         raise GitHubError(f"GitHub didn't hand over the new App: HTTP {answer.status} (a code works once, within "
-                          "an hour; run runshed github again)")
+                          "an hour; run runshed app again)")
     data = answer.json()
     app_id, slug, pem = (data.get(k) for k in ("id", "slug", "pem")) if isinstance(data, dict) else (None,) * 3
     if not isinstance(app_id, int) or not isinstance(slug, str) or not isinstance(pem, str) or not slug:

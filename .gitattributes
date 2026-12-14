@@ -10,3 +10,5 @@
 *.ps1  text eol=crlf
 # Runs in bash inside the Linux sandbox
 *.sh   text eol=lf
+# shellcheck reads it on Linux and macOS
+.shellcheckrc text eol=lf

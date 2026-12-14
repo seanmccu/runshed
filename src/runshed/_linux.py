@@ -179,3 +179,15 @@ class SbxLinux:
 
     def destroy(self, handle: str) -> None:
         self._sbx("rm", "-f", handle, check=False, timeout=300)
+
+
+def setup(linux: SbxLinux, report: Report) -> bool:
+    """The template built for the current pins. Returns False: no reboot is needed."""
+    report.section("Linux template (sbx)")
+    try:
+        linux.build(report)
+    except NotRunning:
+        raise RunshedError("sbx isn't installed: install Docker Sandboxes and run sbx login, or serve Windows "
+                             "only ([service] systems = [\"windows\"] in your config.toml)") from None
+    return False
+
