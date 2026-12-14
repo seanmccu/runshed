@@ -5,7 +5,7 @@
 - git's index stores text files with the line endings .gitattributes gives them
 - what runs in Windows PowerShell 5.1 (the payload's .ps1) is ASCII
 - no key files are tracked
-- the paths the README and AGENTS.md name exist
+- the paths the README, CONTRIBUTING.md and AGENTS.md name exist
 - each '# renovate:' comment is matched by one of renovate.json's custom managers, so no pin goes unwatched
 """
 
@@ -76,7 +76,7 @@ def check_no_keys(files: list[str]) -> None:
 
 
 def check_doc_paths() -> None:
-    for doc in ("README.md", "AGENTS.md"):
+    for doc in ("README.md", "CONTRIBUTING.md", "AGENTS.md"):
         for found in DOC_PATH.findall((ROOT / doc).read_text(encoding="utf-8")):
             if not (ROOT / found.rstrip("/")).exists():
                 fail(f"{doc} names {found}, which doesn't exist")

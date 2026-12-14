@@ -133,8 +133,8 @@ job can't be moved once it's queued, so where it runs is chosen before it's queu
   about one `ubuntu-slim` minute ($0.002) a workflow run, and 10 to 20 seconds before the real jobs are queued.
 - **Why not simpler:** a flag the service clears on a clean stop is free, but it stays set after a crash, a power
   cut or a sleep, and jobs then wait.
-- **A Mac going to sleep** (ci-runners 0.3.0) sets its heartbeat to 0 first, from macOS's sleep notice, so new jobs go to
-  GitHub's runners at once. While a job runs, it keeps the Mac from idling to sleep; a closed lid still sleeps it.
+- **A Mac going to sleep** (ci-runners 0.3.0) sets its heartbeat to 0 first, from macOS's sleep notice, so new jobs go
+  to GitHub's runners at once. While a job runs, it keeps the Mac from idling to sleep; a closed lid still sleeps it.
 - **A job already queued** for a machine that then went quiet would wait up to 24 hours, when GitHub fails it.
   From ci-runners 0.3.0, any machine's service moves such a job: after 5 minutes, it cancels the job's run and re-runs all of
   it, and the pick job sends it to GitHub's runner. All of it, because "re-run failed jobs" would reuse the pick

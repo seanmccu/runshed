@@ -151,6 +151,7 @@ jobs:
           WINDOWS: ${{ needs.pick.outputs.windows }}
           MACOS: ${{ needs.pick.outputs.macos }}
           PR: ${{ github.event.pull_request.number }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
           START: ${{ needs.clock.outputs.now }}
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -158,7 +159,8 @@ jobs:
           [ "$WINDOWS" = '["self-hosted","runshed-windows"]' ]    # old, but within its own stale limit
           [ "$LINUX" = '"ubuntu-24.04"' ]
           [ "$MACOS" = '["self-hosted","runshed-macos"]' ]       # stale, but its fallback is off: it waits
-          [ -n "$PR" ] || exit 0
+          # A fork's pull request gets a read-only token, so the pick job can't comment there (it says so instead)
+          [ -n "$PR" ] && [ "$HEAD_REPO" = "$GITHUB_REPOSITORY" ] || exit 0
           gh api --paginate "repos/$GITHUB_REPOSITORY/issues/$PR/comments?per_page=100" --jq ".[]
             | select(.user.login == \"github-actions[bot]\" and (.body | startswith(\"<!-- runshed pick:\")))
             | [((.updated_at | fromdateiso8601) >= ($START - 30)), .body] | @json" > comments
@@ -187,9 +189,10 @@ jobs:
     steps:
       - env:
           PR: ${{ github.event.pull_request.number }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
           GH_TOKEN: ${{ github.token }}
         run: |
-          [ -n "$PR" ] || exit 0
+          [ -n "$PR" ] && [ "$HEAD_REPO" = "$GITHUB_REPOSITORY" ] || exit 0  # a fork's PR: no comment (above)
           gh api --paginate "repos/$GITHUB_REPOSITORY/issues/$PR/comments?per_page=100" --jq ".[]
             | select(.user.login == \"github-actions[bot]\" and (.body | startswith(\"<!-- runshed pick:\")))
             | .body | @json" > comments

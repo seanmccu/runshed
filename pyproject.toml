@@ -1,15 +1,32 @@
 # runshed as a Python package. Install for use: uv tool install runshed (until its first release on PyPI:
 # uv tool install git+https://github.com/seanmccu/runshed)
-# Work on it: uv sync, then uv run pytest, uv run ruff check, uv run mypy (README.md).
+# Work on it: uv sync, then uv run pytest, uv run ruff check, uv run mypy (CONTRIBUTING.md).
 [project]
 name = "runshed"
-version = "0.1.0.dev0"
+version = "0.1.0"
 description = "Single-use, isolated self-hosted GitHub Actions runners for private repos"
 readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
 requires-python = ">=3.12"
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "Operating System :: MacOS",
+    "Operating System :: Microsoft :: Windows",
+    "Programming Language :: Python :: 3 :: Only",
+    "Topic :: Software Development :: Build Tools",
+    "Typing :: Typed",
+]
 dependencies = [
     "cryptography==50.0.2",
 ]
+
+[project.urls]
+Homepage = "https://github.com/seanmccu/runshed"
+Issues = "https://github.com/seanmccu/runshed/issues"
+Design = "https://github.com/seanmccu/runshed/blob/main/docs/design.md"
 
 [project.scripts]
 runshed = "runshed.cli:main"
