@@ -120,7 +120,8 @@ def job(repo: str = "me/one", label: str = "runshed-windows", n: int = 1) -> Que
 
 
 class Harness:
-    def __init__(self, settings: Settings | None = None, runner_check: RunnerCheck | None = None) -> None:
+    def __init__(self, settings: Settings | None = None, runner_check: RunnerCheck | None = None,
+                 progress: Callable[[], bool] = lambda: True) -> None:
         self.github = FakeGitHub()
         self.backend = FakeBackend()
         self.now = [10_000.0]
@@ -128,7 +129,7 @@ class Harness:
         self.pending: list[Callable[[], None]] = []
         self.fleet = Fleet(settings or make_settings(), cast(GitHub, self.github), {WIN: self.backend}, "pc",
                            lambda level, text: self.logs.append((level, text)), clock=lambda: self.now[0],
-                           spawn=self.pending.append, runner_check=runner_check)
+                           spawn=self.pending.append, runner_check=runner_check, progress=progress)
 
     def run_threads(self) -> None:
         while self.pending:
@@ -373,7 +374,30 @@ def test_clean_up_deletes_what_an_earlier_run_left() -> None:
                                       RunnerInfo(2, "runshed-pc-windows-bb", True, True),
                                       RunnerInfo(3, "someone-else", False, False)]
     h.fleet.clean_up({WIN: ["old-vm"], System.LINUX: ["not-served"]})
+    assert h.fleet.repos == ("me/one", "me/two") and not h.github.deleted
+    h.fleet.remove_old_runners()
     assert h.backend.destroyed == ["old-vm"] and h.github.deleted == [("me/one", 1)]
+
+
+def test_a_pass_over_the_repos_reports_progress_and_ends_when_the_service_stops() -> None:
+    going = [True]
+    seen: list[int] = []
+
+    def progress() -> bool:
+        seen.append(len(h.github.fallback))
+        return going[0]
+
+    h = Harness(progress=progress)
+    h.fleet.clean_up({})
+    h.fleet.remove_old_runners()
+    assert len(seen) == 2   # before each repo's runners
+    h.github.jobs["me/two"] = [job()]
+    going[0] = False
+    seen.clear()
+    h.fleet.tick()
+    assert len(seen) == 3 and not h.github.fallback and not h.github.made   # each pass ends at its first repo
+    h.fleet.stop()
+    assert {(r, v) for r, _, v in h.github.variables} == {("me/one", "0"), ("me/two", "0")}   # stop reaches each
 
 
 def test_stop_turns_the_heartbeat_off_and_deletes_every_vm() -> None:

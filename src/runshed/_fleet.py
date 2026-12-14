@@ -13,7 +13,7 @@ import queue
 import secrets
 import threading
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
@@ -61,6 +61,9 @@ Log = Callable[[str, str], None]  # (level: info, warn or error, text)
 # while the runner is the newest
 RunnerCheck = Callable[[], tuple[float, str] | None]
 Spawn = Callable[[Callable[[], None]], None]
+# Called before each repo of a pass over the repos, so a long pass (the first, with many repos) can show it's alive:
+# the service writes its state. False ends the pass: the service is stopping.
+Progress = Callable[[], bool]
 
 
 def thread_spawn(work: Callable[[], None]) -> None:
@@ -98,7 +101,7 @@ class Slot:
 class Fleet:
     def __init__(self, settings: Settings, github: GitHub, backends: Mapping[System, Backend], host: str,
                  log: Log, *, clock: Callable[[], float] = time.time, spawn: Spawn = thread_spawn,
-                 runner_check: RunnerCheck | None = None) -> None:
+                 runner_check: RunnerCheck | None = None, progress: Progress = lambda: True) -> None:
         self._settings = settings
         self._github = github
         self._backends = {s: b for s, b in backends.items() if s in settings.serve}
@@ -106,6 +109,7 @@ class Fleet:
         self._log = log
         self._clock = clock
         self._spawn = spawn
+        self._progress = progress
         self._lock = threading.Lock()
         self.slots: list[Slot] = []
         self.ready: dict[System, str | None] = {}
@@ -149,7 +153,7 @@ class Fleet:
         self._write_repo_settings()
         if now - self.last_heartbeat >= self._settings.heartbeat_seconds:
             self._heartbeat(now)
-        for repo in self.repos:
+        for repo in self._each():
             try:
                 jobs = self._github.queued_jobs(repo)
                 self._fill(repo, jobs, now)
@@ -159,6 +163,14 @@ class Fleet:
         self._rerun_cancelled(now)
         self._expire(now)
         self._keep_warm(now)
+
+    def _each(self) -> Iterator[str]:
+        """The served repos, for a pass that calls GitHub for each: the pass ends early when progress says the
+        service is stopping. Not once stop has begun: its heartbeat must reach every repo."""
+        for repo in self.repos:
+            if not self.stopping and not self._progress():
+                return
+            yield repo
 
     def _check_runner(self, now: float) -> None:
         """GitHub stops sending jobs to a runner 63 days after a newer release; a job queued for one would wait. So
@@ -227,7 +239,7 @@ class Fleet:
         variable: 180 s, the default; else RUNSHED_<SYSTEM>_STALE_SECONDS). Once per repo while the service runs, and
         again for a repo added later; one that fails is tried again on the next tick."""
         stale = self._settings.stale_seconds
-        for repo in self.repos:
+        for repo in self._each():
             if repo in self._settings_written:
                 continue
             try:
@@ -267,7 +279,7 @@ class Fleet:
         if value is None and self.sleeping:
             return
         systems = list(self._backends) if value == "0" else self._systems_up()
-        for repo in self.repos:
+        for repo in self._each():
             for system in systems:
                 try:
                     self._github.set_variable(repo, system.seen_variable, value or str(int(now)))
@@ -495,7 +507,8 @@ class Fleet:
     # ---- starting and stopping ----
 
     def clean_up(self, old_handles: Mapping[System, list[str]]) -> None:
-        """Deletes VMs a previous run left (a crash, a reboot) and this computer's runners that are offline."""
+        """Deletes VMs a previous run left (a crash, a reboot) and lists the repos to serve. Then
+        remove_old_runners, which takes a GitHub call per repo."""
         for system, handles in old_handles.items():
             backend = self._backends.get(system)
             if backend is None:
@@ -506,7 +519,10 @@ class Fleet:
                 except RunshedError as e:
                     self._log("warn", f"left from an earlier run: {handle}: {e}")
         self._list_repos(self._clock())
-        for repo in self.repos:
+
+    def remove_old_runners(self) -> None:
+        """Deletes this computer's runners that are offline, left from an earlier run."""
+        for repo in self._each():
             try:
                 for runner in self._github.runners(repo):
                     if runner.name.startswith(self.prefix) and not runner.busy:

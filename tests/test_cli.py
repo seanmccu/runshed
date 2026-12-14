@@ -3,6 +3,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import time
 import tomllib
 from pathlib import Path
 
@@ -80,7 +81,10 @@ def test_status(tmp_path: Path) -> None:
     assert data["slots"][0]["name"] == "vm1"
     # Data, not sentences: the text output says these in words
     assert data["fallback"] == {"windows": True, "linux": True} and data["repos_filter"] == ["me/one"]
-    assert data["systems"] == ["windows", "linux"] and data["stale_seconds"] == 180
+    assert data["systems"] == ["windows", "linux"] and data["stale_seconds"] == 180 and data["phase"] is None
+    _service.write_state(tmp_path / "data", {"running": True, "phase": "starting", "updated": time.time()})
+    code, out, _ = run(tmp_path, "status")
+    assert "service       running, starting: its first pass over the repos (" in out
 
 
 def test_errors_are_fail_lines(tmp_path: Path) -> None:
