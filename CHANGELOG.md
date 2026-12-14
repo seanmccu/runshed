@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.0 - 2026-12-14
 
 - The README says which secrets a served repo may have: environment secrets on an environment only `main` can deploy
   to, used by jobs on GitHub's runners. Repository, organization and Dependabot secrets stay out.
