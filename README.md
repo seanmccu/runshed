@@ -172,7 +172,8 @@ Tart is under the Functional Source License (FSL-1.1-ALv2): any use but offering
 allowed, and each release becomes Apache 2.0 two years on. softnet is under the same license.
 
 **A Linux computer** serves Linux jobs, in sbx as Windows does. sbx supports Ubuntu 24.04 or later, on a computer
-with virtualization (Intel VT-x or AMD-V) turned on in its firmware, or nested virtualization in a VM. runshed needs
+with virtualization (Intel VT-x or AMD-V) turned on in its firmware, or nested virtualization in a VM. runshed is
+tested on Ubuntu 24.04 in WSL 2; a separate Linux computer isn't tested yet. runshed needs
 x64: the runner it pins is the x64 build. Install sbx (Docker's install page for Ubuntu), sign in, and set up its
 network policy: `balanced`, sbx's recommended one, lets sandboxes reach GitHub, package registries and AI services
 and nothing else (Security). runshed never sets sbx's rules itself.
@@ -196,7 +197,7 @@ runshed test
 `setup` checks that the CPU is x64 and that `/dev/kvm` is there, then runs `sudo usermod -aG kvm <you>` (sbx needs
 the group) and `sudo loginctl enable-linger <you>` (systemd then starts your services at boot, so the service runs
 without anyone signed in), when they're needed. A new group reaches your sessions and services only after a reboot:
-signing out isn't enough while lingering keeps your services running. So after adding you to the group, `init` asks
+signing out isn't enough while lingering keeps your services running, nor is it for sbx's daemon, once started. So after adding you to the group, `init` asks
 for a reboot and picks up from there when run again. `setup` on its own stops and prints the two `sudo` commands
 for you to run. It then builds the template, as on Windows. The computer is taken to be always on: runshed doesn't
 watch for sleep on Linux, so a Linux laptop going to sleep leaves its heartbeat fresh for up to 3 heartbeats.
