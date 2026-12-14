@@ -95,7 +95,7 @@ def now(ago: int = 5) -> str:
 
 
 def test_a_fresh_heartbeat_picks_the_local_runner(tmp_path: Path) -> None:
-    picked = pick(tmp_path, LINUX_SEEN=now(), WINDOWS_SEEN=now(170))
+    picked = pick(tmp_path, LINUX_SEEN=now(), WINDOWS_SEEN=now(120))
     assert picked.outputs == {"linux": LOCAL["linux"], "windows": LOCAL["windows"], "macos": '"macos-latest"'}
     assert picked.summary == "" and picked.calls == []
 
@@ -109,22 +109,23 @@ def test_a_system_no_machine_serves_gets_githubs_runner_and_says_nothing(tmp_pat
 @pytest.mark.parametrize(("seen", "why"), [
     ("0", "the local runner was stopped"),
     ("soon", "the local runner's heartbeat isn't a time"),
-    (now(-600), "the local runner's heartbeat is in the future"),
-    (now(200), "the local runner's heartbeat is 3 min old (over 180 s)"),
-    (now(3 * 86400), "the local runner's heartbeat is 3 days old"),
+    (-600, "the local runner's heartbeat is in the future"),
+    (200, "the local runner's heartbeat is 3 min old (over 180 s)"),
+    (3 * 86400, "the local runner's heartbeat is 3 days old"),
 ])
-def test_a_stale_heartbeat_falls_back_to_githubs_runner(tmp_path: Path, seen: str, why: str) -> None:
-    picked = pick(tmp_path, LINUX_SEEN=seen, LINUX_HOSTED="ubuntu-24.04")
+def test_a_stale_heartbeat_falls_back_to_githubs_runner(tmp_path: Path, seen: str | int, why: str) -> None:
+    # A number is seconds ago, taken when the test runs: an age in minutes or days leaves time for slow runners
+    picked = pick(tmp_path, LINUX_SEEN=now(seen) if isinstance(seen, int) else seen, LINUX_HOSTED="ubuntu-24.04")
     assert picked.outputs["linux"] == '"ubuntu-24.04"'
     assert "**Some jobs ran on GitHub runners instead of local runners**" in picked.summary
     assert f"| linux | GitHub runner (`ubuntu-24.04`) | {why}" in picked.summary
 
 
 def test_the_repos_stale_limit_replaces_the_default(tmp_path: Path) -> None:
-    picked = pick(tmp_path, LINUX_SEEN="1000", LINUX_STALE="9999999999", WINDOWS_SEEN=now(100), WINDOWS_STALE="60",
+    picked = pick(tmp_path, LINUX_SEEN="1000", LINUX_STALE="9999999999", WINDOWS_SEEN=now(600), WINDOWS_STALE="300",
                   MACOS_SEEN=now(100), MACOS_STALE="often")
     assert picked.outputs == {"linux": LOCAL["linux"], "windows": '"windows-latest"', "macos": LOCAL["macos"]}
-    assert "| windows | GitHub runner (`windows-latest`) | the local runner's heartbeat is 100 s old (over 60 s)" \
+    assert "| windows | GitHub runner (`windows-latest`) | the local runner's heartbeat is 10 min old (over 300 s)" \
         in picked.summary
 
 
