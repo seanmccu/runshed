@@ -60,8 +60,6 @@ LICENSE                     MIT
 What runshed needs that the repo doesn't hold, so it has to be set up again by hand if lost:
 
 - **The GitHub App,** made by `runshed app`, lives on GitHub; its key is in each machine's home folder.
-- **Access to the pick workflow** while this repo is private: Settings, Actions, General, Access, "Accessible from
-  repositories owned by the user", so the owner's other private repos can call it.
 - **Renovate's GitHub App,** installed on this repo; `renovate.json` holds its settings.
 - **PyPI's trusted publisher** for `runshed`: this repo, `publish.yml`, environment `pypi`. No token exists.
 - **On each machine:** the owner's `config.toml`, copied into the home folder; on a Mac, softnet's setuid bit, set

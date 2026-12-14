@@ -13,7 +13,6 @@ from ._runner import Runner
 from ._settings import Settings
 
 PICK_REPO = "seanmccu/runshed"   # where the pick workflow is, which a served repo's workflows call
-ACCESS_SETTING = ("Settings, Actions, General, Access: \"Accessible from repositories owned by the user\"")
 
 
 def check(github: GitHub, settings: Settings, runner: Runner, report: Report, repo: str, clone: Path, *,
@@ -35,7 +34,7 @@ def check(github: GitHub, settings: Settings, runner: Runner, report: Report, re
                    "empty the list")
     else:
         report.good(f"{name}: private, and served here")
-    check_pick_access(report, github, repo.split("/")[0].lower())
+    check_pick_access(report, github)
     report.section("Workflows")
     return _check_workflows(runner, report, repo, clone, adding=adding)
 
@@ -63,23 +62,13 @@ def add(github: GitHub, settings: Settings, runner: Runner, report: Report, repo
 
 
 
-def check_pick_access(report: Report, github: GitHub, owner: str) -> None:
-    """Whether owner's repos can call the pick workflow: any can while it's public; while it's private, only
-    its owner's, with the access setting on."""
+def check_pick_access(report: Report, github: GitHub) -> None:
+    """Whether other repos can call the pick workflow: any repo can, as long as runshed's repo is public."""
     pick = github.call("GET", f"/repos/{PICK_REPO}", ok_statuses=(403, 404))
     if isinstance(pick, dict) and not pick.get("private"):
         report.good(f"the pick workflow ({PICK_REPO}) is public: any repo can call it")
-        return
-    if owner != PICK_REPO.split("/")[0].lower() or not isinstance(pick, dict):
-        report.bad(f"the pick workflow ({PICK_REPO}) is private: {owner}'s repos can't call it")
-        return
-    access = github.call("GET", f"/repos/{PICK_REPO}/actions/permissions/access", ok_statuses=(403, 404))
-    level = access.get("access_level") if isinstance(access, dict) else None
-    if level in ("user", "organization", "enterprise"):
-        report.good(f"{owner}'s private repos can call the pick workflow ({PICK_REPO})")
     else:
-        report.bad(f"{owner}'s other private repos can't call the pick workflow: on {PICK_REPO}, turn on "
-                   f"{ACCESS_SETTING}")
+        report.bad(f"the pick workflow ({PICK_REPO}) isn't public, so other repos can't call it")
 
 
 
