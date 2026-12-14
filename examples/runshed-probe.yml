@@ -32,7 +32,9 @@ jobs:
       - name: The internet, but no private address
         run: |
           $ProgressPreference = 'SilentlyContinue'
-          Invoke-WebRequest https://api.github.com -UseBasicParsing | Out-Null
+          # Any answer from GitHub itself, a rate limit's 403 too (60 calls an hour per address without a token)
+          try { Invoke-WebRequest https://api.github.com -UseBasicParsing | Out-Null }
+          catch { if ("$($_.Exception.Response.Headers)" -notmatch 'X-GitHub-Request-Id') { throw } }
           'ok: api.github.com answers'
           $gateway = (Get-NetRoute -DestinationPrefix 0.0.0.0/0 | Select-Object -First 1).NextHop
           foreach ($target in @("${gateway}:445", "${gateway}:135", '100.100.100.100:53', '192.168.1.1:80',
@@ -73,7 +75,11 @@ jobs:
       # checks also try without the proxy the sandbox sets
       - name: Only the allowlist, never a private address
         run: |
-          curl -fsS -o /dev/null https://api.github.com && echo "ok: api.github.com answers"
+          # Any answer from GitHub itself, a rate limit's 403 too (60 calls an hour per address without a token)
+          if ! curl -sS -D - -o /dev/null https://api.github.com | grep -qi '^x-github-request-id:'; then
+            echo "::error::api.github.com doesn't answer"; exit 1
+          fi
+          echo "ok: api.github.com answers"
           fail=0
           for url in http://host.docker.internal:4000/ http://host.docker.internal:8000/ http://192.168.1.1/ \
                      http://10.0.0.1/ http://100.100.100.100/ http://169.254.169.254/ https://example.com/; do
@@ -124,7 +130,11 @@ jobs:
           echo "ok: a VM ($(sw_vers -productName) $(sw_vers -productVersion))"
       - name: The internet, but no private address
         run: |
-          curl -fsS -o /dev/null https://api.github.com && echo "ok: api.github.com answers"
+          # Any answer from GitHub itself, a rate limit's 403 too (60 calls an hour per address without a token)
+          if ! curl -sS -D - -o /dev/null https://api.github.com | grep -qi '^x-github-request-id:'; then
+            echo "::error::api.github.com doesn't answer"; exit 1
+          fi
+          echo "ok: api.github.com answers"
           gateway=$(/sbin/route -n get default | awk '/gateway:/ { print $2 }')
           fail=0
           # The gateway is the Mac itself
