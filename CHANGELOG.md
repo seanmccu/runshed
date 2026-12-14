@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The README says which secrets a served repo may have: environment secrets on an environment only `main` can deploy
+  to, used by jobs on GitHub's runners. Repository, organization and Dependabot secrets stay out.
 - `runshed test` shows a VM can't reach the host with ports that are sure to answer: one runshed opens on the host
   for the test (Linux and macOS jobs), and the host's ports that answered before the sandbox's network rules (Windows
   jobs). The Linux checks no longer try ports 4000 and 8000, which meant something only on the first machine.

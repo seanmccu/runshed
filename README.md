@@ -56,8 +56,8 @@ a fresh VM that is deleted afterwards. When a machine is off or asleep, jobs fal
 2. **Run `runshed init`.** It sets this computer up, makes runshed's GitHub App in your browser, starts the service
    and checks a fresh VM on each system. On Windows it asks to turn on Windows Sandbox, then for a reboot: run
    `init` again after it, and it picks up where it stopped.
-3. **Install the App on your private repos,** from the link `init` prints. Not on a repo whose workflows use
-   secrets ([Security](#security)). The service picks a repo up within 5 minutes.
+3. **Install the App on your private repos,** from the link `init` prints. Not on a repo whose jobs would bring
+   secrets onto your machine ([Security](#security)). The service picks a repo up within 5 minutes.
 4. **Point each repo's workflows at the pick job.** In a clone of the repo, run `runshed repo add <owner/name>`. It
    checks the repo and prints the changes to paste into each workflow, pinned to a commit; it edits nothing. For
    example:
@@ -265,9 +265,19 @@ CI runs whatever code a push or pull request brings, some of it written by agent
     to reach the Mac.
 - **A service on the host** that listens on localhost only is out of every VM's reach.
 - **Never a public repo.** The service skips one, and `test` fails on it.
-- **No secrets** but the job's `GITHUB_TOKEN`. Don't install the App on a repo whose workflows use secrets (Actions,
-  environment or Dependabot secrets): its jobs would bring them onto your machine. runshed doesn't check this. The
-  probe workflow checks that its own job sees none.
+- **No secrets in a job here** but its `GITHUB_TOKEN`. runshed doesn't check this, so it's up to the repos you
+  serve:
+  - **No repository or organization secrets for Actions, and no Dependabot secrets.** Any workflow on any branch
+    can read the first two, an agent's branch too, and Dependabot's pull requests bring in new dependency code.
+    Either way the secret would reach your machine.
+  - **Environment secrets are fine** on an environment that only `main` can deploy to (its deployment branches),
+    used only by jobs that stay on GitHub's runners: a plain `runs-on`, such as `ubuntu-latest`, not the pick job's
+    output. A job gets only the secrets it names, so the workflow's other jobs can still run here. A branch can't
+    get the secret, and a change to `main` is one you review, as long as `main` needs your approval to change.
+  - Better still, no secret at all: PyPI's Trusted Publishing and other OIDC sign-ins need none.
+
+  The probe workflow checks that its own job sees no secret. It would see repository and organization secrets, not
+  an environment's.
 - **Limits.**
   - Windows Sandbox has no network allowlist, only on or off: a Windows job reaches the whole internet. So does a
     macOS job: softnet filters by address, not by site name.

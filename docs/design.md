@@ -28,7 +28,10 @@ Five rules follow (AGENTS.md has them as rules for changing the code):
 - **No private networks.** A job reaches the internet, never the host, the home network or the tailnet.
 - **No secrets** but the job's own `GITHUB_TOKEN`. Each runner gets a just-in-time config (`POST
   /repos/{owner}/{repo}/actions/runners/generate-jitconfig`), good for one runner and one job, so no reusable
-  registration token is ever in a VM.
+  registration token is ever in a VM. A repo's other secrets stay off the machine: only environment secrets,
+  on an environment only `main` can deploy to, used by jobs on GitHub's runners (decided 2026-12-14, #51; the
+  README's Security section has the rule). runshed doesn't check this: it would take another App permission, to
+  read secret names and environments, for a rule the repo's owner sets once.
 - **Never a public repo.** Anyone can open a pull request there and run code on the runner; GitHub [advises
   against it](https://docs.github.com/en/actions/security-for-github-actions/security-guides/security-hardening-for-github-actions#hardening-for-self-hosted-runners).
 
