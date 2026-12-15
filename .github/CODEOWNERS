@@ -1,4 +1,4 @@
-# Every file is owned by the repo owner: main's ruleset requires a code owner's approval, so only theirs counts
-# (an approval from another account or GitHub App with write access doesn't). The owner merges their own pull
+# Every file is owned by the maintainer: main's ruleset requires a code owner's approval, so only theirs counts
+# (an approval from another account or GitHub App with write access doesn't). The maintainer merges their own pull
 # requests with the admin bypass, since GitHub doesn't let an author approve their own.
 * @seanmccu

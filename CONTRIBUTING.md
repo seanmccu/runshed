@@ -63,7 +63,7 @@ What runshed needs that the repo doesn't hold, so it has to be set up again by h
 - **The GitHub App,** made by `runshed app`, lives on GitHub; its key is in each machine's home folder.
 - **Renovate's GitHub App,** installed on this repo; `renovate.json` holds its settings.
 - **PyPI's trusted publisher** for `runshed`: this repo, `publish.yml`, environment `pypi`. No token exists.
-- **On each machine:** the owner's `config.toml`, copied into the home folder; on a Mac, softnet's setuid bit, set
+- **On each machine:** the maintainer's `config.toml`, copied into the home folder; on a Mac, softnet's setuid bit, set
   with `sudo`; on a Linux computer, its owner in the `kvm` group and lingering on, also with `sudo`; wherever Linux
   jobs run, sbx, installed and signed in, with its global network policy, which Linux jobs share with every sandbox
   on the computer.
