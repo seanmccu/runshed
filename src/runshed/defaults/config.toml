@@ -71,8 +71,8 @@ cpus = 4
 # The image the template is built from: sbx's shell image with Docker inside (jobs can use docker and docker compose),
 # by digest. sbx builds it daily, tagged <yyyymmdd>-<commit>; Renovate and runshed pin take the newest build at
 # least 14 days old. Apply with runshed setup (it builds a new template), then runshed restart.
-# renovate: datasource=docker tag=20261129-c279c9da843e51b135a5be3750ffcdf8078485b4
-image = "docker.io/sbx/shell-docker-image@sha256:11fc54a6f3bf1726c1b138d4a76218f9ef7ff9e85cc000df6b9a7ba8ec58a65b"
+# renovate: datasource=docker tag=20261130-c279c9da843e51b135a5be3750ffcdf8078485b4
+image = "docker.io/sbx/shell-docker-image@sha256:971ede1d6836965d8f852ab235e1b6cde766984e70a740c150dfce9d4bb91b38"
 
 # The sbx version this is tested with: setup and test warn when another one is installed.
 [linux.sbx]
