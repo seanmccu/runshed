@@ -86,6 +86,11 @@ its labels, `[self-hosted, runshed-<system>]`.
 - **No allowlist:** Windows Sandbox's network is on or off. Accepted on 2026-12-12: Windows jobs reach the whole
   internet, minus private addresses. The stronger choice, a Hyper-V VM behind its own switch, needs its own Windows
   license.
+- **Git on the sandbox's own disk** (decided 2026-12-15): from the mapped tools folder a git command took 135 ms and a
+  `git submodule foreach` 3.7 seconds, against 50 ms and 1.3 seconds from the sandbox's disk, and `actions/checkout`
+  with its cleanup runs over 40 git commands, nine of them that one. `setup` keeps git as one tar, and the bootstrap
+  unpacks it while it sets the rest up, which takes about 4 seconds more. Neither the job's priority nor Defender
+  (off in Windows Sandbox) was the cause.
 - **A scheduled task at sign-in** runs the service, because `wsb` needs a signed-in session.
 - **The public address** (decided 2026-12-14): blocking private ranges by address left the home's public address
   open, which NAT loopback leads home. runshed looks it up on the host just before each job (two services; every

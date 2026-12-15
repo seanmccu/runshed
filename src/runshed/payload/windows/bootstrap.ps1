@@ -22,6 +22,14 @@ $tools = 'C:\ci-tools'
 $runnerDir = 'C:\actions-runner'
 $user = 'runner'
 $task = 'ci-runner'
+$git = "$env:ProgramFiles\Git"
+
+# Git for Windows onto the sandbox's own disk, in the background while the rest is set up: from the mapped tools folder
+# each git command takes about three times as long, and a job runs many. One tar (setup makes it), as its thousands
+# of files take far longer to copy one by one. Where GitHub's Windows runners have it; a standard user can't change it
+New-Item -ItemType Directory $git -Force | Out-Null
+$unpack = Start-Process "$env:SystemRoot\System32\tar.exe" "-xf $tools\git\files.tar -C `"$git`"" -WindowStyle Hidden -PassThru
+$null = $unpack.Handle   # without it, ExitCode stays empty once it's done
 
 # 0. With -Probe: which of the host's ports answer before the rules below, for probe.ps1 to try after them. On another
 #    machine a port the probe tries may have nothing behind it, and then a check that nothing answered proves nothing.
@@ -78,21 +86,24 @@ if ($LASTEXITCODE -ne 0) { throw "secedit /configure failed ($LASTEXITCODE)" }
 #    The value Set-ExecutionPolicy writes; it would also fail here, as this script runs with Bypass.
 Set-ItemProperty 'HKLM:\SOFTWARE\Microsoft\PowerShell\1\ShellIds\Microsoft.PowerShell' ExecutionPolicy Unrestricted
 
-# 4. The runner in a folder the user can write; git, Git Bash, PowerShell 7, uv and Node.js on the PATH, read-only
-#    from the host; the NuGet provider
+# 4. The runner in a folder the user can write; git and Git Bash (unpacked above), and PowerShell 7, uv and Node.js
+#    (read-only from the host) on the PATH; the NuGet provider
 Copy-Item "$tools\runner" $runnerDir -Recurse
 icacls $runnerDir /grant "${user}:(OI)(CI)M" | Out-Null
 $path = [Environment]::GetEnvironmentVariable('Path', 'Machine')
 #    git\bin has bash.exe, for shell: bash (the runner looks for it on the PATH, as on GitHub's Windows runners)
 #    Node.js's zip has one folder, node-v<version>-win-x64
 $node = (Get-ChildItem "$tools\node" -Directory | Select-Object -First 1).FullName
-[Environment]::SetEnvironmentVariable('Path', "$tools\pwsh;$tools\git\cmd;$tools\git\bin;$tools\uv;$node;$path",
+[Environment]::SetEnvironmentVariable('Path', "$tools\pwsh;$git\cmd;$git\bin;$tools\uv;$node;$path",
     'Machine')
 #    The NuGet provider, where Windows PowerShell's PowerShellGet looks for it: Install-Module works without asking
 $provider = "$tools\nuget\Microsoft.PackageManagement.NuGetProvider.dll"
 $providers = "$env:ProgramFiles\PackageManagement\ProviderAssemblies\nuget\$((Get-Item $provider).VersionInfo.FileVersion)"
 New-Item -ItemType Directory $providers -Force | Out-Null
 Copy-Item $provider $providers
+
+$unpack.WaitForExit()
+if ($unpack.ExitCode -ne 0) { throw "unpacking Git for Windows failed ($($unpack.ExitCode))" }
 
 # 5. The runner, as the user, for one job (or the probe's checks); wait for it
 if ($Probe) {

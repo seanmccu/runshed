@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Windows jobs run git faster: each sandbox unpacks Git for Windows onto its own disk, in `C:\Program Files\Git` as on
+  GitHub's Windows runners, instead of running it from the read-only folder on the host. A job runs many git commands
+  (`actions/checkout` and its cleanup alone over 40). Apply with `runshed setup`, then `runshed restart`.
+
 ## 0.3.1 - 2026-12-14
 
 - Fixed: `runshed test --workflow` could check a probe run that another computer started at the same moment, and
