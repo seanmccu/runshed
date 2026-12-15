@@ -141,14 +141,21 @@ def tarred(files: dict[str, str], link: tuple[str, str] | None = None) -> bytes:
     return buffer.getvalue()
 
 
-def test_git_for_windows_comes_as_a_tar_bz2_and_is_unpacked_safely(tmp_path: Path) -> None:
+def packed(folder: Path) -> list[str]:
+    with tarfile.open(folder / _tools.PACKED) as archive:
+        return archive.getnames()
+
+
+def test_git_for_windows_comes_as_a_tar_bz2_and_is_kept_as_one_checked_tar(tmp_path: Path) -> None:
     _tools._extract(tarred({"bin/bash.exe": "x", "cmd/git.exe": "y"}), tmp_path / "git")
-    assert (tmp_path / "git" / "bin" / "bash.exe").read_text() == "x"
+    assert [p.name for p in (tmp_path / "git").iterdir()] == [_tools.PACKED]
+    with tarfile.open(tmp_path / "git" / _tools.PACKED) as archive:
+        file = archive.extractfile("bin/bash.exe")
+        assert archive.getnames() == ["bin/bash.exe", "cmd/git.exe"] and file is not None and file.read() == b"x"
     with pytest.raises(RunshedError, match="outside its folder"):
         _tools._extract(tarred({"../evil.txt": "x"}), tmp_path / "evil")
-    _tools._extract(tarred({"a": "1"}, link=("dev/fd", "/proc/self/fd")), tmp_path / "link")  # left out
-    assert (tmp_path / "link" / "a").is_file() and not (tmp_path / "link" / "dev" / "fd").exists()
-    assert not (tmp_path / "evil.txt").exists()
+    _tools._extract(tarred({"a": "1"}, link=("dev/fd", "/proc/self/fd")), tmp_path / "link")
+    assert packed(tmp_path / "link") == ["a"]  # the symbolic link is left out
 
 
 def test_a_hard_link_inside_is_kept_and_one_outside_refused(tmp_path: Path) -> None:
@@ -163,6 +170,12 @@ def test_a_hard_link_inside_is_kept_and_one_outside_refused(tmp_path: Path) -> N
             archive.addfile(link)
         return buffer.getvalue()
     _tools._extract(with_hardlink("bin/git.exe"), tmp_path / "ok")
-    assert (tmp_path / "ok" / "libexec" / "git-add.exe").read_bytes() == b"g"
+    with tarfile.open(tmp_path / "ok" / _tools.PACKED) as archive:
+        link = archive.getmember("libexec/git-add.exe")
+        assert link.islnk() and link.linkname == "bin/git.exe"
     with pytest.raises(RunshedError, match="outside its folder"):
         _tools._extract(with_hardlink("../../etc/passwd"), tmp_path / "bad")
+
+
+def test_the_bootstrap_unpacks_what_setup_packs() -> None:
+    assert f"git\\{_tools.PACKED}" in _tools.script().decode("ascii")

@@ -1,7 +1,8 @@
 """The tools a Windows Sandbox gets, read-only, from a folder on the host: the Actions runner, Git for Windows (with
-Git Bash), PowerShell 7, Node.js,
-uv and the NuGet provider, each downloaded once at its pinned version and checked against its sha256, plus the
-bootstrap script.
+Git Bash), PowerShell 7, Node.js, uv and the NuGet provider, each downloaded once at its pinned version and checked
+against its sha256, plus the bootstrap script. Git is kept as one tar, which the bootstrap unpacks onto the sandbox's
+own disk: from the mapped folder each git command is slow to start, and so is copying its thousands of files one by
+one.
 
 The folder's name is a hash of the pins and the script, so a new pin or script gets a new folder and an old one is
 never half-updated. setup makes it; the service only reads it.
@@ -28,6 +29,7 @@ PROBE = "probe.ps1"   # runshed test's checks, which bootstrap.ps1 -Probe runs
 SCRIPTS = (BOOTSTRAP, PROBE)
 NUGET_PROVIDER = "Microsoft.PackageManagement.NuGetProvider.dll"
 TAR = ".tar.bz2"
+PACKED = "files.tar"  # a .tar.bz2's files, for the bootstrap to unpack in the sandbox
 DONE = ".complete"
 
 
@@ -93,20 +95,26 @@ def ready(data_dir: Path, w: WindowsSettings) -> Path | None:
     return folder if (folder / DONE).is_file() else None
 
 
-def _no_symlinks(member: tarfile.TarInfo, path: str) -> tarfile.TarInfo | None:
-    """Git for Windows' symbolic links are its Unix layer's (dev/fd to /proc/self/fd), which Git Bash provides
-    itself: they're left out. The rest goes through tarfile's data filter; hard links (git's built-in commands)
-    stay, inside the folder."""
-    return None if member.issym() else tarfile.data_filter(member, path)
+def _pack(data: bytes, into: Path) -> None:
+    """A .tar.bz2 as one plain tar, which the bootstrap unpacks in each sandbox. Each file is checked by tarfile's
+    data filter: none may be outside the folder, nor a link out of it or a device. Git for Windows' symbolic links
+    are its Unix layer's (dev/fd to /proc/self/fd), which Git Bash provides itself: they're left out. Hard links
+    (git's built-in commands) stay."""
+    try:
+        with tarfile.open(fileobj=io.BytesIO(data), mode="r:bz2") as tar, tarfile.open(into, "w") as packed:
+            for member in tar:
+                if member.issym():
+                    continue
+                tarfile.data_filter(member, str(into.parent))
+                packed.addfile(member, tar.extractfile(member) if member.isreg() else None)
+    except tarfile.FilterError as e:
+        raise RunshedError(f"the archive has a file outside its folder: {e}") from e
 
 
 def _extract(data: bytes, into: Path) -> None:
-    if data[:3] == b"BZh":  # a .tar.bz2: the data filter refuses members outside the folder, links out and devices
-        try:
-            with tarfile.open(fileobj=io.BytesIO(data), mode="r:bz2") as tar:
-                tar.extractall(into, filter=_no_symlinks)
-        except tarfile.FilterError as e:
-            raise RunshedError(f"the archive has a file outside its folder: {e}") from e
+    if data[:3] == b"BZh":  # a .tar.bz2, Git for Windows'
+        into.mkdir(parents=True)
+        _pack(data, into / PACKED)
         return
     with zipfile.ZipFile(io.BytesIO(data)) as archive:
         for member in archive.namelist():
