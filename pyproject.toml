@@ -37,6 +37,7 @@ dev = [
     "ruff>=0.17",
     "mypy>=2",
     "pytest-cov>=7.1.0",
+    "pytest-xdist>=3.8.0",
 ]
 
 [build-system]
@@ -49,7 +50,10 @@ exclude-newer = "14 days"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "-q"
+# -n 4: four workers (pytest-xdist). Many tests start real processes: one at a time the suite takes about 23s on
+# a 24-CPU Windows PC, with four workers about 13s. A fixed four rather than -n auto: GitHub's runners have about
+# four CPUs, and on a bigger machine one worker per CPU costs more to start than it saves (about 14s at 24).
+addopts = "-q -n 4"
 
 # CI measures coverage on Linux (uv run pytest --cov) and fails below this floor
 [tool.coverage.run]
