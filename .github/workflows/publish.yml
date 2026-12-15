@@ -1,7 +1,7 @@
 # Publishes a release to PyPI through Trusted Publishing: PyPI trusts this file, in this repo, in the pypi
 # environment, so no token exists anywhere (keep the file's name: the trust is tied to it). It runs only when started
 # by hand on a version tag (Actions, Publish, Run workflow, "Use workflow from" the tag), never on a push: a tag also
-# installs a version on the owner's machines, and publishing makes the code public on PyPI. The pypi environment
+# installs a version on the maintainer's machines, and publishing makes the code public on PyPI. The pypi environment
 # takes only v* tags.
 name: Publish
 

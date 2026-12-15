@@ -250,7 +250,7 @@ so a new runner leaves 49 days to update. Nothing updated the pins but someone r
   tests on its own comes weekly, grouped: CI's actions in one PR, majors included, so one action's minor and major
   aren't two PRs; uv in the workflows and `uv_build` in one PR, so CI never builds with one uv and another backend;
   and the lock file. Daily and ungrouped, the first run opened six PRs, two of them duplicates, and each needs the
-  owner's merge, after which the PRs that touch the same workflow rebase. Security alerts come at once, off the
+  maintainer's merge, after which the PRs that touch the same workflow rebase. Security alerts come at once, off the
   schedule. Not automerge: Renovate would need a way past main's code-owner approval.
 - **The sha256s are `pin`'s:** Renovate changes a tool's version, but has no documented way to fetch the sha256 of one
   file in a release (the runner has three). So the tools the VMs get come in one PR labelled `needs-pin`; on its
@@ -292,7 +292,7 @@ single-use runners, a heartbeat per repo, through an App the organization owns.
   each computer stores one key per App (`github-app/<App ID>/key.pem`). The App stored before this stays in
   `github-app/app-id` and `key.pem`, where a running service reads it. The other way, one public App installed on
   each account with a list of the accounts to serve, was turned down: anyone could install a public App, and a
-  mistake in that list would run a stranger's pull requests on the owner's machines.
+  mistake in that list would run a stranger's pull requests on the user's machines.
 - **Each App serves only its owner.** The service checks that an App's one installation is on the account that owns
   it (`GET /app`'s owner), and refuses it otherwise: an App made public by hand could be installed by anyone. A
   repo's calls go through the App of the repo's owner, and an App's list of repos is narrowed to its owner's.
