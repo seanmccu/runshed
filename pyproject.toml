@@ -50,10 +50,9 @@ exclude-newer = "14 days"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-# -n 4: four workers (pytest-xdist). Many tests start real processes: one at a time the suite takes about 23s on
-# a 24-CPU Windows PC, with four workers about 13s. A fixed four rather than -n auto: GitHub's runners have about
-# four CPUs, and on a bigger machine one worker per CPU costs more to start than it saves (about 14s at 24).
-addopts = "-q -n 4"
+# -n auto: in parallel (pytest-xdist), one worker per CPU, with no cap: a fixed number gets out of date as the tests
+# grow. Many tests start real processes. -n 0 runs them one at a time.
+addopts = "-q -n auto"
 
 # CI measures coverage on Linux (uv run pytest --cov) and fails below this floor
 [tool.coverage.run]
