@@ -149,7 +149,7 @@ dns = ["1.1.1.1", "8.8.8.8"]
 # by its release tag without the v. The sha256 is its Git-<version>-64-bit.tar.bz2's.
 [windows.git]
 # renovate: datasource=github-releases depName=git-for-windows/git
-version = "2.56.1.windows.1"
+version = "2.56.1.windows.2"
 sha256 = "d7d89e69855f00e73d957b513c49538a420c465c84b9d212cf1add400eecdf54"
 
 # PowerShell 7 (pwsh: Windows jobs' default shell)
@@ -161,7 +161,7 @@ sha256 = "7c74e03b20a75b59715847439d046a6214b1863ee79b187872980f139bb4a05f"
 # uv (Python and its packages for jobs): its x86_64-pc-windows-msvc build
 [windows.uv]
 # renovate: datasource=github-releases depName=astral-sh/uv
-version = "0.13.10"
+version = "0.13.12"
 sha256 = "297b3881fe1adfb922becc2c1613202abb41dc83ea5ff43d472aa087ca1f8683"
 
 # Node.js, the LTS line GitHub's Windows image has (22), from nodejs.org (its SHASUMS256.txt has the sha256 of
