@@ -39,13 +39,19 @@ def test_git_file_names() -> None:
 
 
 def test_download_urls() -> None:
-    urls = [d.url for d in _tools.downloads(make_settings().windows)]
-    assert urls[0].endswith("/actions/runner/releases/download/v2.338.2/actions-runner-win-x64-2.338.2.zip")
-    assert urls[1].endswith("/v2.56.1.windows.1/Git-2.56.1-64-bit.tar.bz2")
-    assert urls[-1] == "https://nodejs.org/dist/v22.23.5/node-v22.23.5-win-x64.zip"
-    assert urls[-2].startswith("https://cdn.oneget.org/providers/Microsoft.PackageManagement.NuGetProvider-")
-    assert urls[2].endswith("/v7.7.0/PowerShell-7.7.0-win-x64.zip")
-    assert urls[3].endswith("/0.13.10/uv-x86_64-pc-windows-msvc.zip")
+    # Versions of its own, not the defaults': an update to a pin must not need a change here
+    versions = {"runner": "2.338.2", "git": "2.56.1.windows.2", "pwsh": "7.7.0", "uv": "0.13.10", "nuget": "2.8.5.208",
+                "node": "22.23.5"}
+    tools = {name: Tool(name, version, "0" * 64) for name, version in versions.items()}
+    w = replace(make_settings().windows, **tools)  # type: ignore[arg-type]
+    assert [d.url for d in _tools.downloads(w)] == [
+        "https://github.com/actions/runner/releases/download/v2.338.2/actions-runner-win-x64-2.338.2.zip",
+        "https://github.com/git-for-windows/git/releases/download/v2.56.1.windows.2/Git-2.56.1.2-64-bit.tar.bz2",
+        "https://github.com/PowerShell/PowerShell/releases/download/v7.7.0/PowerShell-7.7.0-win-x64.zip",
+        "https://github.com/astral-sh/uv/releases/download/0.13.10/uv-x86_64-pc-windows-msvc.zip",
+        "https://cdn.oneget.org/providers/Microsoft.PackageManagement.NuGetProvider-2.8.5.208.dll",
+        "https://nodejs.org/dist/v22.23.5/node-v22.23.5-win-x64.zip",
+    ]
 
 
 def test_prepare_checks_and_unpacks_each_tool_once(tmp_path: Path) -> None:
