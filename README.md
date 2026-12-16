@@ -16,8 +16,10 @@ runshed gives you the free minutes and keeps the jobs off your computer itself:
   network or your tailnet. `runshed test` starts a real VM and checks.
 - **CI keeps going when your computer doesn't.** While it's off or asleep, new jobs go to GitHub's runners, and a
   comment on the pull request says so. Or set them to wait for your computer instead.
-- **Windows, Linux and macOS.** One Windows PC serves both Windows and Linux jobs; add a Mac for macOS. Several
-  computers can share the work.
+- **Windows, Linux and macOS.** One Windows PC serves both Windows and Linux jobs; add a Mac for macOS.
+- **Jobs run side by side.** One computer can run several Linux VMs at once (2 unless you change it), and a Mac up to 2
+  macOS VMs (1 unless you change it). Windows Sandbox allows one at a time. For more, add computers: several can serve
+  the same system, and their VMs add up.
 - **Little to set up.** `runshed init` sets up the computer and the GitHub App. In a workflow, you add one small job and
   change each `runs-on`. That small job runs on GitHub's cheapest runner, about $0.002 a run.
 
