@@ -1,43 +1,37 @@
 # runshed
 
-Runs the GitHub Actions jobs of your private repos on your own machines instead of GitHub's paid runners, each job in
-a fresh VM that is deleted afterwards. When a machine is off or asleep, jobs fall back to GitHub's runners.
+**Run your private repos' GitHub Actions jobs on computers you already own, each in a fresh VM that is deleted
+afterwards.**
 
-| System | Where | Isolated by |
+GitHub charges for private repos' jobs by the minute once your plan's included amount is used up: $0.006 on Linux,
+$0.010 on Windows and $0.062 on macOS (December 2026). Tests on all three systems, or coding agents that open pull
+requests all day, use that up fast. Minutes on your own machines are free, but an ordinary self-hosted runner runs
+every pull request's code right on your computer, beside your files and on your home network, and what one job leaves
+behind is there for the next.
+
+runshed gives you the free minutes and keeps the jobs off your computer itself:
+
+- **A clean VM for every job.** Neither the VM nor its runner is ever reused, so no job can tamper with the next one.
+- **Your computer and network stay out of reach.** A job can't open your files, or connect to your computer, your home
+  network or your tailnet. `runshed test` starts a real VM and checks.
+- **CI keeps going when your computer doesn't.** While it's off or asleep, new jobs go to GitHub's runners, and a
+  comment on the pull request says so. Or set them to wait for your computer instead.
+- **Windows, Linux and macOS.** One Windows PC serves both Windows and Linux jobs; add a Mac for macOS. Several
+  computers can share the work.
+- **Little to set up.** `runshed init` sets up the computer and the GitHub App. In a workflow, you add one small job and
+  change each `runs-on`. That small job runs on GitHub's cheapest runner, about $0.002 a run.
+
+| Jobs | Run on | Each job's VM |
 |---|---|---|
-| Windows | a Windows 11 Pro PC | Windows Sandbox: a throwaway VM per job |
-| Linux | the same Windows PC, or an x64 Linux computer | Docker Sandboxes (sbx): a microVM per job |
-| macOS | a Mac with Apple silicon | Tart: a clone of a base VM per job |
+| Windows | a Windows 11 Pro PC | Windows Sandbox |
+| Linux | the same Windows PC, or an x64 Linux computer | a Docker Sandboxes (sbx) microVM |
+| macOS | a Mac with Apple silicon | a Tart clone of a base VM |
 
-[Getting started](#getting-started) · [Commands](#commands) · [Settings](#settings) · [Security](#security) ·
-[What changed](CHANGELOG.md) · [Why it works this way](docs/design.md)
+**What it's not for:** public repos, where GitHub's runners are free and anyone can open a pull request (runshed skips
+them), and jobs that need secrets, which should stay on GitHub's runners ([Security](#security)).
 
-## How it works
-
-1. **A pick job goes first.** Each workflow starts with a small job on GitHub's `ubuntu-slim` runner
-   (`.github/workflows/pick.yml`, about $0.002 a run). It reads each system's heartbeat from the repo's variables:
-   - **under 3 minutes old:** the system's jobs go to your machine;
-   - **older:** they go to GitHub's runner, or wait for your machine if you turned that system's fallback off.
-
-   A job can't move once it's queued, so this is decided first. The other jobs take their `runs-on` from it.
-2. **The service runs each job in a fresh VM.** `runshed serve`, started at your sign-in, looks for queued jobs every
-   15 seconds. For each job whose `runs-on` is `[self-hosted, runshed-<system>]`, it gets a runner from GitHub that
-   is good for that one job, starts a fresh VM, runs the runner in it until the job is done, then deletes both.
-3. **It writes the heartbeat.** Every minute the service sets `RUNSHED_<SYSTEM>_SEEN` in each repo it serves: the
-   private repos the App is installed on, listed again every 5 minutes. The heartbeat stops, and jobs go to GitHub's
-   runners, when:
-   - **VMs keep failing:** the service waits before the next one (1 minute, doubling up to 10);
-   - **the Actions runner is too old:** GitHub stops sending jobs to a runner 63 days after a newer release, so the
-     service stops taking them after 61 ([Updating](#updating) gets the newest);
-   - **the machine stops:** `runshed stop`, or a Mac going to sleep, sets it to 0 at once. While a job runs, a Mac
-     doesn't idle to sleep (closing the lid still sleeps it). A Linux computer is taken to be always on: runshed
-     doesn't watch for sleep there.
-4. **Stranded jobs move.** A job left waiting 5 minutes for a machine that went quiet (off, asleep, crashed) is moved
-   by another machine's service: it cancels the run and runs all of it again (jobs that had passed run again too),
-   and the pick job sends the job to GitHub's runner. With no other machine running, it waits for its own.
-5. **It tells you when jobs fall back.** On a pull request, the pick job keeps one comment saying which systems ran
-   on GitHub's runners (paid minutes) or waited, and why, and edits it when they're back. On a push, it writes the
-   same to the run's summary. A system no machine has served in that repo gets neither.
+[Getting started](#getting-started) · [How it works](#how-it-works) · [Commands](#commands) · [Settings](#settings) ·
+[Security](#security) · [What changed](CHANGELOG.md) · [Why it works this way](docs/design.md)
 
 ## Getting started
 
@@ -58,9 +52,10 @@ a fresh VM that is deleted afterwards. When a machine is off or asleep, jobs fal
    `init` again after it, and it picks up where it stopped.
 3. **Install the App on your private repos,** from the link `init` prints. Not on a repo whose jobs would bring
    secrets onto your machine ([Security](#security)). The service picks a repo up within 5 minutes.
-4. **Point each repo's workflows at the pick job.** In a clone of the repo, run `runshed repo add <owner/name>`. It
-   checks the repo and prints the changes to paste into each workflow, pinned to a commit; it edits nothing. For
-   example:
+4. **Point each repo's workflows at the pick job,** the small job that sends the others to your machine, or to GitHub's
+   runners while it's off ([How it works](#how-it-works)). In a clone of the repo, run `runshed repo add
+   <owner/name>`. It checks the repo and prints the changes to paste into each workflow, pinned to a commit; it edits
+   nothing. For example:
 
    ```yaml
    jobs:
@@ -82,6 +77,10 @@ a fresh VM that is deleted afterwards. When a machine is off or asleep, jobs fal
    uses the same App with a key of that computer's own: GitHub makes the key in your browser, and `init` picks up
    the download and asks for the App's ID.
 
+**Check it's working:** `runshed status` shows the service, its heartbeat and the repos it serves, and the next run
+of a workflow you changed shows a `runshed-<computer>-...` runner in its jobs' logs. `runshed repo check
+<owner/name>` says what's missing for a repo.
+
 ### Repos in an organization
 
 One App serves one account: runshed's App is private, so GitHub lets only the account that owns it install it, and
@@ -102,10 +101,6 @@ runshed refuses an App installed on any other account. An organization's repos n
 The service serves each account's repos through that account's App. Each App has its own limit of calls an hour, so
 the heartbeat counts against each separately. An organization can set `RUNSHED_<SYSTEM>_FALLBACK` once as an
 organization variable instead of each repo's.
-
-**Check it's working:** `runshed status` shows the service, its heartbeat and the repos it serves, and the next run
-of a workflow you changed shows a `runshed-<computer>-...` runner in its jobs' logs. `runshed repo check
-<owner/name>` says what's missing for a repo.
 
 ### What `setup` does
 
@@ -165,6 +160,33 @@ runshed start
 If an install on Windows already failed with "Access is denied" (the `runshed` command is gone, the service still
 runs), stop the service by hand with `New-Item "$HOME\.runshed\stop-requested" -ItemType File`, wait 15 seconds, then
 install and start again.
+
+## How it works
+
+1. **A pick job goes first.** Each workflow starts with a small job on GitHub's `ubuntu-slim` runner
+   (`.github/workflows/pick.yml`, about $0.002 a run). It reads each system's heartbeat from the repo's variables:
+   - **under 3 minutes old:** the system's jobs go to your machine;
+   - **older:** they go to GitHub's runner, or wait for your machine if you turned that system's fallback off.
+
+   A job can't move once it's queued, so this is decided first. The other jobs take their `runs-on` from it.
+2. **The service runs each job in a fresh VM.** `runshed serve`, started at your sign-in, looks for queued jobs every
+   15 seconds. For each job whose `runs-on` is `[self-hosted, runshed-<system>]`, it gets a runner from GitHub that
+   is good for that one job, starts a fresh VM, runs the runner in it until the job is done, then deletes both.
+3. **It writes the heartbeat.** Every minute the service sets `RUNSHED_<SYSTEM>_SEEN` in each repo it serves: the
+   private repos the App is installed on, listed again every 5 minutes. The heartbeat stops, and jobs go to GitHub's
+   runners, when:
+   - **VMs keep failing:** the service waits before the next one (1 minute, doubling up to 10);
+   - **the Actions runner is too old:** GitHub stops sending jobs to a runner 63 days after a newer release, so the
+     service stops taking them after 61 ([Updating](#updating) gets the newest);
+   - **the machine stops:** `runshed stop`, or a Mac going to sleep, sets it to 0 at once. While a job runs, a Mac
+     doesn't idle to sleep (closing the lid still sleeps it). A Linux computer is taken to be always on: runshed
+     doesn't watch for sleep there.
+4. **Stranded jobs move.** A job left waiting 5 minutes for a machine that went quiet (off, asleep, crashed) is moved
+   by another machine's service: it cancels the run and runs all of it again (jobs that had passed run again too),
+   and the pick job sends the job to GitHub's runner. With no other machine running, it waits for its own.
+5. **It tells you when jobs fall back.** On a pull request, the pick job keeps one comment saying which systems ran
+   on GitHub's runners (paid minutes) or waited, and why, and edits it when they're back. On a push, it writes the
+   same to the run's summary. A system no machine has served in that repo gets neither.
 
 ## Commands
 
