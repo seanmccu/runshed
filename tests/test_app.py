@@ -45,6 +45,7 @@ class Clock:
             hook()  # type: ignore[operator]
 
 
+RUNNER = make_settings().windows.runner.version   # the pinned Actions runner, which Renovate updates
 PUBLIC = "93.184.215.14"   # what the fake lookup services say is this computer's public address
 
 
@@ -526,7 +527,7 @@ def probe_http() -> FakeHttp:
     http.on("GET", r"/repos/me/probe$", reply(200, {"private": True, "default_branch": "main"}))
     http.on("GET", r"/repos/me/\w+/actions/runners\?", reply(200, {"runners": []}))
     http.on("GET", r"api\.github\.com/repos/actions/runner/releases", reply(200, [
-        {"tag_name": "v2.338.2", "published_at": "2026-10-26T00:00:00Z"}]))
+        {"tag_name": f"v{RUNNER}", "published_at": "2026-10-26T00:00:00Z"}]))
     http.on("POST", r"/dispatches$", reply(200, {"workflow_run_id": 2, "run_url": "api", "html_url": "u"}))
     states = ["queued", "in_progress", "completed"]
     http.on("GET", r"/actions/runs/2$", lambda *_: reply(200, {"status": states.pop(0) if len(states) > 1
@@ -661,12 +662,12 @@ def test_test_checks_everything_and_runs_the_probe(tmp_path: Path, pem: str) -> 
     [dispatch] = http.calls("POST", r"/dispatches$")
     assert dispatch[2] == {"ref": "main", "inputs": {"system": "windows"}, "return_run_details": True}
     assert not http.calls("GET", r"/workflows/.*/runs")   # never another run from the list
-    assert "Actions runner 2.338.2 is the newest" in texts(report, Level.OK)
+    assert f"Actions runner {RUNNER} is the newest" in texts(report, Level.OK)
 
 
 def test_pin_checksums_keeps_the_versions_and_writes_their_sha256s(tmp_path: Path) -> None:
     config = tmp_path / "config.toml"
-    config.write_text(DEFAULTS.read_text(encoding="utf-8").replace('version = "2.338.2"', 'version = "2.339.0"'),
+    config.write_text(DEFAULTS.read_text(encoding="utf-8").replace(f'version = "{RUNNER}"', 'version = "2.339.0"'),
                       encoding="utf-8")   # what Renovate's pull request changes
     pinned = tomllib.loads(config.read_text(encoding="utf-8"))
     keys = _pin.read(config)
@@ -707,7 +708,8 @@ def test_test_warns_from_40_days_and_fails_when_the_service_stops(published: str
     clock = Clock()
     clock.now = datetime(2026, 11, 16, tzinfo=UTC).timestamp()   # 15, 46 or 62 days after 2.339.0
     report = Report()
-    make(Path("unused"), http=http, clock=clock)._test_runner_age(report)
+    settings = make_settings(RUNSHED_RUNNER_VERSION="2.338.2")
+    make(Path("unused"), http=http, settings=settings, clock=clock)._test_runner_age(report)
     assert [line.level for line in report.lines] == [level]
     assert "2.339.0 came out" in report.lines[0].text
 
@@ -715,11 +717,12 @@ def test_test_warns_from_40_days_and_fails_when_the_service_stops(published: str
 def test_the_services_runner_check(tmp_path: Path) -> None:
     http = FakeHttp().on("GET", r"api\.github\.com/repos/actions/runner/releases", reply(200, [
         {"tag_name": "v2.339.0", "published_at": "2026-12-01T00:00:00Z"}]))
-    found = make(tmp_path, http=http).runner_check()
+    settings = make_settings(RUNSHED_RUNNER_VERSION="2.338.2")
+    found = make(tmp_path, http=http, settings=settings).runner_check()
     assert found is not None and found[0] == datetime(2027, 1, 31, tzinfo=UTC).timestamp()
     assert found[1].startswith("Actions runner 2.338.2 is too old: 2.339.0 came out on 2026-12-01, and GitHub stops")
     http.on("GET", r"releases", reply(200, [{"tag_name": "v2.338.2", "published_at": "2026-10-26T00:00:00Z"}]))
-    assert make(tmp_path, http=http).runner_check() is None
+    assert make(tmp_path, http=http, settings=settings).runner_check() is None
 
 
 def mine(tmp_path: Path, system: str = "windows") -> str:
@@ -1101,7 +1104,7 @@ def test_pin_writes_the_newest_pins(tmp_path: Path) -> None:
     report = Report()
     make(tmp_path, http=http).pin(config, dry_run=True, report=report)
     assert "windows.uv.version = 0.14.0 (2026-01-01)" in texts(report)
-    assert "2.338.2" in config.read_text(encoding="utf-8")  # a dry run writes nothing
+    assert config.read_text(encoding="utf-8") == DEFAULTS.read_text(encoding="utf-8")  # a dry run writes nothing
     report = Report()
     http.requests.clear()
     make(tmp_path, http=http).pin(config, dry_run=False, report=report, github_token="tok")
