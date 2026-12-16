@@ -34,7 +34,7 @@ def no_secrets() -> str:
 
 
 def runner(*tags: str, secrets: str | None = None) -> FakeRunner:
-    return (FakeRunner().on(["sbx", "version"], done("sbx version v0.55.0 abc"))
+    return (FakeRunner().on(["sbx", "version"], done(f"sbx version v{LINUX.sbx_version} abc"))
             .on(["sbx", "template", "ls"], done(templates(*tags)))
             .on(["sbx", "secret", "ls"], done(secrets or no_secrets())))
 
@@ -45,7 +45,8 @@ def texts(report: Report) -> list[str]:
 
 def test_the_template_tag_follows_the_pins_and_the_script() -> None:
     assert TAG.startswith("runshed-linux:") and len(TAG.split(":")[1]) == 12
-    other = make_settings(RUNSHED_SERVICE_SYSTEMS="linux", RUNSHED_LINUX_SHELLCHECK_VERSION="0.12.0").linux
+    newer = LINUX.shellcheck.version + ".1"
+    other = make_settings(RUNSHED_SERVICE_SYSTEMS="linux", RUNSHED_LINUX_SHELLCHECK_VERSION=newer).linux
     assert template_tag(other) != TAG
     assert "\r" not in build_script() and build_script().startswith("#!/usr/bin/env bash\n")
 
