@@ -7,6 +7,12 @@
   (`actions/checkout` and its cleanup alone over 40). Apply with `runshed setup`, then `runshed restart`.
 - Windows jobs get Git for Windows 2.56.1.windows.2 (was 2.56.1.windows.1) and uv 0.13.12 (was 0.13.10). Apply with
   `runshed setup`, then `runshed restart`.
+- Creating the GitHub App is easier on a computer without a browser, such as a server reached over SSH. `runshed init`
+  and `runshed app` take `--port PORT`, the port of the page that creates the App, so an SSH tunnel to it can be open
+  from the start. Over SSH, or on Linux without a desktop, they print the tunnel's command and open no browser there.
+  The README has the steps, and a way without a tunnel.
+- `runshed init` and `runshed app` say so when the port is in use. On Windows they no longer share a port with another
+  program.
 - Fixed: `runshed app --app-id --key` stored a key before checking it with GitHub, so a wrong ID or key stayed stored
   and the next `runshed init` took it for a working App. It now signs in with the key first, and stores it only if that
   works.

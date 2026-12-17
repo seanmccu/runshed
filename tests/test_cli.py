@@ -123,6 +123,27 @@ def test_a_key_github_refuses_is_not_stored(tmp_path: Path, pem: str) -> None:
     assert code == 1 and "FAIL the key" in err and "can't be read" in err
 
 
+@pytest.mark.parametrize(("argv", "problem"), [
+    (["init", "--join", "--port", "8765"], "not allowed with argument --join"),
+    (["app", "--app-id", "5", "--key", "k.pem", "--port", "8765"], "not allowed with argument --app-id"),
+    (["app", "--port", "0"], "'0' is not a port"),
+    (["init", "--port", "65536"], "'65536' is not a port"),
+    (["init", "--port", "web"], "'web' is not a port")])
+def test_port_is_only_for_the_page(argv: list[str], problem: str, capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit) as stopped:
+        cli.main(argv)
+    assert stopped.value.code == 2 and problem in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(("environ", "platform", "expected"), [
+    ({}, "win32", True), ({}, "darwin", True), ({}, "linux", False),
+    ({"DISPLAY": ":0"}, "linux", True), ({"WAYLAND_DISPLAY": "wayland-0"}, "linux", True),
+    ({"DISPLAY": "localhost:10.0", "SSH_CONNECTION": "a 1 b 22"}, "linux", False),
+    ({"SSH_CONNECTION": "a 1 b 22"}, "win32", False), ({"SSH_TTY": "/dev/ttys001"}, "darwin", False)])
+def test_whether_there_is_a_browser(environ: dict[str, str], platform: str, expected: bool) -> None:
+    assert cli._has_browser(environ, platform) is expected
+
+
 def test_setup_and_its_next_step(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(_windows, "CLASSIC_SANDBOX", tmp_path / "no-such.exe")
     runner = FakeRunner().on(["wsb"], missing("wsb")).on(["powershell.exe"], done("True"))
@@ -213,11 +234,11 @@ def test_init_stops_for_the_reboot_and_says_to_run_it_again(tmp_path: Path) -> N
 def test_init_makes_the_app_starts_and_tests_then_says_what_next(tmp_path: Path,
                                                                   monkeypatch: pytest.MonkeyPatch) -> None:
     app = InitApp(tmp_path)
-    made: list[str] = []
-    monkeypatch.setattr(cli, "_create_app", lambda a, args, out: made.append("app") or 0)
+    made: list[int | None] = []
+    monkeypatch.setattr(cli, "_create_app", lambda a, args, out: made.append(args.port) or 0)
     out = io.StringIO()
-    assert cli._init(app, out, Report()) == 0   # type: ignore[arg-type]
-    assert made == ["app"] and app.steps == ["setup elevate=True keep_going=True", "start", "test"]
+    assert cli._init(app, out, Report(), port=8765) == 0   # type: ignore[arg-type]
+    assert made == [8765] and app.steps == ["setup elevate=True keep_going=True", "start", "test"]
     assert "1. Install its owner's App on it:\n     me's: https://github.com/apps/runshed/installations/new" in (
         out.getvalue())
     assert "runshed app --org <organization>" in out.getvalue()

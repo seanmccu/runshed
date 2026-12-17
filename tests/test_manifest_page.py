@@ -6,6 +6,7 @@ import html
 import io
 import json
 import re
+import socket
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -66,8 +67,60 @@ def test_a_failed_takeover_is_raised_in_the_command() -> None:
 
 
 def test_no_answer_times_out() -> None:
-    with page(lambda code: "x") as p, pytest.raises(RunshedError, match="No App was created"):
+    with page(lambda code: "x") as p, pytest.raises(RunshedError, match="No App was created .* run runshed app again"):
         p.wait(timeout=0.1)
+
+
+def test_the_page_opens_on_the_port_given() -> None:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        free = s.getsockname()[1]
+    with ManifestPage(lambda redirect: {"redirect_url": redirect}, lambda code: "x", "https://x", free) as p:
+        assert (p.port, p.url) == (free, f"http://127.0.0.1:{free}/")
+        assert get(p.url)[0] == 200 and f"{p.url}created" in html.unescape(get(p.url)[2])
+
+
+@pytest.mark.parametrize("shares", [False, True])
+def test_a_port_in_use_is_an_error(shares: bool) -> None:
+    """shares: the other program allows its port to be shared, as http.server does. On Windows that would let the
+    page open on it too, and either could get the browser."""
+    with socket.socket() as other:
+        if shares:
+            other.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        other.bind(("127.0.0.1", 0))
+        other.listen()
+        port = other.getsockname()[1]
+        with pytest.raises(RunshedError, match=f"can't open the page on port {port}, .* give another --port"):
+            ManifestPage(lambda redirect: {}, lambda code: "x", "https://x", port)
+
+
+def test_no_other_program_can_share_the_pages_port() -> None:
+    with page(lambda code: "x") as p, socket.socket() as other:
+        other.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        with pytest.raises(OSError):
+            other.bind(("127.0.0.1", p.port))
+            other.listen()
+
+
+def test_without_a_browser_the_tunnel_is_printed_and_none_is_opened(tmp_path: Path, pem: str,
+                                                                    monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("SSH_CONNECTION", "192.0.2.1 50000 192.0.2.2 22")
+    monkeypatch.setattr("webbrowser.open", lambda url: pytest.fail("no browser is opened over SSH"))
+    http = github_http().on("POST", r"conversions$", reply(201, {"id": 99, "slug": "runshed", "pem": pem}))
+    out = io.StringIO()
+
+    def wait(self: ManifestPage, timeout: float) -> str:
+        """Someone follows what was printed, in the browser at the other end of the tunnel."""
+        printed = out.getvalue()
+        assert f"ssh -L {self.port}:127.0.0.1:{self.port} <user>@<this computer>" in printed
+        assert f"go to {self.url} in" in printed
+        state = html.unescape(re.search(r"state=([^\"&]+)", get(self.url)[2])[1])  # type: ignore[index]
+        return get(f"{self.url}created?code=abc_1&state={state}")[1]
+    monkeypatch.setattr(ManifestPage, "wait", wait)
+    code = cli.main(["--home", str(tmp_path), "app"],
+                    lambda s, home: Runshed(s, None, http, home), out)  # type: ignore[arg-type]
+    assert code == 0, out.getvalue()
+    assert [a.app_id for a in _github.stored(tmp_path)] == [99]
 
 
 def test_github_command_creates_and_stores_the_app(tmp_path: Path, pem: str, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -78,6 +131,7 @@ def test_github_command_creates_and_stores_the_app(tmp_path: Path, pem: str, mon
         opened.append(get(f"{url}created?code=abc_1&state={state}")[1])
         return True
     monkeypatch.setattr("webbrowser.open", browser)
+    monkeypatch.setattr(cli, "_has_browser", lambda: True)   # CI's Linux has no desktop
     http = github_http().on("POST", r"conversions$", reply(201, {"id": 99, "slug": "runshed", "pem": pem}))
     out = io.StringIO()
     code = cli.main(["--home", str(tmp_path), "app"],

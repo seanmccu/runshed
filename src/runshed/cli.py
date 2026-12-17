@@ -9,7 +9,7 @@ import re
 import sys
 import time
 import webbrowser
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any, TextIO
 
@@ -25,6 +25,8 @@ from ._runner import SubprocessRunner
 from ._settings import CONFIG_ENV_VAR, DEFAULTS, HOME_ENV_VAR, Settings, load_settings, tables
 
 PROG = "runshed"
+PORT_HELP = ("the port, on this computer only, of the page that creates the App (default: any free one); choose it to "
+             "open an SSH tunnel to it first, when this computer has no browser")
 
 
 def _version() -> str:
@@ -59,14 +61,18 @@ def build_parser() -> argparse.ArgumentParser:
     c = cmd("init", "set this computer up, start to end: setup (asking for the rights it needs), the GitHub App in "
                     "your browser, start and test; run it again after the reboot it asks for, or to pick up where it "
                     "stopped")
-    c.add_argument("--join", action="store_true",
-                   help="for another computer: use the App one of yours made, with a key of this computer's own")
+    how = c.add_mutually_exclusive_group()   # --join opens no page
+    how.add_argument("--join", action="store_true",
+                     help="for another computer: use the App one of yours made, with a key of this computer's own")
+    how.add_argument("--port", type=_port, help=PORT_HELP)
     cmd("setup", "install what this computer needs: for Windows jobs, Windows Sandbox (elevated, once; then reboot) "
                "and the tools; for Linux jobs, the sbx template (on a Linux computer, KVM, the kvm group and "
                "lingering first); for macOS jobs, Tart and its base VM")
     c = cmd("app", "create runshed's GitHub App in your browser, or store one you have; one App serves one "
                    "account's repos, so an organization's repos need an App of its own (--org)")
-    c.add_argument("--app-id", type=int, help="an App you have: its ID")
+    how = c.add_mutually_exclusive_group()   # storing an App opens no page
+    how.add_argument("--app-id", type=int, help="an App you have: its ID")
+    how.add_argument("--port", type=_port, help=PORT_HELP)
     c.add_argument("--key", type=Path, metavar="PEM", help="an App you have: a private key for this computer")
     c.add_argument("--name", help="the name the new App is offered under (default: [github] app_name, and for an "
                                   "organization's App, with -<organization> after it)")
@@ -122,6 +128,26 @@ def _repo_name(text: str) -> str:
     if not re.fullmatch(r"[\w.-]+/[\w.-]+", text):
         raise argparse.ArgumentTypeError(f"'{text}' is not owner/name")
     return text
+
+
+def _port(text: str) -> int:
+    if not re.fullmatch(r"[0-9]{1,5}", text) or not 1 <= int(text) <= 65535:
+        raise argparse.ArgumentTypeError(f"'{text}' is not a port: a number from 1 to 65535")
+    return int(text)
+
+
+def _has_browser(environ: Mapping[str, str] | None = None, platform: str = sys.platform) -> bool:
+    """Whether opening a browser here would show it to you: not over SSH, nor on Linux without a desktop, where
+    Python may start a text browser that takes over the terminal."""
+    environ = os.environ if environ is None else environ
+    if environ.get("SSH_CONNECTION") or environ.get("SSH_TTY"):
+        return False
+    return not platform.startswith("linux") or bool(environ.get("DISPLAY") or environ.get("WAYLAND_DISPLAY"))
+
+
+def _open_browser(url: str) -> None:
+    if _has_browser():
+        webbrowser.open(url)
 
 
 class Printer:
@@ -199,12 +225,17 @@ def _create_app(app: Runshed, args: argparse.Namespace, out: TextIO) -> int:
         return install_url
 
     print(f"""runshed gets its own GitHub App for {account}, which only makes runners and reads jobs
-({_github_store.PERMISSIONS_TEXT}; no webhook). Your browser opens GitHub with its settings filled in: check the
+({_github_store.PERMISSIONS_TEXT}; no webhook). GitHub opens with its settings filled in: check the
 name ({name}; names are global, so change it there if it's taken) and click Create GitHub App.""", file=out)
     with ManifestPage(lambda redirect: _github_store.manifest(name, redirect), on_code,
-                      _github_store.new_app_url(org)) as page:
-        print(f"    If no browser opens, go to {page.url}", file=out)
-        webbrowser.open(page.url)
+                      _github_store.new_app_url(org), args.port or 0) as page:
+        if _has_browser():
+            print(f"    If no browser opens, go to {page.url}", file=out, flush=True)
+        else:
+            print(f"""    This computer seems to have no browser. On one that has, run this:
+      ssh -L {page.port}:127.0.0.1:{page.port} <user>@<this computer>
+    and leave it open. Then go to {page.url} in that computer's browser.""", file=out, flush=True)
+        _open_browser(page.url)
         page.wait(timeout=30 * 60)
     print(f"""    ok created the App (ID {created[0]}) and stored its key in {app.data_dir}
 Your browser is on its install page now: install it on {account}, on the private repos whose jobs should run
@@ -220,15 +251,16 @@ JOIN_WAIT_SECONDS = 30 * 60
 
 
 def _join(app: Runshed, out: TextIO, *, ask: Callable[[str], str] = input,
-          downloads: Path | None = None, open_url: Callable[[str], object] = webbrowser.open,
+          downloads: Path | None = None, open_url: Callable[[str], object] = _open_browser,
           clock: Callable[[], float] = time.time, sleep: Callable[[float], None] = time.sleep) -> None:
     """Gives this computer its own key of an App another computer made. GitHub makes a key only in the browser, so
     this opens the page, picks up the .pem it downloads, checks it, stores it, and deletes the download."""
     folder = downloads or Path.home() / "Downloads"
     started = clock()
-    print(f"""This computer uses the App one of your other computers made, with a key of its own. Your browser opens
-GitHub's list of your Apps ({APPS_URL}): open runshed's App, and under Private keys click Generate a private
-key. runshed picks up the .pem your browser downloads to {folder}.""", file=out, flush=True)
+    print(f"""This computer uses the App one of your other computers made, with a key of its own. In GitHub's list of
+your Apps ({APPS_URL}, which opens now if this computer has a browser), open
+runshed's App, and under Private keys click Generate a private key. runshed picks up the .pem your browser
+downloads to {folder}.""", file=out, flush=True)
     open_url(APPS_URL)
     key: Path | None = None
     while key is None:
@@ -251,9 +283,10 @@ key. runshed picks up the .pem your browser downloads to {folder}.""", file=out,
           "deleted the download", file=out)
 
 
-def _init(app: Runshed, out: TextIO, report: Report, *, join: bool = False) -> int:
+def _init(app: Runshed, out: TextIO, report: Report, *, join: bool = False, port: int | None = None) -> int:
     """setup, app, start and test, in order. Each step skips what's done, so it picks up where it stopped.
-    join: the App comes from another computer of yours, with a key of this one's own."""
+    join: the App comes from another computer of yours, with a key of this one's own. port: of the page that
+    creates the App."""
     if app.setup(report, elevate=True, keep_going=True):
         print("\nReboot, then run runshed init again: it picks up from here.", file=out)
         return 0
@@ -261,7 +294,7 @@ def _init(app: Runshed, out: TextIO, report: Report, *, join: bool = False) -> i
     if not _github_store.stored(app.data_dir) and join:
         _join(app, out)
     elif not _github_store.stored(app.data_dir):
-        _create_app(app, argparse.Namespace(app_id=None, key=None, name=None, org=None), out)
+        _create_app(app, argparse.Namespace(app_id=None, key=None, name=None, org=None, port=port), out)
     else:
         for info in app.github().apps():
             report.good(f"App {info.slug} of {info.owner}, stored in {app.data_dir}")
@@ -302,7 +335,7 @@ def run(args: argparse.Namespace, out: TextIO, factory: Factory) -> int:
     report = Report(show)
     match args.command:
         case "init":
-            return _init(app, out, report, join=args.join)
+            return _init(app, out, report, join=args.join, port=args.port)
         case "setup":
             if app.setup(report):
                 return 0
