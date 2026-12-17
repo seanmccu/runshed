@@ -140,34 +140,25 @@ def stored(data_dir: Path) -> list[StoredApp]:
     return [found[app_id] for app_id in sorted(found)]
 
 
-def store(data_dir: Path, app_id: int, pem: str) -> StoredApp:
-    """Keeps an App's ID and private key (only you can read them), next to the Apps of other accounts. A new key
-    of an App already stored replaces its old one."""
+def check_key(app_id: int, pem: str) -> None:
+    """Raises SettingsError when these can't be an App's ID and private key, whatever GitHub would say."""
     if app_id <= 0:
         raise SettingsError(["the App ID is a number (the App's settings page, About)"])
     if "PRIVATE KEY-----" not in pem:
         raise SettingsError(["that is not a private key (a .pem from the App's settings page)"])
     load_key(pem)
+
+
+def store(data_dir: Path, app_id: int, pem: str) -> StoredApp:
+    """Keeps an App's ID and private key (only you can read them), next to the Apps of other accounts. A new key
+    of an App already stored replaces its old one."""
+    check_key(app_id, pem)
     root = private_dir(app_dir(data_dir))
     first = _first_layout(root)
     key = first.key_file if first is not None and first.app_id == app_id else (
         private_dir(root / str(app_id)) / "key.pem")
     write_private(key, pem.replace("\r\n", "\n"))
     return StoredApp(app_id, key)
-
-
-def forget(data_dir: Path, app_id: int) -> None:
-    """Deletes a stored App's ID and key (a key that turned out not to be the App's)."""
-    root = app_dir(data_dir)
-    first = _first_layout(root)
-    if first is not None and first.app_id == app_id:
-        for name in ("app-id", "key.pem"):
-            (root / name).unlink(missing_ok=True)
-    (root / str(app_id) / "key.pem").unlink(missing_ok=True)
-    try:
-        (root / str(app_id)).rmdir()
-    except OSError:
-        pass   # not there, or holds something else
 
 
 def load_key(pem: str) -> rsa.RSAPrivateKey:

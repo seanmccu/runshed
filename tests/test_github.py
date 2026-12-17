@@ -40,8 +40,6 @@ def test_store_and_read_back(tmp_path: Path, pem: str) -> None:
     assert _github.stored(tmp_path) == [app] and "\r" not in app.key_file.read_text(encoding="utf-8")
     other = _github.store(tmp_path, 12, pem)   # an organization's App, next to it
     assert _github.stored(tmp_path) == [app, other] and other.key_file == tmp_path / "github-app" / "12" / "key.pem"
-    _github.forget(tmp_path, 9)
-    assert _github.stored(tmp_path) == [other] and not (tmp_path / "github-app" / "9").exists()
     with pytest.raises(SettingsError, match="not a private key"):
         _github.store(tmp_path, 9, "hello")
     with pytest.raises(SettingsError, match="a number"):
@@ -206,8 +204,6 @@ def test_the_app_stored_first_stays_where_it_is(tmp_path: Path, pem: str) -> Non
     assert _github.store(tmp_path, 5, pem) == first
     org = _github.store(tmp_path, 8, pem)
     assert _github.stored(tmp_path) == [first, org]
-    _github.forget(tmp_path, 5)
-    assert _github.stored(tmp_path) == [org] and not (folder / "app-id").exists()
 
 
 def test_apps_dispatch_and_runs(app: _github.StoredApp) -> None:

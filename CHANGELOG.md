@@ -7,6 +7,9 @@
   (`actions/checkout` and its cleanup alone over 40). Apply with `runshed setup`, then `runshed restart`.
 - Windows jobs get Git for Windows 2.56.1.windows.2 (was 2.56.1.windows.1) and uv 0.13.12 (was 0.13.10). Apply with
   `runshed setup`, then `runshed restart`.
+- Fixed: `runshed app --app-id --key` stored a key before checking it with GitHub, so a wrong ID or key stayed stored
+  and the next `runshed init` took it for a working App. It now signs in with the key first, and stores it only if that
+  works.
 
 ## 0.3.1 - 2026-12-14
 

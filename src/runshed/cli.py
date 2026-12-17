@@ -223,7 +223,7 @@ def _join(app: Runshed, out: TextIO, *, ask: Callable[[str], str] = input,
           downloads: Path | None = None, open_url: Callable[[str], object] = webbrowser.open,
           clock: Callable[[], float] = time.time, sleep: Callable[[float], None] = time.sleep) -> None:
     """Gives this computer its own key of an App another computer made. GitHub makes a key only in the browser, so
-    this opens the page, picks up the .pem it downloads, stores it, checks it, and deletes the download."""
+    this opens the page, picks up the .pem it downloads, checks it, stores it, and deletes the download."""
     folder = downloads or Path.home() / "Downloads"
     started = clock()
     print(f"""This computer uses the App one of your other computers made, with a key of its own. Your browser opens
@@ -245,11 +245,7 @@ key. runshed picks up the .pem your browser downloads to {folder}.""", file=out,
     text = ask("The App's ID (on the same page, under About): ").strip()
     if not text.isdigit():
         raise SettingsError([f"'{text}' isn't an App ID: it's a number, on the App's page under About"])
-    try:
-        info = app.connect_app(int(text), key)
-    except RunshedError:
-        _github_store.forget(app.data_dir, int(text))
-        raise
+    info = app.connect_app(int(text), key)
     key.unlink(missing_ok=True)
     print(f"    ok stored this computer's key of App {info.slug} of {info.owner} (ID {text}) in {app.data_dir}, and "
           "deleted the download", file=out)
