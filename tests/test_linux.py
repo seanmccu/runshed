@@ -10,6 +10,7 @@ from fakes import FakeRunner, done, missing
 from runshed._errors import CommandFailed, RunshedError
 from runshed._linux import (
     NO_POLICY,
+    NOT_SIGNED_IN,
     REGISTRY,
     LinuxHost,
     SbxLinux,
@@ -56,6 +57,19 @@ def test_ready() -> None:
     assert "isn't built" in str(SbxLinux(runner("runshed-linux:old"), LINUX).ready())
     assert "isn't installed" in str(SbxLinux(FakeRunner().on(["sbx"], missing("sbx")), LINUX).ready())
     assert "sbx login" in str(SbxLinux(FakeRunner().on(["sbx", "ls"], done("not signed in", 1)), LINUX).ready())
+
+
+SIGNED_OUT = done("", 1, "error: not signed in to Docker\n  try: sbx login\n   or: sbx daemon restart")
+
+
+def test_an_ended_docker_sign_in_is_named_with_its_fix(tmp_path: Path) -> None:
+    """What sbx 0.55.0 printed once Docker refused its sign-in (#84): one line, not sbx's three."""
+    assert SbxLinux(runner(TAG).on(["sbx", "ls"], SIGNED_OUT), LINUX).ready() == NOT_SIGNED_IN
+    other = str(SbxLinux(runner(TAG).on(["sbx", "ls"], done("", 1, "daemon not running")), LINUX).ready())
+    assert other.startswith("sbx ls failed") and "daemon not running" in other
+    for on_linux in (host(tmp_path), None):   # on Windows too: setup stops before building
+        with pytest.raises(RunshedError, match="isn't signed in to Docker: run sbx login"):
+            setup(SbxLinux(runner(TAG).on(["sbx", "ls"], SIGNED_OUT), LINUX, on_linux), Report())
 
 
 def test_a_secret_for_every_sandbox_stops_linux_jobs() -> None:
