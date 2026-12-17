@@ -293,6 +293,9 @@ single-use runners, a heartbeat per repo, through an App the organization owns.
   `github-app/app-id` and `key.pem`, where a running service reads it. The other way, one public App installed on
   each account with a list of the accounts to serve, was turned down: anyone could install a public App, and a
   mistake in that list would run a stranger's pull requests on the user's machines.
+- **The page that creates an App stays on `127.0.0.1`,** also on a computer without a browser (runshed#85, decided
+  2026-12-17): its form carries the state that ties GitHub's answer to this setup, so nobody else on the network may
+  open it. An SSH tunnel reaches it (`--port`), or the App is made by hand from a link in the README.
 - **Each App serves only its owner.** The service checks that an App's one installation is on the account that owns
   it (`GET /app`'s owner), and refuses it otherwise: an App made public by hand could be installed by anyone. A
   repo's calls go through the App of the repo's owner, and an App's list of repos is narrowed to its owner's.

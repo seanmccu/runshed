@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import re
 from pathlib import Path
+from urllib.parse import parse_qsl, urlsplit
 
 import pytest
 from fakes import FakeHttp, github_http, reply
@@ -20,6 +22,18 @@ def test_manifest_asks_only_for_what_the_service_needs() -> None:
     assert m["default_permissions"] == {"administration": "write", "actions": "write",
                                         "actions_variables": "write", "metadata": "read"}
     assert m["public"] is False and m["default_events"] == [] and m["hook_attributes"]["active"] is False
+
+
+def test_the_readmes_links_fill_in_what_the_manifest_asks_for() -> None:
+    readme = (Path(__file__).parents[1] / "README.md").read_text(encoding="utf-8")
+    links = re.findall(r"https://github\.com/\S*settings/apps/new\?[^\s)]+", readme)
+    assert [link.split("?")[0] for link in links] == [_github.new_app_url(), _github.new_app_url("ORGANIZATION")]
+    manifest = _github.manifest("runshed", "http://127.0.0.1:1/created")
+    for link in links:
+        given = dict(parse_qsl(urlsplit(link).query, strict_parsing=True))
+        assert (given.pop("url"), given.pop("public"), given.pop("webhook_active")) == (
+            manifest["url"], "false", "false")
+        assert given == manifest["default_permissions"]
 
 
 def test_convert_manifest(pem: str) -> None:
