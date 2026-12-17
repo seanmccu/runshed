@@ -36,9 +36,8 @@ Loosening any of these needs the maintainer's OK, said in the commit and the REA
   `runshed pin`), except a digest with no release date: Renovate offers those monthly. A pin Renovate updates has a
   `# renovate:` comment directly above it, which a custom manager in `renovate.json` matches
   (`tests/check_repo.py` checks that each one is).
-- The Actions runner must be updated within 63 days of the release after it, or GitHub stops sending it jobs.
-  Renovate opens its pull request once it's 14 days old; `runshed test` warns from 40 days and fails from 61, when
-  the service stops taking jobs.
+- To change a pin or finish a Renovate pull request, follow [update-pins](.agents/skills/update-pins/SKILL.md). The
+  Actions runner's can't wait: GitHub stops sending jobs to a runner 63 days after the release that follows it.
 - `setup` and `start` are idempotent: safe to run again after a failure.
 
 ## Code
@@ -57,17 +56,21 @@ Loosening any of these needs the maintainer's OK, said in the commit and the REA
   the pin passed to it, and its hash is in the base VM's name, so a change to it means a new base VM. Each job's VM
   is a clone, started with `tart run` (held by a thread for the whole job) and stopped and deleted afterwards. On a
   Mac the service is a LaunchAgent: Tart's VMs need the sign-in session.
+- Agent skills (the steps for one kind of task) go in `.agents/skills/<name>/SKILL.md`, and link to the docs instead of
+  repeating them. Claude Code reads only `.claude/skills/`, which holds a pointer to each: write those with
+  `uv run python tests/check_repo.py --fix`, never by hand, except a setting only Claude Code has.
 - Line endings: `.gitattributes`. Markdown keeps a file's line endings as they are.
 
 ## Checking your work
 
 CI (`.github/workflows/ci.yml`) runs on GitHub's hosted runners, never on runshed's own: ruff, mypy and pytest on
 Linux, Windows and macOS with Python 3.12, and on Linux with the newest Python too (coverage floor on Linux, 3.12),
-the package installed from its wheel, `tests/check_repo.py`, each sha256 in the defaults checked against its version
-(Linux), the Windows payload parsed in Windows PowerShell 5.1, shellcheck on the payload and actionlint on the
-workflows, the Linux template's `build.sh` run in a container of the pinned base image with the pinned runner and
-shellcheck, the pick workflow's own test and a secret scan. Its last job, `runshed: all checks`, passes only when every
-other job passed or was skipped; it's the one check main's ruleset requires, so a new job goes in its `needs`.
+the package installed from its wheel, `tests/check_repo.py`, each GitHub release's sha256 in the defaults checked
+against its version (Linux), the Windows payload parsed in Windows PowerShell 5.1, shellcheck on the payload and
+actionlint on the workflows, the Linux template's `build.sh` run in a container of the pinned base image with the
+pinned runner and shellcheck, the pick workflow's own test and a secret scan. Its last job, `runshed: all checks`,
+passes only when every other job passed or was skipped; it's the one check main's ruleset requires, so
+a new job goes in its `needs`.
 Run before pushing, from the top folder:
 
 ```
@@ -77,10 +80,10 @@ uv run pytest
 uv run python tests/check_repo.py
 ```
 
-On the maintainer's machines (a Windows PC, a Mac for macOS changes, and a Linux computer for Linux-host
-changes): `runshed test`, which checks a fresh VM on each
-system, and `runshed test --workflow` for a change to how jobs run; put the result in the PR. The checks are in
-`payload/<system>/probe.*` and in `examples/runshed-probe.yml`: a change to one goes into the other.
+CI never starts a VM. A change to what happens in or around one is also tested on the maintainer's machines, with
+`runshed test` or `runshed test --workflow`, and the result goes in the PR: follow
+[test-on-machines](.agents/skills/test-on-machines/SKILL.md). The checks are in `payload/<system>/probe.*` and in
+`examples/runshed-probe.yml`: a change to one goes into the other.
 
 ## Commits and branches
 
@@ -94,11 +97,13 @@ Every commit carries the author's GitHub noreply address (`git config user.email
 attribution anywhere: no `Co-Authored-By` trailer on a commit and no "Generated with" line in a pull request, in the
 branch's commits too, since a squash merge copies them. `.claude/settings.json` turns Claude Code's attribution off.
 
-A change a user would notice adds a line under Unreleased in `CHANGELOG.md`, in the same pull request. A release
-bumps the version in a pull request whose title starts with the version (`pyproject.toml`, `uv.lock`, the README's
-install lines, and `CHANGELOG.md`, whose Unreleased section becomes the version and its date), by SemVer, and the maintainer decides each one: the patch (0.1.0 to 0.1.1) by default, the
-minor (0.1.0 to 0.2.0) for a change to the public interface. A change to the public interface (a command, a switch,
-`--json` output, a setting, or the pick workflow's inputs and outputs) is called out in its PR. The maintainer tags
+A change a user would notice adds a line under Unreleased in `CHANGELOG.md`, in the same pull request. A change to the
+public interface (a command, a switch, `--json` output, a setting, or the pick workflow's inputs and outputs) is called
+out in its PR.
+
+A release has a pull request of its own: when the maintainer asks for one, follow
+[prepare-release](.agents/skills/prepare-release/SKILL.md). The maintainer decides each version, by SemVer: the patch
+(0.1.0 to 0.1.1) by default, the minor (0.1.0 to 0.2.0) for a change to the public interface. The maintainer tags
 the release `v<version>` on `main` (only an admin may create a `v*` tag). Publishing it to PyPI is a separate step,
 since it makes the code public there: the maintainer runs `publish.yml` by hand on that tag (Trusted Publishing, no
 token).

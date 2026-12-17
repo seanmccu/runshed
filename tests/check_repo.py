@@ -5,12 +5,15 @@
 - git's index stores text files with the line endings .gitattributes gives them
 - what runs in Windows PowerShell 5.1 (the payload's .ps1) is ASCII
 - no key files are tracked
-- the paths the README, CONTRIBUTING.md and AGENTS.md name exist
+- the paths the README, CONTRIBUTING.md, AGENTS.md and the agent skills name exist
 - each '# renovate:' comment is matched by one of renovate.json's custom managers, so no pin goes unwatched
+- every agent skill (.agents/skills/<name>/SKILL.md) has its pointer for Claude Code (.claude/skills/<name>/SKILL.md),
+  with the same name and description and the fixed text. --fix writes the pointers
 """
 
 from __future__ import annotations
 
+import argparse
 import json
 import re
 import subprocess
@@ -23,6 +26,12 @@ CONFIG = ROOT / "src" / "runshed" / "defaults" / "config.toml"
 RENOVATE = ROOT / "renovate.json"
 RENOVATE_COMMENT = re.compile(r"^[ \t]*# renovate:", re.MULTILINE)
 DOC_PATH = re.compile(r"`((?:src|tests|examples|\.github)/[A-Za-z0-9_./-]+)`")
+SKILLS = ".agents/skills"      # the real skills, which most coding agents read
+POINTERS = ".claude/skills"    # Claude Code reads only this folder
+POINTER_TEXT = """Read `{skill}` from the top of the repo and follow it.
+Links in that file are relative to its own folder.
+"""
+FIX = "run: uv run python tests/check_repo.py --fix"
 failures: list[str] = []
 
 
@@ -76,7 +85,8 @@ def check_no_keys(files: list[str]) -> None:
 
 
 def check_doc_paths() -> None:
-    for doc in ("README.md", "CONTRIBUTING.md", "AGENTS.md"):
+    skills = [f"{SKILLS}/{name}/SKILL.md" for name in skill_names(ROOT, SKILLS)]
+    for doc in ("README.md", "CONTRIBUTING.md", "AGENTS.md", *(s for s in skills if (ROOT / s).is_file())):
         for found in DOC_PATH.findall((ROOT / doc).read_text(encoding="utf-8")):
             if not (ROOT / found.rstrip("/")).exists():
                 fail(f"{doc} names {found}, which doesn't exist")
@@ -105,7 +115,92 @@ def check_renovate(files: list[str]) -> None:
             fail(f"{path}: {comments} '# renovate:' comments, but renovate.json's managers match {found}")
 
 
+def skill_names(root: Path, folder: str) -> list[str]:
+    return sorted(path.name for path in (root / folder).glob("*") if path.is_dir())
+
+
+def read_skill(path: Path) -> tuple[dict[str, str], str] | None:
+    """A SKILL.md's settings and the text below them, or None when it has no settings. Each setting is kept as it is
+    written, with the lines that continue it, so two files can be compared without reading YAML."""
+    if not path.is_file():
+        return None
+    found = re.match(r"---\n(.*?\n)---\n(.*)", path.read_text(encoding="utf-8"), re.DOTALL)
+    if found is None:
+        return None
+    settings: dict[str, str] = {}
+    key = ""
+    for line in found.group(1).splitlines():
+        if start := re.match(r"([\w-]+):", line):
+            key = start.group(1)
+            settings[key] = line
+        elif key:
+            settings[key] += "\n" + line
+    return settings, found.group(2).strip("\n") + "\n"
+
+
+def own_problems(name: str, settings: dict[str, str]) -> list[str]:
+    """What is wrong with a real skill's own settings: without them there is nothing to write its pointer from."""
+    path = f"{SKILLS}/{name}/SKILL.md"
+    found = [f"{path}: has no {key}" for key in ("name", "description")
+             if not settings.get(key, "").partition(":")[2].strip()]
+    if not found and settings["name"].partition(":")[2].strip().strip("\"'") != name:
+        found.append(f"{path}: its name has to be its folder's, {name}")
+    return found
+
+
+def skill_problems(root: Path) -> list[str]:
+    """Each skill and its pointer match. A pointer may have settings of its own, which only Claude Code has."""
+    problems: list[str] = []
+    skills = skill_names(root, SKILLS)
+    for name in skills:
+        real = f"{SKILLS}/{name}/SKILL.md"
+        skill = read_skill(root / real)
+        if skill is None:
+            problems.append(f"{real}: missing, or doesn't start with its settings between two --- lines")
+            continue
+        problems += own_problems(name, skill[0])
+        path = f"{POINTERS}/{name}/SKILL.md"
+        pointer = read_skill(root / path)
+        if pointer is None:
+            problems.append(f"{path}: the pointer to {SKILLS}/{name} is missing, or has no settings ({FIX})")
+            continue
+        problems += [f"{path}: its {key} isn't the one in {real} ({FIX})"
+                     for key in ("name", "description") if pointer[0].get(key) != skill[0].get(key)]
+        if pointer[1] != POINTER_TEXT.format(skill=real):
+            problems.append(f"{path}: its text isn't the fixed one ({FIX})")
+    problems += [f"{POINTERS}/{name}: there is no skill {SKILLS}/{name} for it. Put the skill there, or delete this"
+                 for name in skill_names(root, POINTERS) if name not in skills]
+    return problems
+
+
+def fix_pointers(root: Path) -> list[str]:
+    """Writes each skill's pointer, keeps the settings only the pointer has, and returns the ones that changed. It
+    skips a skill that is wrong itself, and deletes nothing."""
+    written: list[str] = []
+    for name in skill_names(root, SKILLS):
+        skill = read_skill(root / SKILLS / name / "SKILL.md")
+        if skill is None or own_problems(name, skill[0]):
+            continue
+        path = root / POINTERS / name / "SKILL.md"
+        own = (read_skill(path) or ({}, ""))[0]
+        settings = {**{key: skill[0][key] for key in ("name", "description")},
+                    **{key: value for key, value in own.items() if key not in ("name", "description")}}
+        content = "\n".join(["---", *settings.values(), "---", "",
+                             POINTER_TEXT.format(skill=f"{SKILLS}/{name}/SKILL.md")])
+        if not path.is_file() or path.read_text(encoding="utf-8") != content:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(content, encoding="utf-8", newline="\n")
+            written.append(f"{POINTERS}/{name}/SKILL.md")
+    return written
+
+
 def main() -> int:
+    parser = argparse.ArgumentParser(description="Checks the repo rules from AGENTS.md that a script can check.")
+    parser.add_argument("--fix", action="store_true",
+                        help=f"first write the pointers in {POINTERS} to the skills in {SKILLS}")
+    if parser.parse_args().fix:
+        for path in fix_pointers(ROOT):
+            print(f"wrote {path}")
     files = tracked()
     check_pins()
     check_line_endings()
@@ -113,6 +208,7 @@ def main() -> int:
     check_no_keys(files)
     check_doc_paths()
     check_renovate(files)
+    failures.extend(skill_problems(ROOT))
     for text in failures:
         print(f"FAIL {text}")
     print("repo rules: all passed" if not failures else f"repo rules: {len(failures)} failed")
