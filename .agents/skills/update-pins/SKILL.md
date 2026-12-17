@@ -13,17 +13,21 @@ The facts are in [Pins and Renovate](../../../CONTRIBUTING.md#pins-and-renovate)
    a pull request, look whether Renovate updates this pin and has one open (`gh pr list --label dependencies`), and say
    so before you change it by hand.
 2. **Check the release.** It must be at least 14 days old. A pin that Renovate offers has waited already, except a digest
-   with no release date and a security update. For one you change by hand, look up the date and put it in the pull
-   request. Read what changed since the pinned version, and look for what this repo uses.
+   with no release date and a security update. For one you change by hand, look up when it was published (the date of its
+   GitHub release; where sources differ, take the latest date) and put that in the pull request. Read what changed since
+   the pinned version, and look for what this repo uses.
+   If the pin is already the newest version that is old enough, stop and say so, with the date the next one will be. A
+   security release that is younger is the maintainer's decision: give the facts and ask.
 3. **Get the branch.** With uncommitted changes in the checkout that you didn't make, stop and ask. Then check out the
    pull request's branch (`gh pr checkout <number>`), or start one from a fresh `main`.
-4. **Change the pin and what goes with it,** as the table says. Then search the repo for the old version: a comment, a
-   test or a doc may name it.
+4. **Change the pin and what goes with it,** as the table says. Then search the repo for the old version, in case a comment
+   or a doc names it. Tests that hardcode versions do it on purpose and don't follow the pins.
 5. **Add the changelog line** under Unreleased in `CHANGELOG.md` when a user would notice: what the machines get counts,
    CI's own tools don't. Say the new version, the old one, and what to run to apply it.
-6. **Run the checks** in `AGENTS.md`, and for a tool the VMs get also `uv run runshed pin --checksums --dry-run`, which
-   fails on a sha256 that isn't its version's. Commit and push to the pull request's branch, or open one. Renovate stops
-   updating a branch that someone else pushed to.
+6. **Run the checks** in `AGENTS.md`. For a tool from a GitHub release, also run
+   `uv run runshed pin --checksums --dry-run`, which fails on a sha256 that isn't its version's. It doesn't check Node.js
+   or the NuGet provider, and neither does CI: download the file and compare its sha256 yourself. Commit and push to the
+   pull request's branch, or open one. Renovate stops updating a branch that someone else pushed to.
 7. **Test it on a machine** when the VMs get it: follow [test-on-machines](../test-on-machines/SKILL.md).
 
 Never merge: the maintainer does. At the end, say what you pushed, what CI and the machines showed, and what is still to
@@ -45,7 +49,7 @@ updates it: keep the two together.
 | gitleaks and actionlint, in `.github/workflows/ci.yml` | Nobody: change them by hand | Version and sha256, from the release's own checksums file |
 | Python dependencies, in `pyproject.toml` and `uv.lock` | Renovate, weekly | By hand: `uv lock --upgrade-package <name>`, which keeps to the 14 days |
 
-`uv run runshed pin` takes every tool and image at once, each at least 14 days old. Use it only when asked for an update
+`uv run runshed pin` takes the first three rows at once, each at least 14 days old. Use it only when asked for an update
 outside Renovate. `--dry-run` shows the pins first.
 
 ## The Actions runner's deadline
