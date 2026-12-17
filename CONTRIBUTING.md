@@ -26,9 +26,10 @@ above a pin in the defaults says where it comes from. For the tools the VMs get,
 one PR labelled `needs-pin`: on that branch run `uv run runshed pin --checksums`, then commit and push the defaults
 (CI fails until the sha256s are the versions'). Each PR says how to apply it.
 
-`runshed pin` takes everything at once, for an update outside Renovate (`--dry-run` prints the pins without writing
-them). It writes the package's defaults, so it runs in a checkout, and `--help` doesn't list it. Nor does it list
-`runshed serve`, the service itself, which `start` runs.
+`runshed pin` takes all of those and the base images at once, for an update outside Renovate (`--dry-run` prints the
+pins without writing them). Neither it nor Renovate updates Node.js, the NuGet provider or the tested sbx version, nor
+gitleaks and actionlint in CI: those change by hand. It writes the package's defaults, so it runs in a checkout, and
+`--help` doesn't list it. Nor does it list `runshed serve`, the service itself, which `start` runs.
 
 ## Layout
 
