@@ -11,6 +11,8 @@ from __future__ import annotations
 import html
 import json
 import secrets
+import socket
+import sys
 import threading
 from collections.abc import Callable
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -23,11 +25,24 @@ from ._errors import RunshedError
 CALLBACK = "/created"
 
 
+class _Server(HTTPServer):
+    """An HTTPServer that never shares its port. On Windows, the address reuse http.server asks for lets two programs
+    listen on one port, and either may get the browser; elsewhere it only allows a port closed a moment ago."""
+    allow_reuse_address = sys.platform != "win32"
+    allow_reuse_port = False
+
+    def server_bind(self) -> None:
+        if sys.platform == "win32":
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
+
+
 class ManifestPage:
-    """with ManifestPage(manifest_for, on_code, new_app_url) as page: open page.url, then page.wait()."""
+    """with ManifestPage(manifest_for, on_code, new_app_url) as page: open page.url, then page.wait().
+    port: the page's port; 0 takes any free one."""
 
     def __init__(self, manifest_for: Callable[[str], dict[str, Any]], on_code: Callable[[str], str],
-                 new_app_url: str) -> None:
+                 new_app_url: str, port: int = 0) -> None:
         self._state = secrets.token_urlsafe(24)
         self._on_code = on_code
         self._new_app_url = new_app_url
@@ -43,8 +58,13 @@ class ManifestPage:
             def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
                 pass  # quiet: the command says what happens
 
-        self._server = HTTPServer(("127.0.0.1", 0), Handler)
-        self.url = f"http://127.0.0.1:{self._server.server_address[1]}/"
+        try:
+            self._server = _Server(("127.0.0.1", port), Handler)
+        except OSError as e:
+            raise RunshedError(f"can't open the page on port {port}, which another program may be using "
+                               f"({e.strerror}): give another --port, or none for any free one") from None
+        self.port: int = self._server.server_address[1]
+        self.url = f"http://127.0.0.1:{self.port}/"
         self._manifest = manifest_for(self.url.rstrip("/") + CALLBACK)
         self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
 
@@ -61,8 +81,8 @@ class ManifestPage:
         """Waits until GitHub has sent the browser back and on_code has run; returns the page the browser went to
         next. Raises what on_code raised, or RunshedError after timeout seconds."""
         if not self._done.wait(timeout):
-            raise RunshedError(f"No App was created within {int(timeout // 60)} minutes: run runshed "
-                                     "github again")
+            raise RunshedError(f"No App was created within {int(timeout // 60)} minutes: run runshed app "
+                               "again")
         if self._error is not None:
             raise self._error
         assert self._next is not None

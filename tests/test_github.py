@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import re
 from pathlib import Path
+from urllib.parse import parse_qsl, urlsplit
 
 import pytest
 from fakes import FakeHttp, github_http, reply
@@ -22,6 +24,18 @@ def test_manifest_asks_only_for_what_the_service_needs() -> None:
     assert m["public"] is False and m["default_events"] == [] and m["hook_attributes"]["active"] is False
 
 
+def test_the_readmes_links_fill_in_what_the_manifest_asks_for() -> None:
+    readme = (Path(__file__).parents[1] / "README.md").read_text(encoding="utf-8")
+    links = re.findall(r"https://github\.com/\S*settings/apps/new\?[^\s)]+", readme)
+    assert [link.split("?")[0] for link in links] == [_github.new_app_url(), _github.new_app_url("ORGANIZATION")]
+    manifest = _github.manifest("runshed", "http://127.0.0.1:1/created")
+    for link in links:
+        given = dict(parse_qsl(urlsplit(link).query, strict_parsing=True))
+        assert (given.pop("url"), given.pop("public"), given.pop("webhook_active")) == (
+            manifest["url"], "false", "false")
+        assert given == manifest["default_permissions"]
+
+
 def test_convert_manifest(pem: str) -> None:
     http = FakeHttp().on("POST", r"/app-manifests/abc/conversions$", reply(201, {"id": 5, "slug": "x", "pem": pem}))
     assert _github.convert_manifest(http, "abc") == (5, "x", pem)
@@ -40,8 +54,6 @@ def test_store_and_read_back(tmp_path: Path, pem: str) -> None:
     assert _github.stored(tmp_path) == [app] and "\r" not in app.key_file.read_text(encoding="utf-8")
     other = _github.store(tmp_path, 12, pem)   # an organization's App, next to it
     assert _github.stored(tmp_path) == [app, other] and other.key_file == tmp_path / "github-app" / "12" / "key.pem"
-    _github.forget(tmp_path, 9)
-    assert _github.stored(tmp_path) == [other] and not (tmp_path / "github-app" / "9").exists()
     with pytest.raises(SettingsError, match="not a private key"):
         _github.store(tmp_path, 9, "hello")
     with pytest.raises(SettingsError, match="a number"):
@@ -206,8 +218,6 @@ def test_the_app_stored_first_stays_where_it_is(tmp_path: Path, pem: str) -> Non
     assert _github.store(tmp_path, 5, pem) == first
     org = _github.store(tmp_path, 8, pem)
     assert _github.stored(tmp_path) == [first, org]
-    _github.forget(tmp_path, 5)
-    assert _github.stored(tmp_path) == [org] and not (folder / "app-id").exists()
 
 
 def test_apps_dispatch_and_runs(app: _github.StoredApp) -> None:

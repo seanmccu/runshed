@@ -105,6 +105,45 @@ def test_github_with_an_app_you_have(tmp_path: Path, pem: str) -> None:
     assert code == 1 and "not an organization's name" in err
 
 
+def test_a_key_github_refuses_is_not_stored(tmp_path: Path, pem: str) -> None:
+    from runshed import _github
+    key = tmp_path / "k.pem"
+    key.write_text(pem, encoding="utf-8")
+    refused = github_http().on("GET", r"/app$", reply(401, {"message": "A JSON web token could not be decoded"}))
+    code, _, err = run(tmp_path, "app", "--app-id", "5", "--key", str(key), http=refused)
+    assert code == 1 and "HTTP 401" in err and "FAIL The key was not stored: check that 5 is the App's ID" in err
+    assert _github.stored(tmp_path / "data") == []
+    # Nor does it replace the key that works
+    working = _github.store(tmp_path / "data", 5, pem)
+    other = pem.replace("\n", "\n\n", 1)   # the same key, written differently: told apart below
+    key.write_text(other, encoding="utf-8")
+    assert run(tmp_path, "app", "--app-id", "5", "--key", str(key), http=refused)[0] == 1
+    assert working.key_file.read_text(encoding="utf-8") == pem
+    code, _, err = run(tmp_path, "app", "--app-id", "5", "--key", str(tmp_path / "nope.pem"))
+    assert code == 1 and "FAIL the key" in err and "can't be read" in err
+
+
+@pytest.mark.parametrize(("argv", "problem"), [
+    (["init", "--join", "--port", "8765"], "not allowed with argument --join"),
+    (["app", "--app-id", "5", "--key", "k.pem", "--port", "8765"], "not allowed with argument --app-id"),
+    (["app", "--port", "0"], "'0' is not a port"),
+    (["init", "--port", "65536"], "'65536' is not a port"),
+    (["init", "--port", "web"], "'web' is not a port")])
+def test_port_is_only_for_the_page(argv: list[str], problem: str, capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit) as stopped:
+        cli.main(argv)
+    assert stopped.value.code == 2 and problem in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(("environ", "platform", "expected"), [
+    ({}, "win32", True), ({}, "darwin", True), ({}, "linux", False),
+    ({"DISPLAY": ":0"}, "linux", True), ({"WAYLAND_DISPLAY": "wayland-0"}, "linux", True),
+    ({"DISPLAY": "localhost:10.0", "SSH_CONNECTION": "a 1 b 22"}, "linux", False),
+    ({"SSH_CONNECTION": "a 1 b 22"}, "win32", False), ({"SSH_TTY": "/dev/ttys001"}, "darwin", False)])
+def test_whether_there_is_a_browser(environ: dict[str, str], platform: str, expected: bool) -> None:
+    assert cli._has_browser(environ, platform) is expected
+
+
 def test_setup_and_its_next_step(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(_windows, "CLASSIC_SANDBOX", tmp_path / "no-such.exe")
     runner = FakeRunner().on(["wsb"], missing("wsb")).on(["powershell.exe"], done("True"))
@@ -195,11 +234,11 @@ def test_init_stops_for_the_reboot_and_says_to_run_it_again(tmp_path: Path) -> N
 def test_init_makes_the_app_starts_and_tests_then_says_what_next(tmp_path: Path,
                                                                   monkeypatch: pytest.MonkeyPatch) -> None:
     app = InitApp(tmp_path)
-    made: list[str] = []
-    monkeypatch.setattr(cli, "_create_app", lambda a, args, out: made.append("app") or 0)
+    made: list[int | None] = []
+    monkeypatch.setattr(cli, "_create_app", lambda a, args, out: made.append(args.port) or 0)
     out = io.StringIO()
-    assert cli._init(app, out, Report()) == 0   # type: ignore[arg-type]
-    assert made == ["app"] and app.steps == ["setup elevate=True keep_going=True", "start", "test"]
+    assert cli._init(app, out, Report(), port=8765) == 0   # type: ignore[arg-type]
+    assert made == [8765] and app.steps == ["setup elevate=True keep_going=True", "start", "test"]
     assert "1. Install its owner's App on it:\n     me's: https://github.com/apps/runshed/installations/new" in (
         out.getvalue())
     assert "runshed app --org <organization>" in out.getvalue()
@@ -267,7 +306,7 @@ def test_join_stores_the_downloaded_key_checks_it_and_deletes_the_download(tmp_p
     assert [p.name for p in downloads.iterdir()] == ["old.private-key.pem"]
 
 
-def test_join_forgets_a_key_that_isnt_the_apps(tmp_path: Path, pem: str) -> None:
+def test_join_never_stores_a_key_that_isnt_the_apps(tmp_path: Path, pem: str) -> None:
     from runshed import _github
     downloads = tmp_path / "Downloads"
     downloads.mkdir()

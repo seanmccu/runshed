@@ -51,7 +51,8 @@ them), and jobs that need secrets, which should stay on GitHub's runners ([Secur
 1. **Install runshed:** `uv tool install runshed`.
 2. **Run `runshed init`.** It sets this computer up, makes runshed's GitHub App in your browser, starts the service
    and checks a fresh VM on each system. On Windows it asks to turn on Windows Sandbox, then for a reboot: run
-   `init` again after it, and it picks up where it stopped.
+   `init` again after it, and it picks up where it stopped. On a server you reach over SSH, see
+   [A computer without a browser](#a-computer-without-a-browser) first.
 3. **Install the App on your private repos,** from the link `init` prints. Not on a repo whose jobs would bring
    secrets onto your machine ([Security](#security)). The service picks a repo up within 5 minutes.
 4. **Point each repo's workflows at the pick job,** the small job that sends the others to your machine, or to GitHub's
@@ -103,6 +104,51 @@ runshed refuses an App installed on any other account. An organization's repos n
 The service serves each account's repos through that account's App. Each App has its own limit of calls an hour, so
 the heartbeat counts against each separately. An organization can set `RUNSHED_<SYSTEM>_FALLBACK` once as an
 organization variable instead of each repo's.
+
+### A computer without a browser
+
+Creating runshed's GitHub App takes a browser, because GitHub asks you to confirm it there. On a computer without one,
+such as a Linux server you reach over SSH, use the browser of another computer, in one of two ways. Once the App is
+there, runshed needs no browser. It only makes outgoing connections to the internet: nothing has to be able to connect
+to the computer, so there is no port to open or forward.
+
+**With an SSH tunnel.** `init` creates the App through a page on the computer it runs on, which only that computer can
+open. A tunnel brings the page to your browser:
+
+1. On the computer with the browser, connect with a tunnel. Any free port will do, but it has to be the same number in
+   all three places, since GitHub sends your browser back to it:
+
+   ```sh
+   ssh -L 8765:127.0.0.1:8765 <user>@<server>
+   ```
+2. In that session, run `runshed init --port 8765`.
+3. When it says so, open `http://127.0.0.1:8765/` in your browser and create the App.
+
+Without `--port`, runshed takes any free port, and prints the `ssh` command to run in a second terminal. If `init` asks
+for a reboot first, connect and run the same two commands again after it. `runshed app` takes `--port` too, for an
+organization's App.
+
+**Without a tunnel.** Create the App by hand, and give the server a key of it:
+
+1. Open GitHub's form for a new App, with runshed's settings filled in:
+   [for your account](https://github.com/settings/apps/new?url=https://github.com/seanmccu/runshed&public=false&webhook_active=false&administration=write&actions=write&actions_variables=write&metadata=read),
+   or for an organization, as one of its owners, with its name in place of `ORGANIZATION`:
+
+   ```
+   https://github.com/organizations/ORGANIZATION/settings/apps/new?url=https://github.com/seanmccu/runshed&public=false&webhook_active=false&administration=write&actions=write&actions_variables=write&metadata=read
+   ```
+
+   Give the App a name nobody has taken, and click **Create GitHub App**.
+2. On the App's page, note the **App ID** (under About). Under Private keys, click **Generate a private key**: your
+   browser downloads a `.pem` file.
+3. Copy the file to the server: `scp <file>.pem <user>@<server>:`
+4. On the server, run `runshed app --app-id <ID> --key <file>.pem`. It checks the key with GitHub, then keeps a copy
+   that only you can read. Delete the file on both computers.
+5. On the App's page, under **Install App**, install it on your private repos.
+6. On the server, run `runshed init`. It finds the App and does the rest.
+
+**When another computer already made the App,** don't use `init --join`, which waits for a browser's download. Do steps
+2 to 4 with the App you have, so the server gets a key of its own, then run `runshed init`.
 
 ### What `setup` does
 
@@ -194,9 +240,9 @@ install and start again.
 
 | Command | Flags | What it does |
 |---|---|---|
-| `runshed init` | `--join`: another computer, using the App one of yours made | `setup`, `app`, `start` and `test`, asking for the rights it needs. Run again after the reboot, or to pick up where it stopped |
+| `runshed init` | `--join`: another computer, using the App one of yours made. `--port PORT`: the port of the page that creates the App, for an SSH tunnel ([A computer without a browser](#a-computer-without-a-browser)); default: any free one | `setup`, `app`, `start` and `test`, asking for the rights it needs. Run again after the reboot, or to pick up where it stopped |
 | `runshed setup` | | What this computer needs: Windows Sandbox and the tools; the Linux template (on a Linux computer, KVM, the `kvm` group and lingering first); Tart and the macOS base VM |
-| `runshed app` | `--app-id ID --key PEM`: store an App you have, with this computer's key. `--name NAME`: the new App's name (default `[github] app_name`). `--org ORGANIZATION`: create the organization's App, for its repos | Creates runshed's GitHub App in your browser. One App serves one account: yours, or an organization's ([Repos in an organization](#repos-in-an-organization)) |
+| `runshed app` | `--app-id ID --key PEM`: store an App you have, with this computer's key. `--name NAME`: the new App's name (default `[github] app_name`). `--org ORGANIZATION`: create the organization's App, for its repos. `--port PORT`: as for `init` | Creates runshed's GitHub App in your browser. One App serves one account: yours, or an organization's ([Repos in an organization](#repos-in-an-organization)) |
 | `runshed start` | | Starts the service, and at every sign-in (a scheduled task on Windows, a LaunchAgent on a Mac) or boot (a systemd user service on Linux) |
 | `runshed stop` | | Stops it: heartbeat off (jobs go to GitHub's runners), its VMs deleted |
 | `runshed restart` | | `stop`, then `start`, after changing a setting. A service that couldn't start again keeps running |

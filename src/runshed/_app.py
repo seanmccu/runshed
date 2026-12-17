@@ -173,9 +173,21 @@ class Runshed:
         return app_id, f"https://github.com/apps/{slug}/installations/new"
 
     def connect_app(self, app_id: int, key_file: Path) -> AppInfo:
-        """Stores an App made by hand, or this computer's own key of an App; returns it as GitHub knows it."""
-        app = _github.store(self.data_dir, app_id, key_file.read_text(encoding="utf-8"))
-        return GitHub(self._http, [app], clock=self._clock).info(app)
+        """Stores an App made by hand, or this computer's own key of an App; returns it as GitHub knows it. It signs
+        in with the key first, so one that doesn't work is never stored and never replaces one that does."""
+        try:
+            pem = key_file.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as e:
+            raise SettingsError([f"the key {key_file} can't be read: {e}"]) from None
+        _github.check_key(app_id, pem)
+        given = _github.StoredApp(app_id, key_file)
+        try:
+            info = GitHub(self._http, [given], clock=self._clock).info(given)
+        except GitHubError as e:
+            raise GitHubError(f"{e}\nThe key was not stored: check that {app_id} is the App's ID, and that the key is "
+                              "one of that App's") from e
+        _github.store(self.data_dir, app_id, pem)
+        return info
 
     # ---- the service ----
 
