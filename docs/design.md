@@ -241,9 +241,9 @@ so a new runner leaves 49 days to update. Nothing updated the pins but someone r
 
 - **Renovate** (`renovate.json`) has a `minimumReleaseAge` of 14 days, and `internalChecksFilter` is `strict`, so a
   younger release gets no PR. Its first PRs (2026-12-14) confirmed it: uv 0.13.10, 20 days old, and none of the five
-  newer ones, the oldest of them 13 days old. A `# renovate:` comment above each pin in the defaults says where it
-  comes from; custom regex managers read them, and `tests/check_repo.py` checks that each comment is matched. It also
-  updates CI's actions and uv, and the package's dependencies and `uv.lock`.
+  newer ones, the oldest of them 13 days old. A `# renovate:` comment above each pin it updates in the defaults says
+  where it comes from; custom regex managers read them, and `tests/check_repo.py` checks that each comment is
+  matched. It also updates CI's actions and uv, and the package's dependencies and `uv.lock`.
 - **Two paces, by what a merge changes** (decided 2026-12-14). What the machines get (the VM tools, the sbx image)
   is checked daily, so a new runner reaches a PR the day it turns 14 days old; it reaches the machines only through a
   release and `runshed setup`, and several can share one release, but the runner sets the deadline. Everything CI
