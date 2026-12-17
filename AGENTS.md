@@ -57,6 +57,9 @@ Loosening any of these needs the maintainer's OK, said in the commit and the REA
   the pin passed to it, and its hash is in the base VM's name, so a change to it means a new base VM. Each job's VM
   is a clone, started with `tart run` (held by a thread for the whole job) and stopped and deleted afterwards. On a
   Mac the service is a LaunchAgent: Tart's VMs need the sign-in session.
+- Agent skills (the steps for one kind of task) go in `.agents/skills/<name>/SKILL.md`, and link to the docs instead of
+  repeating them. Claude Code reads only `.claude/skills/`, which holds a pointer to each: write those with
+  `uv run python tests/check_repo.py --fix`, never by hand, except a setting only Claude Code has.
 - Line endings: `.gitattributes`. Markdown keeps a file's line endings as they are.
 
 ## Checking your work

@@ -51,6 +51,7 @@ renovate.json               Renovate's settings: which pins it updates, and how 
 docs/                       design.md: why it works this way, and the decisions behind it
 examples/                   using-pick.yml and the probe workflow
 tests/                      pytest, with fakes for programs and HTTP; check_repo.py (the rules a script can check)
+.agents/skills/             steps for coding agents, one folder per task; .claude/skills/ points Claude Code to them
 CHANGELOG.md                what changed in each release
 SECURITY.md                 how to report a vulnerability privately
 LICENSE                     MIT
