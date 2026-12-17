@@ -114,6 +114,11 @@ enforced outside it, as agent sandboxes in sbx have, and doesn't touch WSL.
 - **Secrets:** a secret sbx sets for every sandbox would reach jobs, so no Linux job runs while one exists.
 - **Attached:** sbx stops a sandbox once nothing is attached to it, so the runner runs attached (`sbx exec`) for
   the whole job.
+- **The Docker sign-in** (checked 2026-12-17, #84): sbx keeps it fresh by itself while it's used, renewing a
+  15-minute access token every 10 minutes with a refresh token that changes each time. When Docker refuses a renewal,
+  sbx drops the sign-in and every command fails at once with "not signed in to Docker", so the `sbx ls` before each
+  pass stops Linux jobs without a check of its own. runshed keeps no Docker token and never signs in itself: the
+  sign-in stays between the user and sbx.
 
 ### macOS: Tart and softnet
 

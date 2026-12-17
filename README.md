@@ -41,7 +41,8 @@ them), and jobs that need secrets, which should stay on GitHub's runners ([Secur
 
 - **For Windows jobs:** a PC with Windows 11 Pro.
 - **For Linux jobs:** that PC, or an x64 Linux computer with virtualization on (KVM), on Ubuntu 24.04 or later. Either
-  way, Docker Sandboxes (sbx), signed in (`sbx login`), with its network policy set up (`sbx policy init balanced`).
+  way, Docker Sandboxes (sbx), signed in to a Docker account (`sbx login`), with its network policy set up
+  (`sbx policy init balanced`).
 - **For macOS jobs:** a Mac with Apple silicon, on macOS 26 or newer, with about 80 GB free.
 - [uv](https://docs.astral.sh/uv/), and a real terminal (not one inside an app that keeps its own copy of your
   profile).
@@ -165,6 +166,10 @@ you fix it and run `init` again. Every download is checked against its pinned sh
   Docker inside, plus the Actions runner and shellcheck. runshed never sets sbx's network rules itself: `balanced`,
   sbx's recommended policy, lets sandboxes reach GitHub, package registries and AI services and nothing else. Without
   sbx on Windows, serve Windows only: `[service] systems = ["windows"]`.
+
+  sbx needs a Docker account. It keeps its sign-in fresh while it's used, but Docker can still end it. Linux jobs then
+  stop on this computer: they go to GitHub's runners, or wait with `fallback = false`, until you run `sbx login`
+  again. `runshed status` and the service's log say "sbx isn't signed in to Docker". Other systems' jobs go on.
 - **A Linux computer:** first checks the CPU is x64 and `/dev/kvm` is there, then adds you to the `kvm` group (sbx
   needs it) and turns on lingering (so the service, a systemd user service, runs from boot without anyone signed
   in): `init` runs the two `sudo` commands, and `setup` alone prints them. A new group takes a reboot to reach
@@ -176,6 +181,16 @@ you fix it and run `init` again. Every download is checked against its pinned sh
   sudo apt install docker-sbx
   sbx login
   sbx policy init balanced
+  ```
+
+  `sbx login` signs in through a browser. On a computer without one, you can sign in with a Docker
+  [personal access token](https://docs.docker.com/security/access-tokens/) instead, read without showing it or
+  keeping it in your shell's history:
+
+  ```sh
+  read -rs DOCKER_PAT   # paste the token, then press Enter
+  echo "$DOCKER_PAT" | sbx login --username <your Docker username> --password-stdin
+  unset DOCKER_PAT
   ```
 - **macOS:** downloads Tart (the VMs) and softnet (their network filter), and builds the base VM from Cirrus Labs'
   macOS 26 image (a 27 GB download), adding the Actions runner, public DNS, and SSH and screen sharing off. Each
