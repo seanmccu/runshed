@@ -19,7 +19,7 @@
 - When sbx's Docker sign-in has ended, `runshed status`, `runshed test` and the service's log say so in one line,
   "sbx isn't signed in to Docker: run sbx login", instead of "sbx ls failed" and sbx's own output, and
   `runshed setup` stops with it on Windows too. The README says that Linux jobs need a Docker account, what
-  happens when its sign-in ends, and how to sign in with an access token on a computer without a browser. Apply
+  happens when its sign-in ends, and how to sign in with an access token on a headless machine. Apply
   with `runshed restart`.
 
 ## 0.3.1 - 2026-12-14

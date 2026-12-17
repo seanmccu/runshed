@@ -53,7 +53,7 @@ them), and jobs that need secrets, which should stay on GitHub's runners ([Secur
 2. **Run `runshed init`.** It sets this computer up, makes runshed's GitHub App in your browser, starts the service
    and checks a fresh VM on each system. On Windows it asks to turn on Windows Sandbox, then for a reboot: run
    `init` again after it, and it picks up where it stopped. On a server you reach over SSH, see
-   [A computer without a browser](#a-computer-without-a-browser) first.
+   [A headless machine](#a-headless-machine) first.
 3. **Install the App on your private repos,** from the link `init` prints. Not on a repo whose jobs would bring
    secrets onto your machine ([Security](#security)). The service picks a repo up within 5 minutes.
 4. **Point each repo's workflows at the pick job,** the small job that sends the others to your machine, or to GitHub's
@@ -106,9 +106,9 @@ The service serves each account's repos through that account's App. Each App has
 the heartbeat counts against each separately. An organization can set `RUNSHED_<SYSTEM>_FALLBACK` once as an
 organization variable instead of each repo's.
 
-### A computer without a browser
+### A headless machine
 
-Creating runshed's GitHub App takes a browser, because GitHub asks you to confirm it there. On a computer without one,
+Creating runshed's GitHub App takes a browser, because GitHub asks you to confirm it there. On a headless machine,
 such as a Linux server you reach over SSH, use the browser of another computer, in one of two ways. Once the App is
 there, runshed needs no browser. It only makes outgoing connections to the internet: nothing has to be able to connect
 to the computer, so there is no port to open or forward.
@@ -183,7 +183,7 @@ you fix it and run `init` again. Every download is checked against its pinned sh
   sbx policy init balanced
   ```
 
-  `sbx login` signs in through a browser. On a computer without one, you can sign in with a Docker
+  `sbx login` signs in through a browser. On a headless machine, you can sign in with a Docker
   [personal access token](https://docs.docker.com/security/access-tokens/) instead, read without showing it or
   keeping it in your shell's history:
 
@@ -255,7 +255,7 @@ install and start again.
 
 | Command | Flags | What it does |
 |---|---|---|
-| `runshed init` | `--join`: another computer, using the App one of yours made. `--port PORT`: the port of the page that creates the App, for an SSH tunnel ([A computer without a browser](#a-computer-without-a-browser)); default: any free one | `setup`, `app`, `start` and `test`, asking for the rights it needs. Run again after the reboot, or to pick up where it stopped |
+| `runshed init` | `--join`: another computer, using the App one of yours made. `--port PORT`: the port of the page that creates the App, for an SSH tunnel ([A headless machine](#a-headless-machine)); default: any free one | `setup`, `app`, `start` and `test`, asking for the rights it needs. Run again after the reboot, or to pick up where it stopped |
 | `runshed setup` | | What this computer needs: Windows Sandbox and the tools; the Linux template (on a Linux computer, KVM, the `kvm` group and lingering first); Tart and the macOS base VM |
 | `runshed app` | `--app-id ID --key PEM`: store an App you have, with this computer's key. `--name NAME`: the new App's name (default `[github] app_name`). `--org ORGANIZATION`: create the organization's App, for its repos. `--port PORT`: as for `init` | Creates runshed's GitHub App in your browser. One App serves one account: yours, or an organization's ([Repos in an organization](#repos-in-an-organization)) |
 | `runshed start` | | Starts the service, and at every sign-in (a scheduled task on Windows, a LaunchAgent on a Mac) or boot (a systemd user service on Linux) |
