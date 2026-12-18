@@ -1,6 +1,6 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-  "description": "Dependency update PRs for runshed: only versions at least 14 days old, GitHub Actions pinned by commit. What reaches the machines comes daily (the Actions runner has a deadline); CI's actions, uv and the lock file come grouped, weekly. Plan and rationale: docs/design.md, Keeping the pins current.",
+  "description": "Dependency update PRs for runshed: only versions at least 14 days old, GitHub Actions pinned by commit. One weekly run for everything, grouped by what moves together: the VM tools, CI's actions, uv and the lock file. Plan and rationale: docs/design.md, Keeping the pins current.",
   "extends": ["config:recommended", "schedule:weekly", "helpers:pinGitHubActionDigests"],
   "timezone": "UTC",
   "minimumReleaseAge": "14 days",
@@ -55,11 +55,10 @@
       "versioning": "regex:^(?<major>\\d+)\\.(?<minor>\\d+)\\.(?<patch>\\d+)\\.windows\\.(?<build>\\d+)$"
     },
     {
-      "description": "The tools the VMs get (the Actions runner, Git, PowerShell, uv, shellcheck, Tart, softnet) and sbx: one PR, checked daily, since the Actions runner's deadline can't wait for the weekly batch. Renovate changes their versions only; runshed pin --checksums writes the sha256s, and CI fails until it has.",
+      "description": "The tools the VMs get (the Actions runner, Git, PowerShell, uv, shellcheck, Tart, softnet) and sbx: one PR, weekly like the rest: with the 14-day minimum, a new Actions runner reaches a PR about 21 days after its release, well inside its 63-day deadline. Renovate changes their versions only; runshed pin --checksums writes the sha256s, and CI fails until it has.",
       "matchFileNames": ["src/runshed/defaults/config.toml"],
       "matchDatasources": ["github-releases"],
       "groupName": "VM tools",
-      "schedule": ["* 0-3 * * *"],
       "addLabels": ["needs-pin"],
       "prBodyNotes": [
         "**Before merging:** this PR changes versions only. On this branch run `uv run runshed pin --checksums`, then commit `src/runshed/defaults/config.toml` and push: CI's checksum step fails until then. **Apply,** once released (README, Updating): on each machine `runshed setup` (it downloads the new tools and builds a new Linux template and macOS base VM), `runshed restart` and `runshed test`. A new sbx version: install it on each Linux computer first; in the example container, `docker compose build` and `docker compose up -d` do it all. GitHub stops sending jobs to an Actions runner 63 days after a newer release, and the service stops taking them after 61. **Rollback:** revert this PR's commit, release, and apply again."
@@ -70,7 +69,6 @@
       "matchDatasources": ["docker"],
       "matchPackageNames": ["docker.io/sbx/shell-docker-image"],
       "versioning": "regex:^(?<major>\\d{8})-[0-9a-f]{40}$",
-      "schedule": ["* 0-3 * * *"],
       "prBodyNotes": [
         "**Apply,** once released (README, Updating): on the PC `runshed setup` (it builds a new Linux template), `runshed restart` and `runshed test`. **Rollback:** revert this PR's commit, release, and apply again."
       ]
