@@ -191,9 +191,9 @@ class SbxLinux:
     def build(self, report: Report) -> None:
         """Builds the template for the current pins, unless it's there; removes older ones."""
         version = self.version()
-        if version != self._linux.sbx_version:
+        if version != self._linux.sbx.version:
             report.warn(f"sbx {version or '(unknown version)'} is installed; runshed is tested with "
-                        f"{self._linux.sbx_version}")
+                        f"{self._linux.sbx.version}")
         secrets = self.global_secrets()
         if secrets:
             raise RunshedError(f"sbx has secrets for every sandbox ({', '.join(secrets)}), which CI jobs would get. "

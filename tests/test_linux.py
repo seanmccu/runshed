@@ -35,7 +35,7 @@ def no_secrets() -> str:
 
 
 def runner(*tags: str, secrets: str | None = None) -> FakeRunner:
-    return (FakeRunner().on(["sbx", "version"], done(f"sbx version v{LINUX.sbx_version} abc"))
+    return (FakeRunner().on(["sbx", "version"], done(f"sbx version v{LINUX.sbx.version} abc"))
             .on(["sbx", "template", "ls"], done(templates(*tags)))
             .on(["sbx", "secret", "ls"], done(secrets or no_secrets())))
 
@@ -114,7 +114,7 @@ def test_build_skips_a_template_that_is_there_and_warns_about_another_sbx() -> N
     report = Report()
     SbxLinux(fake, LINUX).build(report)
     assert not any(c[:2] == ("sbx", "create") for c in fake.calls)
-    assert texts(report) == [f"sbx 0.60.1 is installed; runshed is tested with {LINUX.sbx_version}",
+    assert texts(report) == [f"sbx 0.60.1 is installed; runshed is tested with {LINUX.sbx.version}",
                              f"template {TAG} ready"]
 
 
