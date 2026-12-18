@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Linux jobs get shellcheck 0.12.0 (was 0.11.0). Apply with `runshed setup` (it builds a new Linux template), then
+  `runshed restart`.
 - When a system's VMs are all in use, the next free one goes to the oldest queued job, whichever repo it's in. Before,
   it went to the first repo in the list with a queued job, so a busy repo could keep the jobs of repos after it
   waiting for as long as it had any. Apply with `runshed restart`.
