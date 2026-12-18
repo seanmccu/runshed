@@ -104,10 +104,11 @@ class WindowsSettings:
     uv: Tool
     nuget: Tool
     node: Tool
+    rustup: Tool        # rustup-init.exe, installed in each sandbox without a toolchain
 
     @property
     def tools(self) -> tuple[Tool, ...]:
-        return (self.runner, self.git, self.pwsh, self.uv, self.nuget, self.node)
+        return (self.runner, self.git, self.pwsh, self.uv, self.nuget, self.node, self.rustup)
 
 
 @dataclass(frozen=True)
@@ -203,7 +204,7 @@ def tables(s: Settings) -> dict[str, Any]:
                   "dns": list(m.dns), "image": m.base_image, "tart": tool(m.tart), "softnet": tool(m.softnet)},
         "windows": {"fallback": w.fallback, "warm": w.warm, "memory_mb": w.memory_mb, "dns": list(w.dns),
                     "git": tool(w.git), "pwsh": tool(w.pwsh), "uv": tool(w.uv), "node": tool(w.node),
-                    "nuget_provider": tool(w.nuget)},
+                    "nuget_provider": tool(w.nuget), "rustup": tool(w.rustup)},
         "languages": {name: {"sites": list(sites)} for name, sites in s.known.items()},
     }
 
@@ -304,6 +305,7 @@ def settings_from_values(values: Mapping[Key, object], defaults: Path = DEFAULTS
         uv=_tool(v, "uv", "windows.uv"),
         nuget=_tool(v, "nuget", "windows.nuget_provider"),
         node=_tool(v, "node", "windows.node"),
+        rustup=_tool(v, "rustup", "windows.rustup"),
     )
     linux = LinuxSettings(
         max=v.integer("linux.max", minimum=1, maximum=16),

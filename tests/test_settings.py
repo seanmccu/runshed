@@ -20,7 +20,7 @@ def test_the_defaults_load_and_serve_windows_and_linux_on_windows() -> None:
     assert s.linux.base_image.startswith("docker.io/sbx/shell-docker-image@sha256:")
     assert (s.linux.memory_mb, s.linux.cpus) == (8192, 4)
     assert s.linux.runner.version == s.windows.runner.version and s.linux.runner.sha256 != s.windows.runner.sha256
-    assert [t.name for t in s.windows.tools] == ["runner", "git", "pwsh", "uv", "nuget", "node"]
+    assert [t.name for t in s.windows.tools] == ["runner", "git", "pwsh", "uv", "nuget", "node", "rustup"]
     assert s.defaults == DEFAULTS and s.config is None
 
 

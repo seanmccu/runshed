@@ -70,7 +70,8 @@ def texts(report: Report, level: Level | None = None) -> list[str]:
 def with_tools(tmp_path: Path) -> tuple[Settings, FakeHttp]:
     data = zipped({"run.cmd": "x"})
     settings = replace(make_settings(), windows=pinned(data))
-    http = github_http().on("GET", r"github\.com/[^/]+/[^/]+/releases/download|cdn\.oneget\.org", reply(200, data))
+    downloads = r"github\.com/[^/]+/[^/]+/releases/download|cdn\.oneget\.org|static\.rust-lang\.org/rustup"
+    http = github_http().on("GET", downloads, reply(200, data))
     return settings, http
 
 
@@ -731,7 +732,10 @@ def test_pin_checksums_keeps_the_versions_and_writes_their_sha256s(tmp_path: Pat
     rustup = str(keys[_pin.RUSTUP.version_key])   # a tag, and the sha256 file Rust publishes beside rustup-init
     http.on("GET", rf"rust-lang/rustup/git/ref/tags/{rustup}$", reply(200, {"object": {"type": "tag", "sha": "t"}}))
     http.on("GET", r"rust-lang/rustup/git/tags/t$", reply(200, {"tagger": {"date": "2026-11-03T00:00:00Z"}}))
-    http.on("GET", rf"rustup/archive/{rustup}/", reply(200, f"{keys[_pin.RUSTUP.sha_key]} *./rustup-init".encode()))
+    for tool in _pin.TAGGED:   # Linux's and Windows' rustup-init have sha256s of their own
+        triple = "windows-msvc" if tool is _pin.WINDOWS_RUSTUP else "linux-gnu"
+        http.on("GET", rf"rustup/archive/{rustup}/x86_64-[a-z]+-{triple}/",
+                reply(200, f"{keys[tool.sha_key]} *./rustup-init".encode()))
     # the runner's three files come from one release
     http.on("GET", r"repos/actions/runner/releases", reply(200, [{
         "tag_name": "v2.339.0", "published_at": "2026-12-01T00:00:00Z",
@@ -749,7 +753,7 @@ def test_pin_checksums_keeps_the_versions_and_writes_their_sha256s(tmp_path: Pat
     assert {k: v for k, v in after.items() if k != "runner"} == {k: v for k, v in pinned.items() if k != "runner"}
     report = Report()
     make(tmp_path, http=http).pin(config, dry_run=True, report=report, checksums=True)
-    assert report.ok and texts(report, Level.OK) == ["each of the 10 sha256s is its version's"]
+    assert report.ok and texts(report, Level.OK) == ["each of the 11 sha256s is its version's"]
 
 
 @pytest.mark.parametrize(("published", "level"), [
@@ -1196,6 +1200,7 @@ def test_pin_writes_the_newest_pins(tmp_path: Path) -> None:
     assert pins["runner"]["version"] == "2.400.0" and pins["windows"]["pwsh"]["sha256"] == sha
     assert pins["runner"]["linux_x64_sha256"] == sha and pins["linux"]["shellcheck"]["version"] == "0.12.0"
     assert pins["linux"]["rustup"] == {"version": "1.30.0", "sha256": sha}
+    assert pins["windows"]["rustup"] == {"version": "1.30.0", "sha256": sha}
     assert all("Authorization" not in c[3] for c in http.requests if "rust-lang.org" in c[1])
     assert pins["linux"]["image"] == f"docker.io/sbx/shell-docker-image@{image}"
     assert f"# renovate: datasource=docker tag=20251231-{'a' * 40}\n" in text

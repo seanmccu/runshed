@@ -189,7 +189,9 @@ set up yet (sbx not signed in, say) is reported, and the others are served: its 
 you fix it and run `init` again. Every download is checked against its pinned sha256.
 
 - **Windows:** turns on Windows Sandbox (elevated, once; then a reboot), then downloads the jobs' tools: the
-  Actions runner, Git for Windows (with Git Bash), PowerShell 7, uv, Node.js 22 and the NuGet provider. If it says
+  Actions runner, Git for Windows (with Git Bash), PowerShell 7, uv, Node.js 22, the NuGet provider and rustup.
+  Each sandbox installs rustup without a toolchain, with the GNU toolchain as its default: the MSVC one, which
+  GitHub's Windows runners use, needs Visual Studio's linker, which a sandbox hasn't. If it says
   Windows Sandbox lacks the `wsb` command, open Windows Sandbox once from the Start menu to update it. Windows
   Sandbox runs one sandbox at a time, so Windows jobs run one after another, and you can't open it yourself while
   one runs: `runshed stop` first.

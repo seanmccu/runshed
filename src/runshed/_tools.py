@@ -1,8 +1,8 @@
-"""The tools a Windows Sandbox gets, read-only, from a folder on the host: the Actions runner, Git for Windows (with
-Git Bash), PowerShell 7, Node.js, uv and the NuGet provider, each downloaded once at its pinned version and checked
-against its sha256, plus the bootstrap script. Git is kept as one tar, which the bootstrap unpacks onto the sandbox's
-own disk: from the mapped folder each git command is slow to start, and so is copying its thousands of files one by
-one.
+"""The tools a Windows Sandbox gets, read-only, from a folder on the host: the Actions runner, Git for Windows (with Git
+Bash), PowerShell 7, Node.js, uv, the NuGet provider and rustup-init, each downloaded once at its pinned version and
+checked against its sha256, plus the bootstrap script. Git is kept as one tar, which the bootstrap unpacks onto the
+sandbox's own disk: from the mapped folder each git command is slow to start, and so is copying its thousands of
+files one by one.
 
 The folder's name is a hash of the pins and the script, so a new pin or script gets a new folder and an old one is
 never half-updated. setup makes it; the service only reads it.
@@ -28,6 +28,7 @@ BOOTSTRAP = "bootstrap.ps1"
 PROBE = "probe.ps1"   # runshed test's checks, which bootstrap.ps1 -Probe runs
 SCRIPTS = (BOOTSTRAP, PROBE)
 NUGET_PROVIDER = "Microsoft.PackageManagement.NuGetProvider.dll"
+RUSTUP_INIT = "rustup-init.exe"
 TAR = ".tar.bz2"
 PACKED = "files.tar"  # a .tar.bz2's files, for the bootstrap to unpack in the sandbox
 DONE = ".complete"
@@ -60,7 +61,7 @@ def git_asset_version(tag_version: str) -> str:
 
 def downloads(w: WindowsSettings) -> list[Download]:
     gh = "https://github.com"
-    r, g, p, u, n, j = w.runner, w.git, w.pwsh, w.uv, w.nuget, w.node
+    r, g, p, u, n, j, rs = w.runner, w.git, w.pwsh, w.uv, w.nuget, w.node, w.rustup
     return [
         Download(r, f"{gh}/actions/runner/releases/download/v{r.version}/actions-runner-win-x64-{r.version}.zip"),
         Download(g, f"{gh}/git-for-windows/git/releases/download/v{g.version}/"
@@ -70,6 +71,8 @@ def downloads(w: WindowsSettings) -> list[Download]:
         Download(n, f"https://cdn.oneget.org/providers/Microsoft.PackageManagement.NuGetProvider-{n.version}.dll",
                  file=NUGET_PROVIDER),
         Download(j, f"https://nodejs.org/dist/v{j.version}/node-v{j.version}-win-x64.zip"),
+        Download(rs, f"https://static.rust-lang.org/rustup/archive/{rs.version}/x86_64-pc-windows-msvc/{RUSTUP_INIT}",
+                 file=RUSTUP_INIT),
     ]
 
 
