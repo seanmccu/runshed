@@ -38,6 +38,50 @@ job_timeout_minutes = 120
 # A runner that hasn't been given a job after this many minutes (the job was cancelled, or taken by another
 # runner) has its VM deleted. Apply with runshed restart.
 idle_minutes = 10
+# The languages your jobs set up, as they do on GitHub's runners: actions/setup-python, setup-node, setup-go,
+# setup-java, setup-dotnet and rustup download the toolchain during the job. Windows and macOS jobs reach the internet,
+# so this changes nothing for them. Linux jobs reach only what sbx's global policy allows, so for each language listed
+# here runshed allows its sites ([languages.<name>], below) in each job's own sandbox, and in no other. []: nothing
+# beyond sbx's policy. For a language not below, give its sites in your config.toml: [languages.<name>]
+# sites = ["..."]. Apply with runshed restart.
+languages = ["python", "node", "go", "java", "dotnet", "rust"]
+
+# ---- What each language downloads, for Linux jobs ----------------------------------------------------------------
+# The sites a language's setup actions and package tools download from, besides GitHub (sbx's policy allows it). A
+# site is a public host name, or *.<name> for any of its subdomains. A Linux job's sandbox gets them allowed when
+# [service] languages lists the language; its deny rule for private addresses still wins, whatever a name leads to.
+# Change a list in your config.toml to replace it. Apply with runshed restart.
+[languages.python]
+# pip and uv's packages (PyPI), PyPy (python.org), and uv and its Pythons from Astral's mirror (setup-uv and uv try
+# it first, then GitHub)
+sites = ["pypi.org", "files.pythonhosted.org", "downloads.python.org", "releases.astral.sh"]
+
+[languages.node]
+# Node.js from nodejs.org (setup-node, for a version not in actions/node-versions), and the npm, pnpm and Yarn
+# registries (Yarn Berry's releases too)
+sites = ["nodejs.org", "registry.npmjs.org", "registry.yarnpkg.com", "repo.yarnpkg.com"]
+
+[languages.go]
+# Go's module proxy and checksum database, and Google Cloud Storage, where the proxy sends large modules and toolchain
+# downloads. go.dev and dl.google.com: setup-go, for a version not in actions/go-versions
+sites = ["proxy.golang.org", "sum.golang.org", "storage.googleapis.com", "go.dev", "dl.google.com"]
+
+[languages.java]
+# setup-java's distributions: Temurin's API (its builds are on GitHub), Zulu, Microsoft (aka.ms leads to its
+# downloads), Corretto, Oracle and Liberica. Maven Central, under both its names, and Gradle: its releases, wrapper
+# checksums and plugins
+sites = ["api.adoptium.net", "api.azul.com", "cdn.azul.com", "aka.ms", "download.visualstudio.microsoft.com",
+         "corretto.github.io", "corretto.aws", "download.oracle.com", "api.bell-sw.com",
+         "repo.maven.apache.org", "repo1.maven.org",
+         "services.gradle.org", "downloads.gradle.org", "plugins.gradle.org", "plugins-artifacts.gradle.org"]
+
+[languages.dotnet]
+# setup-dotnet: its release list and downloads (aka.ms leads there), and the fallback feed; NuGet's packages
+sites = ["builds.dotnet.microsoft.com", "aka.ms", "ci.dot.net", "api.nuget.org"]
+
+[languages.rust]
+# rustup and its toolchains, and cargo's crates (the index, and the files it points to)
+sites = ["sh.rustup.rs", "static.rust-lang.org", "index.crates.io", "static.crates.io", "crates.io"]
 
 # ---- The GitHub Actions runner, for every system ---------------------------------------------------------
 # GitHub stops sending jobs to one 63 days after a newer release. Each system's build is checked against its sha256:
@@ -88,6 +132,16 @@ deb_sha256 = "d732a888d4e5b2c9480fd2706960f3c7ee65d754da9c16232177d07aa1a4dde8"
 # renovate: datasource=github-releases depName=koalaman/shellcheck
 version = "0.12.0"
 sha256 = "28827970d4166f58329182a0593f506ea54b40e34f18414ff43392baff9dc754"
+
+# rustup, Rust's installer, without a toolchain: GitHub's Linux runners have it, and Rust jobs call it (rustup toolchain
+# install). A job's toolchain downloads during the job, from [languages.rust]'s sites. rustup-init for
+# x86_64-unknown-linux-gnu, checked against its sha256 (static.rust-lang.org publishes it beside the file) while setup
+# builds the template; its own updates are off, so this pin decides. Apply with runshed setup (it builds a new
+# template), then runshed restart.
+[linux.rustup]
+# renovate: datasource=github-tags depName=rust-lang/rustup
+version = "1.29.3"
+sha256 = "b1c8cb14e30889e7e2999e6b69e62d9e9b9ffc0f4df8180564d306d9680e6c55"
 
 # ---- macOS jobs, in Tart -----------------------------------------------------------------------------
 # Each job gets a copy-on-write clone of a base VM that runshed setup builds, deleted when the job ends. Its network
@@ -167,6 +221,16 @@ sha256 = "7c74e03b20a75b59715847439d046a6214b1863ee79b187872980f139bb4a05f"
 # renovate: datasource=github-releases depName=astral-sh/uv
 version = "0.13.12"
 sha256 = "12c4aa5774d2924cbc8b9b7a6b351951f9dfc5d7f11995742ed558434114bd1d"
+
+# rustup, Rust's installer, without a toolchain: GitHub's Windows runners have it, and Rust jobs call it (rustup
+# toolchain install). rustup-init.exe, x86_64-pc-windows-msvc, checked against its sha256 (static.rust-lang.org
+# publishes it beside the file). Each sandbox installs it with the GNU toolchain as its default (x86_64-pc-windows-gnu):
+# the MSVC one needs Visual Studio's linker, which a sandbox hasn't, and the GNU one brings its own. Its own updates
+# are off, so this pin decides. Apply with runshed setup, then runshed restart.
+[windows.rustup]
+# renovate: datasource=github-tags depName=rust-lang/rustup
+version = "1.29.3"
+sha256 = "38027d51d69a5d05493627a0634dbea52d6cd793c8f072d2373d3f4163eec7db"
 
 # Node.js, the LTS line GitHub's Windows image has (22), from nodejs.org (its SHASUMS256.txt has the sha256 of
 # node-v<version>-win-x64.zip). Neither Renovate nor runshed pin updates it: it isn't a GitHub release.

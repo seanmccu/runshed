@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+- Windows jobs get rustup 1.29.3, as on GitHub's Windows runners, without a toolchain: a Rust job that runs
+  `rustup toolchain install` works, where it failed with "rustup: command not found". Its default toolchain is GNU
+  (`x86_64-pc-windows-gnu`), which links by itself: the MSVC one needs Visual Studio's linker, which Windows Sandbox
+  hasn't. A job that names an MSVC toolchain, or a crate that needs MSVC, doesn't build. Apply with `runshed setup`,
+  then `runshed restart`.
+- `runshed test --workflow` also runs `examples/runshed-languages.yml`, when the probe repo has a copy: a job per
+  language in `[service] languages` that sets it up as on GitHub's runners and builds something with a package from
+  its registry. It reports each language's job on each system, and how long its setup took. Started by hand with
+  `runner: github`, the workflow runs the same jobs on GitHub's hosted runners, to compare.
+- Linux jobs get rustup 1.29.3, as on GitHub's Linux runners: a Rust job that runs `rustup toolchain install` (or
+  `rustup show active-toolchain`) works, where it failed with "rustup: command not found". The template has no
+  toolchain: a job installs the one it needs from Rust's sites. rustup's own updates are off, so its pin decides.
+  Apply with `runshed setup` (it builds a new Linux template), then `runshed restart`.
+- Linux jobs can set up .NET, Java and the other languages GitHub's runners can: a new setting, `[service]
+  languages` (Python, Node, Go, Java, .NET and Rust by default), allows each listed language's download sites and
+  package registry in each Linux job's own sandbox, and in no other. A language runshed doesn't know takes its sites
+  from your config.toml (`[languages.<name>] sites`). `runshed config --json` shows both. `runshed test` checks that
+  sbx allows them in its sandbox. Apply with `runshed restart`.
 - Linux jobs run on sbx's shell image of 2026-12-03 (was 2026-11-29). Apply with `runshed setup` (it builds a new
   Linux template), then `runshed restart`.
 - Linux jobs get shellcheck 0.12.0 (was 0.11.0). Apply with `runshed setup` (it builds a new Linux template), then

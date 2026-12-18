@@ -1,7 +1,8 @@
-"""runshed pin: each tool's newest release that is at least 14 days old, with its file's sha256 as GitHub publishes
-it, the Linux base image's newest daily build at least 14 days old, and the macOS base image's latest build once it
-is 14 days old, by digest, written to the package's defaults/config.toml (in a checkout). Also when the pinned Actions
-runner stops getting jobs, which test and the service check."""
+"""runshed pin: each tool's newest release that is at least 14 days old, with its file's sha256 as GitHub publishes it
+(rustup's: by its git tag's date, with the sha256 its project publishes), the Linux base image's newest daily build
+at least 14 days old, and the macOS base image's latest build once it is 14 days old, by digest, written to the
+package's defaults/config.toml (in a checkout). Also when the pinned Actions runner stops getting jobs, which test
+and the service check."""
 
 from __future__ import annotations
 
@@ -11,6 +12,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 from . import _config
 from ._config import Key, dotted
@@ -68,8 +70,29 @@ TOOLS = (
 
 
 @dataclass(frozen=True)
+class TaggedTool:
+    """A tool released by a git tag (X.Y.Z), with no GitHub release: its date is the tag's, and its sha256 comes from
+    the file its project publishes next to the download."""
+
+    repo: str
+    version_key: Key
+    sha_key: Key
+    sha256_url: Callable[[str], str]   # a version -> its sha256 file
+
+
+RUSTUP = TaggedTool("rust-lang/rustup", ("linux", "rustup", "version"), ("linux", "rustup", "sha256"),
+                    lambda v: f"https://static.rust-lang.org/rustup/archive/{v}/x86_64-unknown-linux-gnu/"
+                              "rustup-init.sha256")
+WINDOWS_RUSTUP = TaggedTool("rust-lang/rustup", ("windows", "rustup", "version"), ("windows", "rustup", "sha256"),
+                            lambda v: f"https://static.rust-lang.org/rustup/archive/{v}/x86_64-pc-windows-msvc/"
+                                      "rustup-init.exe.sha256")
+TAGGED = (RUSTUP, WINDOWS_RUSTUP)
+_RELEASE_TAG = re.compile(r"\d+\.\d+\.\d+")
+
+
+@dataclass(frozen=True)
 class Pin:
-    tool: PinnedTool
+    tool: PinnedTool | TaggedTool
     version: str
     sha256: str
     published: datetime
@@ -120,6 +143,53 @@ def _pin_of(tool: PinnedTool, release: dict[str, object], version: str, publishe
             if digest.startswith("sha256:"):
                 return Pin(tool, version, digest.removeprefix("sha256:"), published)
     raise GitHubError(f"{tool.repo} {version} has no {name} with a sha256 digest")
+
+
+def _github(http: Http, path: str) -> Any:
+    answer = http.request("GET", f"{API}/{path}", timeout=30, headers={"Accept": "application/vnd.github+json"})
+    if not answer.ok:
+        raise GitHubError(f"GitHub, {path}: HTTP {answer.status}")
+    return answer.json()
+
+
+def tag_date(http: Http, repo: str, name: str) -> datetime:
+    """When the tag was made: an annotated tag's own date, else its commit's."""
+    ref = _github(http, f"repos/{repo}/git/ref/tags/{name}")
+    target = ref.get("object") if isinstance(ref, dict) else None
+    if not isinstance(target, dict) or not isinstance(target.get("sha"), str):
+        raise GitHubError(f"GitHub, {repo} tag {name}: no object")
+    annotated = target.get("type") == "tag"
+    data = _github(http, f"repos/{repo}/git/{'tags' if annotated else 'commits'}/{target['sha']}")
+    who = data.get("tagger" if annotated else "committer") if isinstance(data, dict) else None
+    if not isinstance(who, dict) or not isinstance(who.get("date"), str):
+        raise GitHubError(f"GitHub, {repo} tag {name}: no date")
+    return _when(who["date"])
+
+
+def tagged_sha256(http: Http, tool: TaggedTool, version: str) -> str:
+    """The sha256 the tool's project publishes for version: the file's first word."""
+    url = tool.sha256_url(version)
+    answer = http.request("GET", url, timeout=30)
+    words = answer.text.split() if answer.ok else []
+    if not words or not re.fullmatch(r"[0-9a-f]{64}", words[0]):
+        raise GitHubError(f"{url} gave no sha256 (HTTP {answer.status})")
+    return words[0]
+
+
+def newest_tagged(http: Http, tool: TaggedTool, now: datetime) -> Pin:
+    """The tool's newest X.Y.Z tag at least MIN_AGE old, with its sha256."""
+    tags = _github(http, f"repos/{tool.repo}/tags?per_page=50")
+    names = {str(t.get("name")) for t in tags if isinstance(t, dict)} if isinstance(tags, list) else set()
+    for name in sorted((n for n in names if _RELEASE_TAG.fullmatch(n)), key=_version_order, reverse=True):
+        published = tag_date(http, tool.repo, name)
+        if now - published >= MIN_AGE:
+            return Pin(tool, name, tagged_sha256(http, tool, name), published)
+    raise GitHubError(f"{tool.repo} has no tag at least {MIN_AGE.days} days old")
+
+
+def tagged_of(http: Http, tool: TaggedTool, version: str) -> Pin:
+    """The pinned version's sha256: pin --checksums, after Renovate changed the version."""
+    return Pin(tool, version, tagged_sha256(http, tool, version), tag_date(http, tool.repo, version))
 
 
 def _version_order(version: str) -> tuple[int, ...]:
@@ -275,7 +345,7 @@ def pin(http: Http, settings: Settings, config: Path, *, dry_run: bool, report: 
     """Writes the newest pins into config (runshed pin): each tool's newest release and each base image's newest
     build, each at least MIN_AGE old."""
     report.section("Pins")
-    pins = [newest(http, tool, now()) for tool in TOOLS]
+    pins = [newest(http, tool, now()) for tool in TOOLS] + [newest_tagged(http, tool, now()) for tool in TAGGED]
     for p in pins:
         report.say(f"{dotted(p.tool.version_key)} = {p.version} ({p.published:%Y-%m-%d})")
     image = newest_image(http, settings.linux.base_image, now())
@@ -302,7 +372,8 @@ def checksums(http: Http, config: Path, *, dry_run: bool, report: Report) -> Non
     version pinned. A dry run fails on each one that isn't its version's (CI's check)."""
     report.section("Checksums")
     pinned = read(config)
-    pins = [release_of(http, tool, str(pinned.get(tool.version_key, ""))) for tool in TOOLS]
+    pins = ([release_of(http, tool, str(pinned.get(tool.version_key, ""))) for tool in TOOLS]
+            + [tagged_of(http, tool, str(pinned.get(tool.version_key, ""))) for tool in TAGGED])
     wrong = [p for p in pins if pinned.get(p.tool.sha_key) != p.sha256]
     if dry_run:
         for p in wrong:

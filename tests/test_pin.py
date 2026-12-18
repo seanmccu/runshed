@@ -172,3 +172,42 @@ def test_the_release_of_a_pinned_version() -> None:
     assert (pin.version, pin.sha256) == ("2.339.0", "b" * 64)
     with pytest.raises(GitHubError, match="has no release 2.337.0 among its last 50"):
         _pin.release_of(http, RUNNER, "2.337.0")
+
+
+def rustup_http() -> FakeHttp:
+    """rust-lang/rustup's tags: 1.29.4 a day old (annotated), 1.29.3 old enough (annotated), 1.29.2 a plain tag."""
+    sha = "c" * 64
+    return (FakeHttp()
+            .on("GET", r"rust-lang/rustup/tags\?", reply(200, [{"name": "1.29.4"}, {"name": "1.29.3"},
+                                                              {"name": "1.29.2"}, {"name": "nightly"}]))
+            .on("GET", r"git/ref/tags/1\.29\.4$", reply(200, {"object": {"type": "tag", "sha": "t4"}}))
+            .on("GET", r"git/tags/t4$", reply(200, {"tagger": {"date": "2026-12-11T00:00:00Z"}}))
+            .on("GET", r"git/ref/tags/1\.29\.3$", reply(200, {"object": {"type": "tag", "sha": "t3"}}))
+            .on("GET", r"git/tags/t3$", reply(200, {"tagger": {"date": "2026-11-03T16:29:35Z"}}))
+            .on("GET", r"git/ref/tags/1\.29\.2$", reply(200, {"object": {"type": "commit", "sha": "c2"}}))
+            .on("GET", r"git/commits/c2$", reply(200, {"committer": {"date": "2026-10-21T12:39:42Z"}}))
+            .on("GET", r"static\.rust-lang\.org/rustup/archive/1\.29\.\d/x86_64-unknown-linux-gnu/rustup-init\.sha256$",
+                reply(200, f"{sha} *./rustup-init\n".encode())))
+
+
+def test_rustup_is_its_newest_tag_at_least_14_days_old_with_the_sha256_rust_publishes() -> None:
+    pin = _pin.newest_tagged(rustup_http(), _pin.RUSTUP, NOW)
+    assert (pin.version, pin.sha256, pin.published) == ("1.29.3", "c" * 64, datetime(2026, 11, 3, 16, 29, 35,
+                                                                                      tzinfo=UTC))
+    plain = _pin.tagged_of(rustup_http(), _pin.RUSTUP, "1.29.2")   # a plain tag: its commit's date
+    assert plain.published == datetime(2026, 10, 21, 12, 39, 42, tzinfo=UTC)
+    with pytest.raises(GitHubError, match="no tag at least 14 days old"):
+        _pin.newest_tagged(rustup_http(), _pin.RUSTUP, datetime(2026, 10, 22, tzinfo=UTC))
+
+
+def test_rustups_sha256_must_be_there() -> None:
+    http = rustup_http().on("GET", r"static\.rust-lang\.org", reply(404))
+    with pytest.raises(GitHubError, match="rustup-init.sha256 gave no sha256 .HTTP 404"):
+        _pin.tagged_of(http, _pin.RUSTUP, "1.29.3")
+    with pytest.raises(GitHubError, match="HTTP 404"):
+        _pin.tagged_of(FakeHttp(), _pin.RUSTUP, "1.29.3")
+
+
+def test_rustup_is_pinned_in_the_defaults_where_its_tool_says() -> None:
+    pinned = _pin.read(DEFAULTS)
+    assert isinstance(pinned.get(_pin.RUSTUP.version_key), str) and isinstance(pinned.get(_pin.RUSTUP.sha_key), str)

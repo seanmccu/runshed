@@ -40,7 +40,7 @@ updates it: keep the two together.
 
 | Pin | Who updates it | What goes with it |
 |---|---|---|
-| The tools the VMs get, from GitHub releases: the Actions runner, Git, PowerShell, uv, shellcheck, Tart, softnet | Renovate, versions only, in one pull request labelled `needs-pin` | `uv run runshed pin --checksums` on its branch writes the sha256s. CI fails until then |
+| The tools the VMs get, from GitHub releases: the Actions runner, Git, PowerShell, uv, shellcheck, Tart, softnet; and rustup, from its git tags | Renovate, versions only, in one pull request labelled `needs-pin` | `uv run runshed pin --checksums` on its branch writes the sha256s. CI fails until then |
 | The Linux template's image | Renovate | Its tag (in the comment) and its digest change together |
 | The macOS base VM's image | Renovate, monthly | Only the digest. It has no release date, so the 14 days can't be checked |
 | Node.js and the NuGet provider, for Windows jobs | Nobody: change them by hand | Version and sha256. The comment above each says where the sha256 comes from. Node.js stays on the LTS line that comment names |

@@ -23,6 +23,7 @@ $runnerDir = 'C:\actions-runner'
 $user = 'runner'
 $task = 'ci-runner'
 $git = "$env:ProgramFiles\Git"
+$rust = 'C:\rust'
 
 # Git for Windows onto the sandbox's own disk, in the background while the rest is set up: from the mapped tools folder
 # each git command takes about three times as long, and a job runs many. One tar (setup makes it), as its thousands
@@ -87,7 +88,7 @@ if ($LASTEXITCODE -ne 0) { throw "secedit /configure failed ($LASTEXITCODE)" }
 Set-ItemProperty 'HKLM:\SOFTWARE\Microsoft\PowerShell\1\ShellIds\Microsoft.PowerShell' ExecutionPolicy Unrestricted
 
 # 4. The runner in a folder the user can write; git and Git Bash (unpacked above), and PowerShell 7, uv and Node.js
-#    (read-only from the host) on the PATH; the NuGet provider
+#    (read-only from the host) on the PATH; rustup; the NuGet provider
 Copy-Item "$tools\runner" $runnerDir -Recurse
 icacls $runnerDir /grant "${user}:(OI)(CI)M" | Out-Null
 $path = [Environment]::GetEnvironmentVariable('Path', 'Machine')
@@ -95,6 +96,22 @@ $path = [Environment]::GetEnvironmentVariable('Path', 'Machine')
 #    Node.js's zip has one folder, node-v<version>-win-x64
 $node = (Get-ChildItem "$tools\node" -Directory | Select-Object -First 1).FullName
 [Environment]::SetEnvironmentVariable('Path', "$tools\pwsh;$git\cmd;$git\bin;$tools\uv;$node;$path",
+    'Machine')
+#    rustup, without a toolchain, as on GitHub's Windows runners: a job installs the one it needs (rustup toolchain
+#    install). The GNU toolchain is the default, as the MSVC one needs Visual Studio's linker, which the sandbox hasn't.
+#    In a folder the user can write, as its toolchains go there too; its own updates off, so the pin decides
+New-Item -ItemType Directory $rust -Force | Out-Null
+$env:CARGO_HOME = "$rust\cargo"
+$env:RUSTUP_HOME = "$rust\rustup"
+& "$tools\rustup\rustup-init.exe" -y --no-modify-path --default-toolchain none --default-host x86_64-pc-windows-gnu |
+    Out-Null
+if ($LASTEXITCODE -ne 0) { throw "installing rustup failed ($LASTEXITCODE)" }
+& "$rust\cargo\bin\rustup.exe" set auto-self-update disable | Out-Null
+if ($LASTEXITCODE -ne 0) { throw "turning off rustup's updates failed ($LASTEXITCODE)" }
+icacls $rust /grant "${user}:(OI)(CI)M" | Out-Null
+[Environment]::SetEnvironmentVariable('CARGO_HOME', $env:CARGO_HOME, 'Machine')
+[Environment]::SetEnvironmentVariable('RUSTUP_HOME', $env:RUSTUP_HOME, 'Machine')
+[Environment]::SetEnvironmentVariable('Path', "$rust\cargo\bin;$([Environment]::GetEnvironmentVariable('Path', 'Machine'))",
     'Machine')
 #    The NuGet provider, where Windows PowerShell's PowerShellGet looks for it: Install-Module works without asking
 $provider = "$tools\nuget\Microsoft.PackageManagement.NuGetProvider.dll"

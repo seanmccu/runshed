@@ -42,7 +42,7 @@ try { Set-Content C:\ci-tools\probe-write.txt 'x' -ErrorAction Stop; $failed += 
 catch [System.UnauthorizedAccessException], [System.IO.IOException] { }
 
 # 16: the tools on the PATH
-foreach ($tool in 'git', 'pwsh', 'uv', 'node', 'bash') {
+foreach ($tool in 'git', 'pwsh', 'uv', 'node', 'bash', 'rustup') {
     if (-not (Get-Command $tool -ErrorAction SilentlyContinue)) { $failed = $failed -bor 16 }
 }
 

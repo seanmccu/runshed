@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import platform as platform_module
 import re
@@ -30,6 +31,7 @@ from ._windows import WindowsSandbox
 
 APP_NAME = "runshed"
 PROBE_WORKFLOW = "runshed-probe.yml"
+LANGUAGES_WORKFLOW = "runshed-languages.yml"   # a job per language, which sets it up as on GitHub's runners
 APP_CALLS_AN_HOUR = 5000   # a GitHub App installation's rate limit (each App's), which every machine's service shares
 RUNNER_WARN_DAYS = 40   # GitHub stops sending jobs to a runner 63 days after a newer release (_pin.RUNNER_LIFE)
 UPDATE_RUNNER = ("update runshed, then run runshed setup and runshed restart; Renovate's pull request has "
@@ -414,8 +416,8 @@ class Runshed:
     def test(self, report: Report, *, probe: bool = True, workflow: bool = False, probe_timeout: float = 900
              ) -> None:
         """Checks the settings, the App, the repos and this computer; then (probe) boots a fresh VM on each system
-        served and runs the checks a job would in it; and (workflow) runs the probe workflow in [github]
-        probe_repo through GitHub, on the running service."""
+        served and runs the checks a job would in it; and (workflow) runs the probe workflow and the languages
+        workflow in [github] probe_repo through GitHub, on the running service."""
         report.section("Settings")
         report.good(f"serves {', '.join(s.value for s in self.settings.serve)} jobs of {self.repos_from()}")
         report.good(self.fallback_words())
@@ -656,6 +658,41 @@ class Runshed:
                 report.good(f"{system}: probe passed on {runner} ({url})")
             else:
                 report.bad(f"{system}: probe {job.get('conclusion')} on {runner} ({url})")
+        self._languages(report, github, repo, ref, mine, timeout * 2)
+
+    def _languages(self, report: Report, github: GitHub, repo: str, ref: str, mine: str, timeout: float) -> None:
+        """Runs the languages workflow on each system served: a job per language set up as on GitHub's runners, each
+        listed language's job on this computer's runners, with how long its setup and the whole job took."""
+        report.section("Languages workflow")
+        if not github.has_workflow(repo, LANGUAGES_WORKFLOW):
+            report.warn(f"{repo} has no {LANGUAGES_WORKFLOW}, so the languages aren't checked: copy "
+                        f"examples/{LANGUAGES_WORKFLOW} from runshed")
+            return
+        wanted = list(self.settings.languages)
+        for system in self.settings.serve:
+            started = self._clock()
+            run_id, url = github.dispatch(repo, LANGUAGES_WORKFLOW, ref, {
+                "system": system.value, "runner": "runshed", "languages": json.dumps(wanted)})
+            if not self._wait_for_run(github, repo, run_id, started, started + timeout):
+                report.bad(f"{system}: the languages workflow didn't finish within {timeout / 60:g} minutes ({url})")
+                continue
+            jobs = {str(j.get("name")): j for j in github.run_jobs(repo, run_id)}
+            unchecked = [name for name in wanted if name not in jobs]
+            if unchecked:
+                report.warn(f"{system}: {LANGUAGES_WORKFLOW} has no job for {', '.join(unchecked)}, so "
+                            f"{'it isn' if len(unchecked) == 1 else 'they aren'}'t checked ({url})")
+            for name in (n for n in wanted if n in jobs):
+                job, runner = jobs[name], str(jobs[name].get("runner_name") or "")
+                setup = sum(_github.seconds(s) for s in job.get("steps") or []
+                            if isinstance(s, dict) and str(s.get("name", "")).startswith("Install"))
+                took = f"set up in {setup:.0f} s, the job took {_github.seconds(job):.0f} s"
+                if job.get("conclusion") != "success":
+                    report.bad(f"{system}: {name} {job.get('conclusion')} on {runner or 'no runner'} ({url})")
+                elif not runner.startswith(mine):
+                    report.warn(f"{system}: {name} passed on {runner}, not on this computer ({mine}...), so it "
+                                f"checked another computer; {took} ({url})")
+                else:
+                    report.good(f"{system}: {name} {took}")
 
     def _wait_for_run(self, github: GitHub, repo: str, run_id: int, started: float, deadline: float) -> bool:
         """Whether the run, dispatched at started, completed before the deadline. GitHub can answer 404 for a run

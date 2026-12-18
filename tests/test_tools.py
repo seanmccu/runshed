@@ -41,7 +41,7 @@ def test_git_file_names() -> None:
 def test_download_urls() -> None:
     # Versions of its own, not the defaults': an update to a pin must not need a change here
     versions = {"runner": "2.338.2", "git": "2.56.1.windows.2", "pwsh": "7.7.0", "uv": "0.13.10", "nuget": "2.8.5.208",
-                "node": "22.23.5"}
+                "node": "22.23.5", "rustup": "1.29.3"}
     tools = {name: Tool(name, version, "0" * 64) for name, version in versions.items()}
     w = replace(make_settings().windows, **tools)  # type: ignore[arg-type]
     assert [d.url for d in _tools.downloads(w)] == [
@@ -51,42 +51,45 @@ def test_download_urls() -> None:
         "https://github.com/astral-sh/uv/releases/download/0.13.10/uv-x86_64-pc-windows-msvc.zip",
         "https://cdn.oneget.org/providers/Microsoft.PackageManagement.NuGetProvider-2.8.5.208.dll",
         "https://nodejs.org/dist/v22.23.5/node-v22.23.5-win-x64.zip",
+        "https://static.rust-lang.org/rustup/archive/1.29.3/x86_64-pc-windows-msvc/rustup-init.exe",
     ]
 
 
 def test_prepare_checks_and_unpacks_each_tool_once(tmp_path: Path) -> None:
     data = zipped({"run.cmd": "@echo off"})
     w = pinned(data)
-    http = FakeHttp().on("GET", r"github\.com|cdn\.oneget\.org", reply(200, data))
+    http = FakeHttp().on("GET", r"github\.com|cdn\.oneget\.org|static\.rust-lang\.org", reply(200, data))
     folder = _tools.prepare(http, tmp_path, w, Report())
     assert (folder / "runner" / "run.cmd").is_file() and (folder / "uv" / "run.cmd").is_file()
     assert (folder / "nuget" / _tools.NUGET_PROVIDER).read_bytes() == data  # a file, not unpacked
+    assert (folder / "rustup" / _tools.RUSTUP_INIT).read_bytes() == data
     assert (folder / _tools.BOOTSTRAP).read_bytes() == _tools.script()
     assert _tools.ready(tmp_path, w) == folder
     _tools.prepare(http, tmp_path, w, Report())
-    assert len(http.requests) == 3  # the tools here share one file: kept once as each kind (zip, tar.bz2, dll)
+    assert len(http.requests) == 4  # the tools here share one file: kept once as each kind (zip, tar.bz2, dll, exe)
 
 
 def test_a_new_pin_gets_a_new_folder_and_the_old_one_goes(tmp_path: Path) -> None:
     data = zipped({"a": "1"})
-    http = FakeHttp().on("GET", r"github\.com|cdn\.oneget\.org", reply(200, data))
+    http = FakeHttp().on("GET", r"github\.com|cdn\.oneget\.org|static\.rust-lang\.org", reply(200, data))
     old = _tools.prepare(http, tmp_path, pinned(data), Report())
     newer = replace(pinned(data), runner=Tool("runner", "9.9.9", hashlib.sha256(data).hexdigest()))
     new = _tools.prepare(http, tmp_path, newer, Report())
     assert new != old and not old.exists()
-    assert len(http.requests) == 3  # same files: no new download
+    assert len(http.requests) == 4  # same files: no new download
 
 
 def test_a_kept_download_is_checked_again_and_old_ones_go(tmp_path: Path) -> None:
     data = zipped({"a": "1"})
-    http = FakeHttp().on("GET", r"github\.com|cdn\.oneget\.org", reply(200, data))
+    http = FakeHttp().on("GET", r"github\.com|cdn\.oneget\.org|static\.rust-lang\.org", reply(200, data))
     sha = hashlib.sha256(data).hexdigest()
     (tmp_path / "downloads").mkdir()
     (tmp_path / "downloads" / f"{sha}.zip").write_bytes(b"tampered")
     (tmp_path / "downloads" / f"{'0' * 64}.zip").write_bytes(b"an old pin")
     _tools.prepare(http, tmp_path, pinned(data), Report())
-    assert len(http.requests) == 3  # the tampered zip again, the tar.bz2 and the provider
-    assert sorted(p.name for p in (tmp_path / "downloads").iterdir()) == [f"{sha}.dll", f"{sha}.tar.bz2", f"{sha}.zip"]
+    assert len(http.requests) == 4  # the tampered zip again, the tar.bz2, the provider and rustup-init
+    assert sorted(p.name for p in (tmp_path / "downloads").iterdir()) == [f"{sha}.dll", f"{sha}.exe", f"{sha}.tar.bz2",
+                                                                          f"{sha}.zip"]
     assert (tmp_path / "downloads" / f"{sha}.zip").read_bytes() == data
 
 

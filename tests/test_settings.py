@@ -1,12 +1,13 @@
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import pytest
 from conftest import make_settings
 
 from runshed._errors import SettingsError
-from runshed._settings import DEFAULTS, System, can_serve, load_settings
+from runshed._settings import DEFAULTS, System, can_serve, load_settings, tables
 
 
 def test_the_defaults_load_and_serve_windows_and_linux_on_windows() -> None:
@@ -19,7 +20,7 @@ def test_the_defaults_load_and_serve_windows_and_linux_on_windows() -> None:
     assert s.linux.base_image.startswith("docker.io/sbx/shell-docker-image@sha256:")
     assert (s.linux.memory_mb, s.linux.cpus) == (8192, 4)
     assert s.linux.runner.version == s.windows.runner.version and s.linux.runner.sha256 != s.windows.runner.sha256
-    assert [t.name for t in s.windows.tools] == ["runner", "git", "pwsh", "uv", "nuget", "node"]
+    assert [t.name for t in s.windows.tools] == ["runner", "git", "pwsh", "uv", "nuget", "node", "rustup"]
     assert s.defaults == DEFAULTS and s.config is None
 
 
@@ -139,3 +140,55 @@ def test_heartbeat_seconds_is_between_30_and_600_and_sets_the_stale_limit() -> N
     for wrong in ("29", "601"):
         with pytest.raises(SettingsError, match="service.heartbeat_seconds must be a whole number of at least 30"):
             make_settings(RUNSHED_SERVICE_HEARTBEAT_SECONDS=wrong)
+
+
+def test_six_languages_by_default_and_linux_jobs_get_their_sites_once() -> None:
+    s = make_settings()
+    assert s.languages == ("python", "node", "go", "java", "dotnet", "rust")
+    assert {"pypi.org", "registry.npmjs.org", "proxy.golang.org", "api.adoptium.net", "builds.dotnet.microsoft.com",
+            "api.nuget.org", "static.rust-lang.org"} <= set(s.linux.sites)
+    assert list(s.linux.sites) == sorted(set(s.linux.sites))   # aka.ms is Java's and .NET's: once
+    assert tables(s)["service"]["languages"] == list(s.languages)
+    assert tables(s)["languages"]["dotnet"]["sites"] == list(s.known["dotnet"])
+
+
+def test_a_user_picks_languages_and_adds_one_runshed_doesnt_know(tmp_path: Path) -> None:
+    path = config(tmp_path, '[service]\nlanguages = ["python", "ruby"]\n\n'
+                            '[languages.ruby]\nsites = ["rubygems.org", "*.rubygems.org", "INDEX.RUBYGEMS.ORG"]\n')
+    s = load_settings(path, tmp_path, platform="win32", environ={})
+    assert s.languages == ("python", "ruby")
+    assert "rubygems.org" in s.linux.sites and "*.rubygems.org" in s.linux.sites
+    assert "index.rubygems.org" in s.linux.sites and "api.nuget.org" not in s.linux.sites
+    none = load_settings(config(tmp_path, "[service]\nlanguages = []\n"), tmp_path, platform="win32", environ={})
+    assert none.languages == () and none.linux.sites == ()
+
+
+def test_a_language_without_sites_is_refused_and_the_known_ones_named(tmp_path: Path) -> None:
+    known = r"doesn't know which sites 'ruby' .*\[languages.ruby\].*knows dotnet, go, java"
+    with pytest.raises(SettingsError, match=known):
+        load_settings(config(tmp_path, '[service]\nlanguages = ["ruby"]\n'), tmp_path, platform="win32",
+                      environ={})
+    with pytest.raises(SettingsError, match="names a language twice"):
+        make_settings(RUNSHED_SERVICE_LANGUAGES="go go")
+    with pytest.raises(SettingsError, match="sets languages.ruby.site, which isn't one of these settings"):
+        load_settings(config(tmp_path, '[languages.ruby]\nsite = ["rubygems.org"]\n'), tmp_path,
+                      platform="win32", environ={})
+
+
+@pytest.mark.parametrize(("site", "problem"), [
+    ("192.168.1.1", "is not a host name"),
+    ("10.0.0.1/8", "is not a host name"),
+    ("example.com:443", "is not a host name"),
+    ("**.example.com", "is not a host name"),
+    ("*", "is not a host name"),
+    ("localhost", "is not a host name"),
+    ("*.com", "is not a host name"),
+    ("nas.local", "leads to a local network"),
+    ("router.lan", "leads to a local network"),
+    ("my-pc.tailnet-1234.ts.net", "leads to a local network"),
+    ("*.svc.internal", "leads to a local network"),
+])
+def test_a_site_is_a_public_host_name(tmp_path: Path, site: str, problem: str) -> None:
+    path = config(tmp_path, f'[languages.python]\nsites = ["{site}"]\n')
+    with pytest.raises(SettingsError, match=f"languages.python.sites: '{re.escape(site)}' {problem}"):
+        load_settings(path, tmp_path, platform="win32", environ={})

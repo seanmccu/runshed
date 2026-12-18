@@ -248,12 +248,15 @@ set up yet (sbx not signed in, say) is reported, and the others are served: its 
 you fix it and run `init` again. Every download is checked against its pinned sha256.
 
 - **Windows:** turns on Windows Sandbox (elevated, once; then a reboot), then downloads the jobs' tools: the
-  Actions runner, Git for Windows (with Git Bash), PowerShell 7, uv, Node.js 22 and the NuGet provider. If it says
+  Actions runner, Git for Windows (with Git Bash), PowerShell 7, uv, Node.js 22, the NuGet provider and rustup.
+  Each sandbox installs rustup without a toolchain, with the GNU toolchain as its default: the MSVC one, which
+  GitHub's Windows runners use, needs Visual Studio's linker, which a sandbox hasn't. If it says
   Windows Sandbox lacks the `wsb` command, open Windows Sandbox once from the Start menu to update it. Windows
   Sandbox runs one sandbox at a time, so Windows jobs run one after another, and you can't open it yourself while
   one runs: `runshed stop` first.
 - **Linux jobs:** builds the template each job's sandbox is made from (a minute or two): sbx's shell image, with
-  Docker inside, plus the Actions runner and shellcheck. runshed never sets sbx's global network rules: `balanced`,
+  Docker inside, plus the Actions runner, shellcheck and rustup (without a toolchain, as on GitHub's runners: a
+  job installs the one it needs). runshed never sets sbx's global network rules: `balanced`,
   sbx's recommended policy, lets sandboxes reach GitHub, package registries and AI services and nothing else. Its own
   rules apply to its jobs' sandboxes only (see [Security](#security)). Without
   sbx on Windows, serve Windows only: `[service] systems = ["windows"]`.
@@ -355,7 +358,7 @@ install and start again.
 | `runshed restart` | | `stop`, then `start`, after changing a setting. A service that couldn't start again keeps running |
 | `runshed status` | `--json`: for scripts (below) | The service, its heartbeat, the repos it serves and its VMs |
 | `runshed serve` | | The service itself, in the foreground: what `start` runs in the background, and a container's command. Logs to standard output as well as its file. Stops on SIGTERM, Ctrl+C or `runshed stop`, after it clears its heartbeat and deletes its VMs, which can take a few minutes: give it time (`docker stop -t 180`) |
-| `runshed test` | `--no-probe`: skip the VMs. `--workflow`: also run the probe workflow in `[github] probe_repo` | Checks the settings, each App, the repos and this computer, then a fresh VM on each system |
+| `runshed test` | `--no-probe`: skip the VMs. `--workflow`: also run the probe workflow and the languages workflow in `[github] probe_repo` | Checks the settings, each App, the repos and this computer, then a fresh VM on each system |
 | `runshed repo check OWNER/NAME` | `--path CLONE`: the repo's clone (default: this folder) | Checks the repo is private, served here and can call the pick workflow (its Actions policy too), that its organization lets it have its own runners, and that each job's `runs-on` comes from the pick job. Changes nothing |
 | `runshed repo add OWNER/NAME` | `--path CLONE` | `repo check`, then prints the changes to paste into each workflow. Edits nothing |
 | `runshed config` | `--json`: the same, with `files` (the defaults and your `config.toml`) | The settings it reads, checked, as `config.toml` names them |
@@ -400,13 +403,15 @@ stay in the defaults: your settings can't change them.
 | Setting | Default | What |
 |---|---|---|
 | `[github] repos` | empty: all | narrows the private repos the App is installed on to these, for a computer that should serve only some |
-| `[github] probe_repo` | empty | where the probe workflow is, for `test --workflow` |
+| `[github] probe_repo` | empty | where the probe workflow and the languages workflow are, for `test --workflow` |
 | `[github] app_name` | runshed | the name `app` offers for a new App |
 | `[service] systems` | empty: all it can | the systems this computer serves (`windows`, `linux` on Windows; `macos` on a Mac; `linux` on Linux) |
 | `[service] poll_seconds` | 15 | how often it looks for queued jobs |
 | `[service] heartbeat_seconds` | 60 | how often it writes the heartbeat (below) |
 | `[service] job_timeout_minutes` | 120 | a longer job's VM is deleted |
 | `[service] idle_minutes` | 10 | a runner without a job for this long is deleted |
+| `[service] languages` | python, node, go, java, dotnet, rust | the languages jobs set up; Linux jobs get their sites allowed (below) |
+| `[languages.<name>] sites` | each language's (the defaults) | where a language's setup action and packages come from |
 | `[windows]`, `[linux]`, `[macos] fallback` | true | while this computer is off, the system's jobs go to GitHub's runners; `false`: they wait for it (below) |
 | `[windows] warm` | 0 | 1 keeps the sandbox started before a job comes (a few seconds faster; holds its memory) |
 | `[windows] memory_mb` | 4096 | memory per sandbox |
@@ -426,6 +431,50 @@ heartbeats. A slower heartbeat makes fewer calls and notices a crash later: at 1
 repos. Your workflows don't change: the service writes the stale limit to each repo as
 `RUNSHED_<SYSTEM>_STALE_SECONDS`. `runshed test` says how many calls the heartbeat takes, and warns past half the
 limit.
+
+**Languages.** Jobs set up their languages as they do on GitHub's runners: `actions/setup-python`, `setup-node`,
+`setup-go`, `setup-java`, `setup-dotnet` and rustup download the toolchain during the job. Windows and macOS jobs
+reach the internet, so they can. Linux jobs reach only what sbx's global policy allows, and that leaves out some of
+these downloads (.NET's, NuGet, Adoptium's API for Temurin). So for each language in `[service] languages`, runshed
+allows its sites in each Linux job's own sandbox, and in no other: a rule for every sandbox would reach any agent's
+sandbox on the computer too. The sites include the language's package registry, not only its toolchain, and
+`src/runshed/defaults/config.toml` lists them. List only the languages your jobs use; `[]` allows nothing beyond
+sbx's policy. For a language runshed doesn't know, give its sites:
+
+```toml
+[service]
+languages = ["python", "ruby"]
+
+[languages.ruby]
+sites = ["rubygems.org", "*.rubygems.org"]
+```
+
+A site is a public host name, or `*.` and a name for its subdomains. An address, a port or a local name
+(`.local`, `.lan`, `.internal`, `.ts.net`) is refused, and each sandbox's deny rule keeps private addresses out
+whatever a name leads to (see [Security](#security)). Adding a site loosens what Linux jobs reach only by that
+site, for jobs on this computer.
+
+To check them, copy `examples/runshed-languages.yml` to `.github/workflows/` in your probe repo (`[github]
+probe_repo`). It has a job per language that sets it up with the usual action and builds something with a package
+from its registry. `runshed test --workflow` runs it on each system served, with your languages, and says how long
+each one's setup took. Started by hand with `runner: github`, it runs the same jobs on GitHub's hosted runners, to
+compare.
+
+What works where, with the usual setup steps, from that workflow's runs in December 2026 (the timings are in
+[#23](https://github.com/seanmccu/runshed/issues/23)):
+
+| Language | Linux | Windows | macOS |
+|---|---|---|---|
+| Python | `actions/setup-python` | **`setup-python` fails**: its installer needs an administrator, and jobs run as a standard user. uv is on the PATH: `uv python install`, or `astral-sh/setup-uv` with `python-version` | not tested yet |
+| Node | `actions/setup-node` | `actions/setup-node` (Node.js 22 is there already) | not tested yet |
+| Go | `actions/setup-go` | `actions/setup-go` | not tested yet |
+| Java | `actions/setup-java` and `gradle/actions/setup-gradle`. No Maven: a Maven project builds with its wrapper (`mvnw`) | as on Linux | not tested yet |
+| .NET | `actions/setup-dotnet` | `actions/setup-dotnet` | not tested yet |
+| Rust | rustup, then `rustup toolchain install` | rustup, with the GNU toolchain as its default. An MSVC toolchain doesn't build: a sandbox has no Visual Studio linker | not tested yet: the base VM has no rustup |
+
+Setup takes longer than on GitHub's runners, whose images already hold the toolchains: 8 to 36 s more on runshed,
+while whole jobs came out about even. Downloading during the job is fast enough that runshed builds no languages
+into its images.
 
 **Turning the fallback off.** `fallback = false` under a system's table makes its jobs wait for this machine
 instead of going to GitHub's runners (paid minutes) while it's off, so CI waits too. The service writes it to each
@@ -449,8 +498,9 @@ CI runs whatever code a push or pull request brings, some of it written by agent
   - have no clipboard, printers, audio, video or GPU from the host;
   - get nothing from the host but the tools, read-only.
 - **Linux jobs:**
-  - reach only what sbx's network policy allows (GitHub, package and container registries, OS packages): never
-    the host, your home network, a tailnet or any other site. The policy is enforced outside the VM, by sbx's
+  - reach only what sbx's network policy allows (GitHub, package and container registries, OS packages), and
+    the sites of the languages they set up (`[service] languages`, [Settings](#settings)), allowed in each job's
+    own sandbox only: never the host, your home network, a tailnet or any other site. The policy is enforced outside the VM, by sbx's
     proxy, so the job may have `sudo`, as on GitHub's runners;
   - can't reach private addresses (`10/8`, `172.16/12`, `192.168/16`, `100.64/10`, `169.254/16`, `127/8`, `0/8`,
     `192.0.0/24`, `198.18/15`, multicast, `::1`, `fc00::/7`, `fe80::/10`) or your public address (see below), even

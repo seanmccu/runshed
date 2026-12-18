@@ -14,7 +14,7 @@ checks. Run every command from the top of the repo.
 | The change | Where | Test |
 |---|---|---|
 | `_windows.py`, `_tools.py`, `payload/windows/`, a Windows tool's pin | Windows PC | `runshed test` |
-| `_linux.py`, `payload/linux/`, the Linux image, shellcheck or sbx | Windows PC, and a Linux computer when the change touches running on a Linux host (KVM, lingering, systemd) | `runshed test` |
+| `_linux.py`, `payload/linux/`, the Linux image, shellcheck, rustup or sbx | Windows PC, and a Linux computer when the change touches running on a Linux host (KVM, lingering, systemd) | `runshed test` |
 | `_macos.py`, `payload/macos/`, the macOS image, Tart or softnet | Mac | `runshed test` |
 | The Actions runner's pin, `_runner.py`, `_public.py`, `_listener.py`, a VM setting in the defaults | Each system that uses it | `runshed test` |
 | How jobs run: `_fleet.py`, `_github.py`, `_service.py`, `_app.py`'s `serve`, or how a payload starts the runner | Each system it affects, or one when the code is the same for all | `runshed test --workflow` |
@@ -25,7 +25,8 @@ When a change matches several rows, do the most thorough test. `runshed test` ne
 does, so a new runner version gets `--workflow` too.
 
 A check that changes in `payload/<system>/probe.*` changes in `examples/runshed-probe.yml` too. `--workflow` runs the copy
-in the probe repo (`[github] probe_repo`), so that copy has to be updated first: ask the maintainer.
+in the probe repo (`[github] probe_repo`), so that copy has to be updated first: ask the maintainer. The same goes for
+`examples/runshed-languages.yml`, which `--workflow` runs after the probe.
 
 You can test only on the computer you run on. For the other systems, say in the pull request that they aren't tested, and
 which commands the maintainer has to run there.
