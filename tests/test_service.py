@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+import io
 from pathlib import Path
 
 import pytest
@@ -36,6 +37,22 @@ def test_the_log_goes_to_the_data_folder(tmp_path: Path) -> None:
     for handler in log.handlers:
         handler.flush()
     assert "hello" in _service.log_file(tmp_path).read_text(encoding="utf-8")
+    for handler in list(log.handlers):
+        handler.close()
+        log.removeHandler(handler)
+
+
+def test_the_log_goes_to_standard_output_too_when_there_is_one(tmp_path: Path) -> None:
+    out = io.StringIO()
+    log = _service.logger(tmp_path, out)
+    log.info("hello")
+    assert out.getvalue().endswith(" INFO hello\n")
+    log = _service.logger(tmp_path)   # a later serve under pythonw, with no standard output: the file only
+    log.info("again")
+    for handler in log.handlers:
+        handler.flush()
+    assert "again" not in out.getvalue()
+    assert "hello" in (text := _service.log_file(tmp_path).read_text(encoding="utf-8")) and "again" in text
     for handler in list(log.handlers):
         handler.close()
         log.removeHandler(handler)
@@ -88,6 +105,14 @@ def test_which_service() -> None:
     assert _service.service_for("freebsd14", FakeRunner(), Path("d")) is None
 
 
+def test_linux_without_systemd_has_no_service(systemd_marker: Path) -> None:
+    assert _service.systemd_running()
+    assert _service.service_for("linux", FakeRunner(), Path("d"), Path("h"), path="/usr/bin", systemd=False) is None
+    systemd_marker.rmdir()   # a container
+    assert not _service.systemd_running()
+    assert _service.service_for("linux", FakeRunner(), Path("d"), Path("h"), path="/usr/bin") is None
+
+
 def test_the_launch_agent_runs_serve_in_the_sign_in_session(tmp_path: Path) -> None:
     import plistlib
     service = agent(tmp_path, FakeRunner())
@@ -98,6 +123,7 @@ def test_the_launch_agent_runs_serve_in_the_sign_in_session(tmp_path: Path) -> N
     assert data["ProgramArguments"] == ["/tools/python", "-m", "runshed", "--settings", "/my settings", "serve"]
     assert data["KeepAlive"] == {"SuccessfulExit": False} and data["LimitLoadToSessionType"] == "Aqua"
     assert data["StandardErrorPath"] == str(tmp_path / "data" / "logs" / "launchd.log")
+    assert data["StandardOutPath"] == "/dev/null"   # the log: serve writes it to its file too
     assert service.kind == "LaunchAgent"
 
 
@@ -141,7 +167,8 @@ def test_the_systemd_service_runs_serve_from_boot(tmp_path: Path) -> None:
     assert ('ExecStart="/home/me/.local/share/uv/tools/runshed/bin/python" "-m" "runshed" "--home" '
             '"/home/me/my 100%% runshed" "serve"') in unit
     assert 'Environment="PATH=/home/me/.local/bin:/usr/bin"' in unit
-    for line in ("Restart=on-failure", "TimeoutStopSec=180", "KillMode=process", "WantedBy=default.target"):
+    for line in ("Restart=on-failure", "TimeoutStopSec=180", "KillMode=process", "StandardOutput=null",
+                 "WantedBy=default.target"):
         assert line in unit.splitlines()
     assert runner.calls == [("systemctl", "--user", "daemon-reload"),
                             ("systemctl", "--user", "enable", "runshed.service")]

@@ -46,7 +46,7 @@
     {
       "description": "Tags with a v in front of the version",
       "matchDatasources": ["github-releases"],
-      "matchPackageNames": ["actions/runner", "koalaman/shellcheck", "PowerShell/PowerShell", "git-for-windows/git"],
+      "matchPackageNames": ["actions/runner", "koalaman/shellcheck", "PowerShell/PowerShell", "git-for-windows/git", "docker/sbx-releases"],
       "extractVersion": "^v(?<version>.+)$"
     },
     {
@@ -55,13 +55,13 @@
       "versioning": "regex:^(?<major>\\d+)\\.(?<minor>\\d+)\\.(?<patch>\\d+)\\.windows\\.(?<build>\\d+)$"
     },
     {
-      "description": "The tools the VMs get (the Actions runner, Git, PowerShell, uv, shellcheck, Tart, softnet): one PR, weekly like the rest: with the 14-day minimum, a new Actions runner reaches a PR about 21 days after its release, well inside its 63-day deadline. Renovate changes their versions only; runshed pin --checksums writes the sha256s, and CI fails until it has.",
+      "description": "The tools the VMs get (the Actions runner, Git, PowerShell, uv, shellcheck, Tart, softnet) and sbx: one PR, weekly like the rest: with the 14-day minimum, a new Actions runner reaches a PR about 21 days after its release, well inside its 63-day deadline. Renovate changes their versions only; runshed pin --checksums writes the sha256s, and CI fails until it has.",
       "matchFileNames": ["src/runshed/defaults/config.toml"],
       "matchDatasources": ["github-releases"],
       "groupName": "VM tools",
       "addLabels": ["needs-pin"],
       "prBodyNotes": [
-        "**Before merging:** this PR changes versions only. On this branch run `uv run runshed pin --checksums`, then commit `src/runshed/defaults/config.toml` and push: CI's checksum step fails until then. **Apply,** once released (README, Updating): on each machine `runshed setup` (it downloads the new tools and builds a new Linux template and macOS base VM), `runshed restart` and `runshed test`. GitHub stops sending jobs to an Actions runner 63 days after a newer release, and the service stops taking them after 61. **Rollback:** revert this PR's commit, release, and apply again."
+        "**Before merging:** this PR changes versions only. On this branch run `uv run runshed pin --checksums`, then commit `src/runshed/defaults/config.toml` and push: CI's checksum step fails until then. **Apply,** once released (README, Updating): on each machine `runshed setup` (it downloads the new tools and builds a new Linux template and macOS base VM), `runshed restart` and `runshed test`. A new sbx version: install it on each Linux computer first; in the example container, `docker compose build` and `docker compose up -d` do it all. GitHub stops sending jobs to an Actions runner 63 days after a newer release, and the service stops taking them after 61. **Rollback:** revert this PR's commit, release, and apply again."
       ]
     },
     {
@@ -74,7 +74,7 @@
       ]
     },
     {
-      "description": "Digest updates have no release date, so the 14-day minimum can't be checked for them; they come monthly, so a rebuilt image isn't a new PR every few days. Only the macOS image is pinned this way: Cirrus Labs tags only its latest build.",
+      "description": "Digest updates have no release date, so the 14-day minimum can't be checked for them; they come monthly, so a rebuilt image isn't a new PR every few days. The macOS image is pinned this way (Cirrus Labs tags only its latest build), and so is a tag the example container's images are pinned by, if it moves.",
       "matchDatasources": ["docker"],
       "matchUpdateTypes": ["digest"],
       "minimumReleaseAgeBehaviour": "timestamp-optional",
@@ -86,6 +86,16 @@
       "matchPackageNames": ["ghcr.io/cirruslabs/macos-tahoe-base"],
       "prBodyNotes": [
         "**Apply,** once released (README, Updating): on the Mac `runshed setup` (it downloads the image and builds a new base VM; about 80 GB free), `runshed restart` and `runshed test`. **Rollback:** revert this PR's commit, release, and apply again."
+      ]
+    },
+    {
+      "description": "The example container's base image: Ubuntu 24.04's dated builds, noble-<yyyymmdd>[.<n>] (Docker Hub dates each tag, so the 14-day minimum holds). Its packages come from Ubuntu's snapshot of the same date, which Renovate can't change: tests/check_repo.py fails until it's set.",
+      "matchDatasources": ["docker"],
+      "matchPackageNames": ["ubuntu"],
+      "matchFileNames": ["examples/container/Dockerfile"],
+      "versioning": "regex:^noble-(?<major>\\d{8})(\\.(?<minor>\\d+))?$",
+      "prBodyNotes": [
+        "**Before merging:** set `ARG SNAPSHOT` in `examples/container/Dockerfile` to the new tag's date (`<yyyymmdd>T000000Z`), commit and push: `tests/check_repo.py` fails until then. **Apply:** nothing on the machines; a container built from a clone gets it with `git pull`, `docker compose build` and `docker compose up -d`."
       ]
     },
     {
@@ -109,11 +119,17 @@
       "separateMajorMinor": false
     },
     {
-      "description": "uv in the workflows and the build backend (uv_build) move together, so CI and publish.yml never build with one uv and another backend. The VM tools' uv stays in its group: it needs runshed pin --checksums.",
-      "matchPackageNames": ["astral-sh/uv", "uv_build"],
-      "matchFileNames": [".github/workflows/**", "pyproject.toml"],
+      "description": "uv in the workflows, the build backend (uv_build) and the example container's uv image move together, so CI and publish.yml never build with one uv and another backend, and tests/check_repo.py's check that the container gets CI's uv holds. The VM tools' uv stays in its group: it needs runshed pin --checksums.",
+      "matchPackageNames": ["astral-sh/uv", "uv_build", "ghcr.io/astral-sh/uv"],
+      "matchFileNames": [".github/workflows/**", "pyproject.toml", "examples/container/Dockerfile"],
       "groupName": "uv",
       "separateMajorMinor": false
+    },
+    {
+      "description": "ghcr.io may give no release date: the same uv on GitHub releases, in the same group, has one, and the 14-day minimum holds for it",
+      "matchDatasources": ["docker"],
+      "matchPackageNames": ["ghcr.io/astral-sh/uv"],
+      "minimumReleaseAgeBehaviour": "timestamp-optional"
     }
   ]
 }

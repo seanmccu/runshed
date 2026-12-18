@@ -31,6 +31,17 @@
   do. The Linux checks also try 192.168.0.1, a common router address. Nothing to apply: `runshed test` runs them.
 - runshed can run in a Linux VM with nested virtualization, serving Linux jobs: the README's "In a VM" says what the VM
   needs and what was tested (Ubuntu 24.04 in Hyper-V, with nobody signed in).
+- runshed can run in a container on a Linux computer, serving Linux jobs: `examples/container` has a Dockerfile and a
+  Compose file that build it from a clone, with sbx and Ubuntu's packages pinned. The container gets `/dev/kvm` and
+  the `kvm` group, and nothing else. The README's "In a container" has the steps.
+- `runshed config --json` shows `[linux.sbx] deb_sha256`, the sha256 of the sbx package the example container
+  installs, and `runshed pin` updates it with sbx's version.
+- `runshed serve`, the service itself, is now a listed command: it runs in the foreground, as a container's command,
+  and writes its log to standard output as well as `logs/serve.log`. On Linux without systemd, as in a container,
+  `runshed setup` only checks that it can open `/dev/kvm` (no `kvm` group or lingering to change), `runshed start`
+  and `runshed restart` say to run `runshed serve` instead, and `runshed stop` stops a `serve` in the foreground.
+  The systemd service and the LaunchAgent drop `serve`'s standard output, so their logs don't double: apply with
+  `runshed restart`.
 - Fixed: `runshed test --workflow` could fail at once with "HTTP 404" for the probe run it had just started, although
   the run was there and passed: GitHub can take some seconds to show a new run. It now waits up to a minute for it.
 

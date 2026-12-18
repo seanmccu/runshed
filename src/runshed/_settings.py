@@ -112,7 +112,8 @@ class LinuxSettings:
     memory_mb: int
     cpus: int
     base_image: str     # repo@sha256:..., what each job's sandbox is built from
-    sbx_version: str    # the sbx it's tested with: setup and test warn when another one is installed
+    sbx: Tool           # the sbx it's tested with (setup and test warn when another one is installed); its Ubuntu
+                        # 24.04 package's sha256, which the example container checks
     runner: Tool
     shellcheck: Tool
 
@@ -186,7 +187,8 @@ def tables(s: Settings) -> dict[str, Any]:
         "runner": {"version": w.runner.version, "win_x64_sha256": w.runner.sha256,
                    "linux_x64_sha256": lx.runner.sha256, "osx_arm64_sha256": m.runner.sha256},
         "linux": {"max": lx.max, "fallback": lx.fallback, "warm": lx.warm, "memory_mb": lx.memory_mb, "cpus": lx.cpus,
-                  "image": lx.base_image, "sbx": {"version": lx.sbx_version}, "shellcheck": tool(lx.shellcheck)},
+                  "image": lx.base_image, "sbx": {"version": lx.sbx.version, "deb_sha256": lx.sbx.sha256},
+                  "shellcheck": tool(lx.shellcheck)},
         "macos": {"max": m.max, "fallback": m.fallback, "warm": m.warm, "memory_mb": m.memory_mb, "cpus": m.cpus,
                   "dns": list(m.dns), "image": m.base_image, "tart": tool(m.tart), "softnet": tool(m.softnet)},
         "windows": {"fallback": w.fallback, "warm": w.warm, "memory_mb": w.memory_mb, "dns": list(w.dns),
@@ -266,7 +268,7 @@ def settings_from_values(values: Mapping[Key, object], defaults: Path = DEFAULTS
         cpus=v.integer("linux.cpus", minimum=1, maximum=64),
         base_image=v.match("linux.image", _IMAGE,
                            "a Docker Hub image pinned by digest (docker.io/<namespace>/<name>@sha256:...)"),
-        sbx_version=v.match("linux.sbx.version", _VERSION, "a version"),
+        sbx=_tool(v, "sbx", "linux.sbx", "deb_sha256"),
         runner=_runner(v, "linux_x64_sha256"),
         shellcheck=_tool(v, "shellcheck", "linux.shellcheck"),
     )

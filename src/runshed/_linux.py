@@ -16,7 +16,9 @@ exists.
 sbx stops a sandbox once nothing is attached to it, so the runner runs attached (sbx exec) until its job is done.
 
 The host is the Windows PC or a Linux computer. On Linux, sbx needs KVM and you in the kvm group, and the service
-runs without anyone signed in (lingering); LinuxHost checks those, and setup asks sudo for what's missing.
+runs without anyone signed in (lingering); LinuxHost checks those, and setup asks sudo for what's missing. In a
+container, systemd doesn't run, so there is no lingering to turn on, and /dev/kvm and the kvm group come from the
+container's settings (--device, --group-add), which setup can't change.
 """
 
 from __future__ import annotations
@@ -34,7 +36,7 @@ from importlib.resources import files
 from pathlib import Path
 from typing import Any
 
-from . import _public
+from . import _public, _service
 from ._errors import CommandFailed, NotRunning, RunshedError
 from ._listener import HostListener
 from ._report import Report
@@ -101,6 +103,7 @@ class LinuxHost:
     machine: str = field(default_factory=platform_module.machine)
     kvm: Path = KVM
     can_open: Callable[[Path], bool] = _can_open
+    systemd: bool = field(default_factory=_service.systemd_running)   # False in a container
 
     def in_kvm_group(self) -> bool:
         """Whether you are in the kvm group, as the group list says (a session started before you joined isn't)."""
@@ -118,9 +121,14 @@ class LinuxHost:
         if self.machine.lower() not in X64:
             return f"runshed serves Linux jobs on x64 computers only, and this one is {self.machine}"
         if not self.kvm.exists():
+            if not self.systemd:
+                return "there is no KVM (/dev/kvm) in this container: give it the device (--device /dev/kvm)"
             return ("there is no KVM (/dev/kvm): turn on virtualization (Intel VT-x or AMD-V) in the computer's "
                     "firmware settings, or nested virtualization when this is a VM")
         if not self.can_open(self.kvm):
+            if not self.systemd:
+                return ("this container can't open /dev/kvm: add the computer's kvm group to it (--group-add with "
+                        "the group's ID, from getent group kvm on the computer)")
             return ("this session can't open /dev/kvm: runshed setup adds you to the kvm group, then reboot (signing "
                     "out isn't enough while lingering keeps your services running)")
         return None
@@ -204,9 +212,9 @@ class SbxLinux:
     def build(self, report: Report) -> None:
         """Builds the template for the current pins, unless it's there; removes older ones."""
         version = self.version()
-        if version != self._linux.sbx_version:
+        if version != self._linux.sbx.version:
             report.warn(f"sbx {version or '(unknown version)'} is installed; runshed is tested with "
-                        f"{self._linux.sbx_version}")
+                        f"{self._linux.sbx.version}")
         secrets = self.global_secrets()
         if secrets:
             raise RunshedError(f"sbx has secrets for every sandbox ({', '.join(secrets)}), which CI jobs would get. "
@@ -308,13 +316,20 @@ class SbxLinux:
 def host_setup(host: LinuxHost, report: Report, *, elevate: bool = False) -> bool:
     """A Linux computer made ready for sbx and the service: x64 with KVM, you in the kvm group, and lingering on.
     elevate: run what needs sudo (which asks for your password) instead of saying what to run. Returns True when you
-    were added to the kvm group: a reboot gives your sessions and services the group."""
+    were added to the kvm group: a reboot gives your sessions and services the group. In a container (no systemd)
+    it only checks: the container's settings give it /dev/kvm, and there is no lingering."""
     report.section("This Linux computer")
     if host.machine.lower() not in X64:
         raise RunshedError(f"runshed serves Linux jobs on x64 computers only, and this one is {host.machine}")
     if not host.kvm.exists():
         raise RunshedError(host.problem() or "there is no KVM (/dev/kvm)")
     report.good("x64, with KVM")
+    if not host.systemd:
+        if (why := host.problem()) is not None:
+            raise RunshedError(why)
+        report.good("this container can open /dev/kvm")
+        report.good("no systemd here (a container): runshed serve runs as the container's command")
+        return False
     commands: list[tuple[list[str], str]] = []
     joined = host.in_kvm_group()
     if not joined:
