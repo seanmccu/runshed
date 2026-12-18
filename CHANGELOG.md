@@ -24,6 +24,8 @@
 - `runshed test` also checks that a Linux job can't reach the computer's default gateway: the router, or the computer
   under a VM when runshed runs in one. It tries the gateway's ports that answer from the computer, and warns when none
   do. The Linux checks also try 192.168.0.1, a common router address. Nothing to apply: `runshed test` runs them.
+- runshed can run in a Linux VM with nested virtualization, serving Linux jobs: the README's "In a VM" says what the VM
+  needs and what was tested (Ubuntu 24.04 in Hyper-V, with nobody signed in).
 
 ## 0.3.1 - 2026-12-14
 
