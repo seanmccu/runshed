@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Windows jobs get rustup 1.29.3, as on GitHub's Windows runners, without a toolchain: a Rust job that runs
+  `rustup toolchain install` works, where it failed with "rustup: command not found". Its default toolchain is GNU
+  (`x86_64-pc-windows-gnu`), which links by itself: the MSVC one needs Visual Studio's linker, which Windows Sandbox
+  hasn't. A job that names an MSVC toolchain, or a crate that needs MSVC, doesn't build. Apply with `runshed setup`,
+  then `runshed restart`.
+
 - `runshed test --workflow` also runs `examples/runshed-languages.yml`, when the probe repo has a copy: a job per
   language in `[service] languages` that sets it up as on GitHub's runners and builds something with a package from
   its registry. It reports each language's job on each system, and how long its setup took. Started by hand with

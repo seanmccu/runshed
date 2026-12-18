@@ -218,6 +218,16 @@ sha256 = "7c74e03b20a75b59715847439d046a6214b1863ee79b187872980f139bb4a05f"
 version = "0.13.12"
 sha256 = "12c4aa5774d2924cbc8b9b7a6b351951f9dfc5d7f11995742ed558434114bd1d"
 
+# rustup, Rust's installer, without a toolchain: GitHub's Windows runners have it, and Rust jobs call it (rustup
+# toolchain install). rustup-init.exe, x86_64-pc-windows-msvc, checked against its sha256 (static.rust-lang.org
+# publishes it beside the file). Each sandbox installs it with the GNU toolchain as its default (x86_64-pc-windows-gnu):
+# the MSVC one needs Visual Studio's linker, which a sandbox hasn't, and the GNU one brings its own. Its own updates
+# are off, so this pin decides. Apply with runshed setup, then runshed restart.
+[windows.rustup]
+# renovate: datasource=github-tags depName=rust-lang/rustup
+version = "1.29.3"
+sha256 = "38027d51d69a5d05493627a0634dbea52d6cd793c8f072d2373d3f4163eec7db"
+
 # Node.js, the LTS line GitHub's Windows image has (22), from nodejs.org (its SHASUMS256.txt has the sha256 of
 # node-v<version>-win-x64.zip). Neither Renovate nor runshed pin updates it: it isn't a GitHub release.
 [windows.node]

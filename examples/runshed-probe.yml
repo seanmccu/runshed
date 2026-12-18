@@ -73,6 +73,7 @@ jobs:
           git --version
           pwsh --version
           uv --version
+          rustup --version
   linux:
     if: inputs.system == 'linux'
     runs-on: [self-hosted, runshed-linux]

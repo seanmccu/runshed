@@ -81,7 +81,10 @@ class TaggedTool:
 RUSTUP = TaggedTool("rust-lang/rustup", ("linux", "rustup", "version"), ("linux", "rustup", "sha256"),
                     lambda v: f"https://static.rust-lang.org/rustup/archive/{v}/x86_64-unknown-linux-gnu/"
                               "rustup-init.sha256")
-TAGGED = (RUSTUP,)
+WINDOWS_RUSTUP = TaggedTool("rust-lang/rustup", ("windows", "rustup", "version"), ("windows", "rustup", "sha256"),
+                            lambda v: f"https://static.rust-lang.org/rustup/archive/{v}/x86_64-pc-windows-msvc/"
+                                      "rustup-init.exe.sha256")
+TAGGED = (RUSTUP, WINDOWS_RUSTUP)
 _RELEASE_TAG = re.compile(r"\d+\.\d+\.\d+")
 
 
