@@ -38,6 +38,50 @@ job_timeout_minutes = 120
 # A runner that hasn't been given a job after this many minutes (the job was cancelled, or taken by another
 # runner) has its VM deleted. Apply with runshed restart.
 idle_minutes = 10
+# The languages your jobs set up, as they do on GitHub's runners: actions/setup-python, setup-node, setup-go,
+# setup-java, setup-dotnet and rustup download the toolchain during the job. Windows and macOS jobs reach the internet,
+# so this changes nothing for them. Linux jobs reach only what sbx's global policy allows, so for each language listed
+# here runshed allows its sites ([languages.<name>], below) in each job's own sandbox, and in no other. []: nothing
+# beyond sbx's policy. For a language not below, give its sites in your config.toml: [languages.<name>]
+# sites = ["..."]. Apply with runshed restart.
+languages = ["python", "node", "go", "java", "dotnet", "rust"]
+
+# ---- What each language downloads, for Linux jobs ----------------------------------------------------------------
+# The sites a language's setup actions and package tools download from, besides GitHub (sbx's policy allows it). A
+# site is a public host name, or *.<name> for any of its subdomains. A Linux job's sandbox gets them allowed when
+# [service] languages lists the language; its deny rule for private addresses still wins, whatever a name leads to.
+# Change a list in your config.toml to replace it. Apply with runshed restart.
+[languages.python]
+# pip and uv's packages (PyPI), PyPy (python.org), and uv and its Pythons from Astral's mirror (setup-uv and uv try
+# it first, then GitHub)
+sites = ["pypi.org", "files.pythonhosted.org", "downloads.python.org", "releases.astral.sh"]
+
+[languages.node]
+# Node.js from nodejs.org (setup-node, for a version not in actions/node-versions), and the npm, pnpm and Yarn
+# registries (Yarn Berry's releases too)
+sites = ["nodejs.org", "registry.npmjs.org", "registry.yarnpkg.com", "repo.yarnpkg.com"]
+
+[languages.go]
+# Go's module proxy and checksum database, and Google Cloud Storage, where the proxy sends large modules and toolchain
+# downloads. go.dev and dl.google.com: setup-go, for a version not in actions/go-versions
+sites = ["proxy.golang.org", "sum.golang.org", "storage.googleapis.com", "go.dev", "dl.google.com"]
+
+[languages.java]
+# setup-java's distributions: Temurin's API (its builds are on GitHub), Zulu, Microsoft (aka.ms leads to its
+# downloads), Corretto, Oracle and Liberica. Maven Central, under both its names, and Gradle: its releases, wrapper
+# checksums and plugins
+sites = ["api.adoptium.net", "api.azul.com", "cdn.azul.com", "aka.ms", "download.visualstudio.microsoft.com",
+         "corretto.github.io", "corretto.aws", "download.oracle.com", "api.bell-sw.com",
+         "repo.maven.apache.org", "repo1.maven.org",
+         "services.gradle.org", "downloads.gradle.org", "plugins.gradle.org", "plugins-artifacts.gradle.org"]
+
+[languages.dotnet]
+# setup-dotnet: its release list and downloads (aka.ms leads there), and the fallback feed; NuGet's packages
+sites = ["builds.dotnet.microsoft.com", "aka.ms", "ci.dot.net", "api.nuget.org"]
+
+[languages.rust]
+# rustup and its toolchains, and cargo's crates (the index, and the files it points to)
+sites = ["sh.rustup.rs", "static.rust-lang.org", "index.crates.io", "static.crates.io", "crates.io"]
 
 # ---- The GitHub Actions runner, for every system ---------------------------------------------------------
 # GitHub stops sending jobs to one 63 days after a newer release. Each system's build is checked against its sha256:

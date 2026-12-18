@@ -346,6 +346,8 @@ stay in the defaults: your settings can't change them.
 | `[service] heartbeat_seconds` | 60 | how often it writes the heartbeat (below) |
 | `[service] job_timeout_minutes` | 120 | a longer job's VM is deleted |
 | `[service] idle_minutes` | 10 | a runner without a job for this long is deleted |
+| `[service] languages` | python, node, go, java, dotnet, rust | the languages jobs set up; Linux jobs get their sites allowed (below) |
+| `[languages.<name>] sites` | each language's (the defaults) | where a language's setup action and packages come from |
 | `[windows]`, `[linux]`, `[macos] fallback` | true | while this computer is off, the system's jobs go to GitHub's runners; `false`: they wait for it (below) |
 | `[windows] warm` | 0 | 1 keeps the sandbox started before a job comes (a few seconds faster; holds its memory) |
 | `[windows] memory_mb` | 4096 | memory per sandbox |
@@ -365,6 +367,28 @@ heartbeats. A slower heartbeat makes fewer calls and notices a crash later: at 1
 repos. Your workflows don't change: the service writes the stale limit to each repo as
 `RUNSHED_<SYSTEM>_STALE_SECONDS`. `runshed test` says how many calls the heartbeat takes, and warns past half the
 limit.
+
+**Languages.** Jobs set up their languages as they do on GitHub's runners: `actions/setup-python`, `setup-node`,
+`setup-go`, `setup-java`, `setup-dotnet` and rustup download the toolchain during the job. Windows and macOS jobs
+reach the internet, so they can. Linux jobs reach only what sbx's global policy allows, and that leaves out some of
+these downloads (.NET's, NuGet, Adoptium's API for Temurin). So for each language in `[service] languages`, runshed
+allows its sites in each Linux job's own sandbox, and in no other: a rule for every sandbox would reach any agent's
+sandbox on the computer too. The sites include the language's package registry, not only its toolchain, and
+`src/runshed/defaults/config.toml` lists them. List only the languages your jobs use; `[]` allows nothing beyond
+sbx's policy. For a language runshed doesn't know, give its sites:
+
+```toml
+[service]
+languages = ["python", "ruby"]
+
+[languages.ruby]
+sites = ["rubygems.org", "*.rubygems.org"]
+```
+
+A site is a public host name, or `*.` and a name for its subdomains. An address, a port or a local name
+(`.local`, `.lan`, `.internal`, `.ts.net`) is refused, and each sandbox's deny rule keeps private addresses out
+whatever a name leads to (see [Security](#security)). Adding a site loosens what Linux jobs reach only by that
+site, for jobs on this computer.
 
 **Turning the fallback off.** `fallback = false` under a system's table makes its jobs wait for this machine
 instead of going to GitHub's runners (paid minutes) while it's off, so CI waits too. The service writes it to each
@@ -388,8 +412,9 @@ CI runs whatever code a push or pull request brings, some of it written by agent
   - have no clipboard, printers, audio, video or GPU from the host;
   - get nothing from the host but the tools, read-only.
 - **Linux jobs:**
-  - reach only what sbx's network policy allows (GitHub, package and container registries, OS packages): never
-    the host, your home network, a tailnet or any other site. The policy is enforced outside the VM, by sbx's
+  - reach only what sbx's network policy allows (GitHub, package and container registries, OS packages), and
+    the sites of the languages they set up (`[service] languages`, [Settings](#settings)), allowed in each job's
+    own sandbox only: never the host, your home network, a tailnet or any other site. The policy is enforced outside the VM, by sbx's
     proxy, so the job may have `sudo`, as on GitHub's runners;
   - can't reach private addresses (`10/8`, `172.16/12`, `192.168/16`, `100.64/10`, `169.254/16`, `127/8`, `0/8`,
     `192.0.0/24`, `198.18/15`, multicast, `::1`, `fc00::/7`, `fe80::/10`) or your public address (see below), even
