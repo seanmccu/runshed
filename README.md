@@ -40,9 +40,9 @@ them), and jobs that need secrets, which should stay on GitHub's runners ([Secur
 **You need:**
 
 - **For Windows jobs:** a PC with Windows 11 Pro.
-- **For Linux jobs:** that PC, or an x64 Linux computer with virtualization on (KVM), on Ubuntu 24.04 or later. Either
-  way, Docker Sandboxes (sbx), signed in to a Docker account (`sbx login`), with its network policy set up
-  (`sbx policy init balanced`).
+- **For Linux jobs:** that PC, or an x64 Linux computer with virtualization on (KVM), on Ubuntu 24.04 or later, or a
+  Linux VM like that ([In a VM](#in-a-vm)). Either way, Docker Sandboxes (sbx), signed in to a Docker account
+  (`sbx login`), with its network policy set up (`sbx policy init balanced`).
 - **For macOS jobs:** a Mac with Apple silicon, on macOS 26 or newer, with about 80 GB free.
 - [uv](https://docs.astral.sh/uv/), and a real terminal (not one inside an app that keeps its own copy of your
   profile).
@@ -151,6 +151,37 @@ organization's App.
 **When another computer already made the App,** don't use `init --join`, which waits for a browser's download. Do steps
 2 to 4 with the App you have, so the server gets a key of its own, then run `runshed init`.
 
+### In a VM
+
+runshed can run in a Linux VM instead of straight on a computer, say on a home server whose services already run in
+VMs. Nothing changes for the jobs: each one still gets its own sandbox, which sbx starts inside the VM. This works for
+Linux jobs only. Windows Sandbox in a Windows VM isn't tested yet
+([#97](https://github.com/seanmccu/runshed/issues/97)), and a macOS VM can't run VMs of its own.
+
+The VM needs:
+
+- **x64 Ubuntu 24.04 or later, with nested virtualization,** so that `/dev/kvm` is there inside it. `setup` checks.
+  - **Hyper-V:** with the VM off, in an elevated PowerShell on the computer:
+    `Set-VMProcessor -VMName <VM> -ExposeVirtualizationExtensions $true`.
+  - **Other hypervisors** (KVM, Proxmox, VMware) aren't tested. The VM has to get the CPU's virtualization
+    extensions, such as Proxmox's CPU type `host`.
+- **Room for the sandboxes:** each Linux job may use up to `[linux] cpus` and `memory_mb` (4 and 8 GB), and
+  `[linux] max` of them run at once (2). The tested VM had 4 CPUs and 12 GB.
+
+Then set it up as a [headless machine](#a-headless-machine): sbx signed in with an access token, and the App created
+through a tunnel or given to it by hand. The service starts when the VM boots, with nobody signed in.
+
+`runshed test` checks that a job can't reach the VM's default gateway, which is the computer under it on a NAT
+network, such as Hyper-V's Default Switch. On a bridged network the gateway is your router, and the computer under
+the VM is one more address on your network: jobs can't reach it either, as with every private address, but the test
+doesn't try it.
+
+**Tested** on Ubuntu 24.04 in Hyper-V on Windows 11, on an AMD Ryzen 9 5900X: `runshed init` with no browser on the
+VM, `runshed test --workflow`, and a reboot with nobody signed in. A job's sandbox started and computed as fast as
+one on the computer itself; running many small programs (200 git commits) took 15 to 20% longer. sbx has a
+[report of TLS failures](https://github.com/docker/sbx-releases/issues/991) in nested VMs on one AMD cloud server,
+for connections that go around its proxy; on this computer, 20 downloads each way all worked.
+
 ### What `setup` does
 
 `init` runs `setup`, `app`, `start` and `test`; you can run them one at a time instead (Commands). A system it can't
@@ -173,8 +204,8 @@ you fix it and run `init` again. Every download is checked against its pinned sh
 - **A Linux computer:** first checks the CPU is x64 and `/dev/kvm` is there, then adds you to the `kvm` group (sbx
   needs it) and turns on lingering (so the service, a systemd user service, runs from boot without anyone signed
   in): `init` runs the two `sudo` commands, and `setup` alone prints them. A new group takes a reboot to reach
-  your sessions, so `init` asks for one and picks up after it. runshed is tested on Ubuntu 24.04 in WSL 2; a
-  separate Linux computer isn't tested yet. To install sbx on Ubuntu:
+  your sessions, so `init` asks for one and picks up after it. runshed is tested on Ubuntu 24.04 in WSL 2 and in a
+  Hyper-V VM ([In a VM](#in-a-vm)); a separate Linux computer isn't tested yet. To install sbx on Ubuntu:
 
   ```sh
   curl -fsSL https://get.docker.com | sudo REPO_ONLY=1 sh
@@ -185,10 +216,11 @@ you fix it and run `init` again. Every download is checked against its pinned sh
 
   `sbx login` signs in through a browser. On a headless machine, you can sign in with a Docker
   [personal access token](https://docs.docker.com/security/access-tokens/) instead, read without showing it or
-  keeping it in your shell's history:
+  keeping it in your shell's history. Make the token in Docker's account settings, under Personal access tokens.
+  Then run `read -rs DOCKER_PAT` alone: it waits on an empty line without showing what you type, so paste the token
+  there and press Enter. Then:
 
   ```sh
-  read -rs DOCKER_PAT   # paste the token, then press Enter
   echo "$DOCKER_PAT" | sbx login --username <your Docker username> --password-stdin
   unset DOCKER_PAT
   ```
@@ -424,5 +456,10 @@ To show a VM can't reach the host, `runshed test` tries ports that are sure to a
 For the public address, `runshed test` tries the usual ports of a router's admin page and of port forwards (22,
 80, 443, 445, 3389, 5000, 5001, 8080, 8123, 8443 and 32400) on it from the host, then checks that no VM reaches those
 that answered. If none answered (your router has no NAT loopback, or nothing listens there), it says so.
+
+For Linux jobs, it does the same with the computer's default gateway: the router, or the computer under a VM when
+runshed runs in one. It finds the gateway in the route table, tries the same ports and 53, 135, 139 and 5985 on it
+from the host, then checks that no Linux VM reaches those that answered. If none answered, it warns that the check
+proves nothing.
 
 The probe workflow runs without runshed, so it tries only the usual addresses, where nothing may be listening.

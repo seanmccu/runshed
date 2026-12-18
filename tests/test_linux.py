@@ -157,14 +157,17 @@ def test_run_refuses_an_odd_jit_config_and_reports_a_timeout() -> None:
 
 def test_probe_pipes_the_checks_into_the_sandbox() -> None:
     fake = FakeRunner().on(["sbx", "exec"], done("ok: no host folders\nfail: reached http://10.0.0.1/ (direct)\n", 1))
-    found = SbxLinux(fake, LINUX).probe("runshed-pc-test-abc", 600, 50123, ["93.184.215.14:443"])
+    found = SbxLinux(fake, LINUX).probe("runshed-pc-test-abc", 600, 50123, ["93.184.215.14:443"],
+                                        ["172.20.0.1:53", "172.20.0.1:445"])
     assert fake.calls[-1] == ("sbx", "exec", "-i", "runshed-pc-test-abc", "bash", "-s", "--", "50123",
-                              "93.184.215.14:443")
+                              "93.184.215.14:443", "172.20.0.1:53,172.20.0.1:445")
     assert found == [(True, "no host folders"), (False, "reached http://10.0.0.1/ (direct)")]
     assert "\r" not in probe_script() and "fail=0" in probe_script()
     timed_out = FakeRunner().on(["sbx", "exec"], CommandFailed(["sbx"], -1, "timed out"))
     with pytest.raises(RunshedError, match="ran over 10 minutes"):
         SbxLinux(timed_out, LINUX).probe("x", 600, 50123)
+    with pytest.raises(RunshedError, match="not address:port"):
+        SbxLinux(fake, LINUX).probe("x", 600, 50123, gateway=["172.20.0.1:53; reboot"])
 
 
 # ---- a Linux computer ----

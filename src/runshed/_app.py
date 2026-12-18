@@ -15,7 +15,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from . import _github, _linux, _macos, _pin, _power, _public, _repos, _service, _tools, _windows
+from . import _gateway, _github, _linux, _macos, _pin, _power, _public, _repos, _service, _tools, _windows
 from ._errors import GitHubError, NotRunning, RunshedError, SettingsError
 from ._fleet import Backend, Fleet, runner_prefix
 from ._github import AppInfo, GitHub
@@ -85,7 +85,7 @@ class Runshed:
                  platform: str = sys.platform, clock: Callable[[], float] = time.time,
                  sleep: Callable[[float], None] = time.sleep, power: _power.Power | None = None,
                  home: Path | None = None,
-                 answering: Callable[[Sequence[str]], list[str]] = _public.answering) -> None:
+                 answering: Callable[[Sequence[str], Sequence[int]], list[str]] = _public.answering) -> None:
         self.settings = settings
         self._runner = runner
         self._http = http
@@ -462,10 +462,11 @@ class Runshed:
         no repo, no runner, no workflow. A system that isn't ready was already reported."""
         report.section("A fresh VM on each system")
         public = self._public_ports(report)
+        ready = {system: backend for system, backend in self.backends().items() if backend.ready() is None}
+        gateway = self._gateway_ports(report) if System.LINUX in ready else []
         with HostListener() as listener:
-            for system, backend in self.backends().items():
-                if backend.ready() is None:
-                    self._check_vm(report, system, backend, listener, public)
+            for system, backend in ready.items():
+                self._check_vm(report, system, backend, listener, public, gateway)
 
     def _public_ports(self, report: Report) -> list[str]:
         """This computer's public address, which every VM is kept from, and its ports that answer from here, as
@@ -475,7 +476,7 @@ class Runshed:
         except RunshedError as e:
             report.bad(f"{e}: no Windows or macOS job runs until it can be")
             return []
-        answered = self._answering(found)
+        answered = self._answering(found, _public.PORTS)
         if answered:
             report.good(f"the public address {', '.join(found)} answers from here on {', '.join(answered)}: each VM "
                         "tries them")
@@ -484,8 +485,25 @@ class Runshed:
                         "check that a VM can't reach it proves less")
         return answered
 
+    def _gateway_ports(self, report: Report) -> list[str]:
+        """This computer's default gateway, the router or the computer under a VM, and its ports that answer from
+        here, as address:port, which a Linux VM tries (_gateway). sbx accepts a sandbox's every connection and then
+        drops it, so only a port that answers proves anything."""
+        found = _gateway.default(self._platform, self._runner)
+        if found is None:
+            report.warn("can't find this computer's default gateway, so the Linux VM doesn't try it")
+            return []
+        answered = self._answering([found], _gateway.PORTS)
+        if answered:
+            report.good(f"the default gateway {found} answers from here on {', '.join(answered)}: the Linux VM tries "
+                        "them")
+        else:
+            report.warn(f"the default gateway {found} answers from here on none of the ports tried, so the check that "
+                        "a Linux VM can't reach it proves nothing")
+        return answered
+
     def _check_vm(self, report: Report, system: System, backend: Backend, listener: HostListener,
-                  public: Sequence[str] = ()) -> None:
+                  public: Sequence[str] = (), gateway: Sequence[str] = ()) -> None:
         started = self._clock()
         try:
             handle = backend.boot(f"runshed-{host_name()}-test-{secrets.token_hex(3)}")
@@ -494,7 +512,7 @@ class Runshed:
             return
         listener.take()
         try:
-            found = backend.probe(handle, VM_CHECK_SECONDS, listener.port, public)
+            found = backend.probe(handle, VM_CHECK_SECONDS, listener.port, public, gateway)
         except RunshedError as e:
             found = [(False, str(e))]
         finally:
