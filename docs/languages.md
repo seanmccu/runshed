@@ -45,7 +45,7 @@ With the usual setup steps, from that workflow's runs in December 2026 (the timi
 | Python | `actions/setup-python` | **`setup-python` fails**: its installer needs an administrator, and jobs run as a standard user. uv is on the PATH: `uv python install`, or `astral-sh/setup-uv` with `python-version` | `actions/setup-python` |
 | Node | `actions/setup-node` | `actions/setup-node` (Node.js 22 is there already) | `actions/setup-node` |
 | Go | `actions/setup-go` | `actions/setup-go` | `actions/setup-go` |
-| Java | `actions/setup-java` and `gradle/actions/setup-gradle`. No Maven: a Maven project builds with its wrapper (`mvnw`) | as on Linux | as on Linux |
+| Java | `actions/setup-java` and `gradle/actions/setup-gradle`. No Maven: a Maven project builds with its wrapper (`mvnw`) | same as Linux | same as Linux |
 | .NET | `actions/setup-dotnet` | `actions/setup-dotnet` | `actions/setup-dotnet` |
 | Rust | rustup, then `rustup toolchain install` | rustup, with the GNU toolchain as its default. An MSVC toolchain doesn't build: a sandbox has no Visual Studio linker | **fails**: the base VM has no rustup, which GitHub's macOS runners have |
 
