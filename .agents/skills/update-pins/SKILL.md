@@ -22,8 +22,10 @@ The facts are in [Pins and Renovate](../../../CONTRIBUTING.md#pins-and-renovate)
    pull request's branch (`gh pr checkout <number>`), or start one from a fresh `main`.
 4. **Change the pin and what goes with it,** as the table says. Then search the repo for the old version, in case a comment
    or a doc names it. Tests that hardcode versions do it on purpose and don't follow the pins.
-5. **Add the changelog line** under Unreleased in `CHANGELOG.md` when a user would notice: what the machines get counts,
-   CI's own tools don't. Say the new version, the old one, and what to run to apply it.
+5. **Add the changelog line** under Dependency updates, in Unreleased in `CHANGELOG.md`, when a user would notice: what
+   the machines get counts, CI's own tools don't. Say the new version and the old one, and link the pull request, as
+   [Commits and branches](../../../AGENTS.md#commits-and-branches) says. What to run to apply it goes in the pull
+   request's description.
 6. **Run the checks** in `AGENTS.md`. For a tool from a GitHub release, also run
    `uv run runshed pin --checksums --dry-run`, which fails on a sha256 that isn't its version's. It doesn't check Node.js
    or the NuGet provider, and neither does CI: download the file and compare its sha256 yourself. Commit and push to the
