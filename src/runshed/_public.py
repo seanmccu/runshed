@@ -3,9 +3,10 @@
 A VM can't reach private addresses, but a home router's public address is not one, and a router with NAT loopback
 (hairpin NAT, on by default on most) sends a connection to it from inside back in: to the router itself, whose admin
 page often answers there even with remote admin off, or to whatever a port forward points at, which may then see a
-client on the home network and trust it. So each Windows and macOS VM gets the public address blocked as well, looked
-up before each job (an ISP may change it), and no job runs when it can't be found. Linux jobs reach only what sbx's
-policy allows, by name.
+client on the home network and trust it. So each VM gets the public address blocked as well, looked up before each
+job (an ISP may change it), and no job runs when it can't be found: in Windows Sandbox's firewall, in softnet's list,
+and in a deny rule of the Linux job's sandbox, with the private ranges (_linux), since sbx's proxy connects an
+allowed name to wherever it resolves.
 
 The lookup asks two services and blocks every address they give: a wrong answer only blocks one more address, and a
 missing one would take both lying.
@@ -27,6 +28,10 @@ SOURCES = ("https://1.1.1.1/cdn-cgi/trace", "https://checkip.amazonaws.com/")
 # What runshed test tries on the public address from this computer, then from each VM: a router's admin page and the
 # usual port forwards (SSH, SMB, Remote Desktop, a NAS, Home Assistant, Plex)
 PORTS = (22, 80, 443, 445, 3389, 5000, 5001, 8080, 8123, 8443, 32400)
+# The private and special IPv4 ranges no VM may reach: private networks, a tailnet's shared range (100.64/10),
+# loopback, link-local (cloud metadata), benchmarking, multicast and reserved
+PRIVATE = ("0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12",
+           "192.0.0.0/24", "192.168.0.0/16", "198.18.0.0/15", "224.0.0.0/3")
 TARGET = re.compile(r"\d{1,3}(?:\.\d{1,3}){3}:\d{1,5}")   # address:port, as answering gives them
 Lookup = Callable[[], tuple[str, ...]]
 Connect = Callable[[str, int, float], bool]

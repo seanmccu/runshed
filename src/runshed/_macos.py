@@ -47,8 +47,7 @@ RUNNER = f"/Users/{USER}/actions-runner/run.sh"
 LOGIN_SHELL = ("/bin/zsh", "-l", "-c", 'exec "$@"', "zsh")
 # What a VM can't reach: every address that isn't on the internet. softnet blocks most of these already, but not the
 # Mac (the VM's gateway, on a private subnet): listed, the gateway is blocked too.
-BLOCKED = ("0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12",
-           "192.0.0.0/24", "192.168.0.0/16", "198.18.0.0/15", "224.0.0.0/3")
+BLOCKED = _public.PRIVATE
 PULL_SECONDS = 6 * 3600   # tens of GB
 BUILD_SECONDS = 1800
 BOOT_SECONDS = 300
@@ -346,9 +345,11 @@ class TartMacos:
             raise RunshedError(f"VM {handle}: the job ran over {timeout / 60:g} minutes") from e
         return done.returncode
 
-    def probe(self, handle: str, timeout: float, port: int, public: Sequence[str] = ()) -> list[Check]:
+    def probe(self, handle: str, timeout: float, port: int, public: Sequence[str] = (),
+              gateway: Sequence[str] = ()) -> list[Check]:
         """runshed test's checks in the VM, as the image's user, as a job runs. public: the Mac's public address's
-        ports that answered from the Mac (address:port), which the checks try too."""
+        ports that answered from the Mac (address:port), which the checks try too. Not gateway: a Mac serves no
+        Linux jobs, and the VM's gateway is the Mac, which the checks try."""
         if any(not _public.TARGET.fullmatch(target) for target in public):
             raise RunshedError(f"not address:port: {', '.join(public)}")
         try:
