@@ -73,6 +73,11 @@ microVM as on a computer. Only for Linux jobs: Windows Sandbox in a Windows VM i
 framework has no nested virtualization for macOS guests. `runshed test` also tries the computer's default gateway,
 which in a VM on a NAT network is the computer under it, and warns when none of its ports answer, since sbx accepts
 every connection and then drops it.
+Decided 2026-12-18 (#94): that Linux computer may also be a container. There sbx needs only `/dev/kvm` and the
+computer's `kvm` group, with Docker's default seccomp and AppArmor, no added capabilities and a normal user; runshed
+supports no container that needs `--privileged`, since a job that broke out of its microVM could then get root on
+the computer. A container has no systemd, which runshed tells by systemd's own check (`/run/systemd/system`): there
+it has no service, and `runshed serve` runs in the foreground as the container's command, logging to standard output.
 Each machine serves the systems its platform can (`[service] systems` overrides it), and a job picks its system by
 its labels, `[self-hosted, runshed-<system>]`.
 

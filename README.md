@@ -288,12 +288,13 @@ install and start again.
 | Command | Flags | What it does |
 |---|---|---|
 | `runshed init` | `--join`: another computer, using the App one of yours made. `--port PORT`: the port of the page that creates the App, for an SSH tunnel ([A headless machine](#a-headless-machine)); default: any free one | `setup`, `app`, `start` and `test`, asking for the rights it needs. Run again after the reboot, or to pick up where it stopped |
-| `runshed setup` | | What this computer needs: Windows Sandbox and the tools; the Linux template (on a Linux computer, KVM, the `kvm` group and lingering first); Tart and the macOS base VM |
+| `runshed setup` | | What this computer needs: Windows Sandbox and the tools; the Linux template (on a Linux computer, KVM, the `kvm` group and lingering first; in a container, it only checks that it can open `/dev/kvm`); Tart and the macOS base VM |
 | `runshed app` | `--app-id ID --key PEM`: store an App you have, with this computer's key. `--name NAME`: the new App's name (default `[github] app_name`). `--org ORGANIZATION`: create the organization's App, for its repos. `--port PORT`: as for `init` | Creates runshed's GitHub App in your browser. One App serves one account: yours, or an organization's ([Repos in an organization](#repos-in-an-organization)) |
-| `runshed start` | | Starts the service, and at every sign-in (a scheduled task on Windows, a LaunchAgent on a Mac) or boot (a systemd user service on Linux) |
-| `runshed stop` | | Stops it: heartbeat off (jobs go to GitHub's runners), its VMs deleted |
+| `runshed start` | | Starts the service, and at every sign-in (a scheduled task on Windows, a LaunchAgent on a Mac) or boot (a systemd user service on Linux). On Linux without systemd, as in a container, it fails: run `serve` instead |
+| `runshed stop` | | Stops it, or a `serve` that runs in the foreground: heartbeat off (jobs go to GitHub's runners), its VMs deleted |
 | `runshed restart` | | `stop`, then `start`, after changing a setting. A service that couldn't start again keeps running |
 | `runshed status` | `--json`: for scripts (below) | The service, its heartbeat, the repos it serves and its VMs |
+| `runshed serve` | | The service itself, in the foreground: what `start` runs in the background, and a container's command. Logs to standard output as well as its file. Stops on SIGTERM, Ctrl+C or `runshed stop`, after it clears its heartbeat and deletes its VMs, which can take a few minutes: give it time (`docker stop -t 180`) |
 | `runshed test` | `--no-probe`: skip the VMs. `--workflow`: also run the probe workflow in `[github] probe_repo` | Checks the settings, each App, the repos and this computer, then a fresh VM on each system |
 | `runshed repo check OWNER/NAME` | `--path CLONE`: the repo's clone (default: this folder) | Checks the repo is private, served here and can call the pick workflow (its Actions policy too), that its organization lets it have its own runners, and that each job's `runs-on` comes from the pick job. Changes nothing |
 | `runshed repo add OWNER/NAME` | `--path CLONE` | `repo check`, then prints the changes to paste into each workflow. Edits nothing |
@@ -307,13 +308,14 @@ and `FAIL` lines); `runshed --version` prints the version.
 
 **`status --json`** has `running`; `phase` (while running: `starting` until its first pass over the repos ends, then
 `serving`; else `null`); `task` (the state of the scheduled task, LaunchAgent or systemd service) and `service`
-(which of the three); `heartbeat_seconds_ago`; `stale_seconds` (older than this, jobs go to GitHub's runners);
+(which of the three; both `null` where there is none, as in a container); `heartbeat_seconds_ago`; `stale_seconds` (older than this, jobs go to GitHub's runners);
 `systems`; `repos` (served now); `repos_filter` (`[github] repos`; empty: all); `fallback` (each system's setting);
 `ready` (each system: `null`, or why it isn't); `slots` (each VM: `name`, `phase`, `repo`); and `log`.
 
 **Logs:** the service writes to `logs/serve.log` in the home folder, and its state (what `status` reads) to
-`state.json` beside it. On a Mac, what launchd itself sees (a crash) goes to `launchd.log` there; on Linux, what
-systemd sees is in its journal (`journalctl --user -u runshed`).
+`state.json` beside it. `runshed serve` also writes its log to standard output (`docker logs` in a container), which
+the service drops. On a Mac, a crash's error goes to `launchd.log` there; on Linux, to systemd's journal
+(`journalctl --user -u runshed`).
 
 ## Settings
 
