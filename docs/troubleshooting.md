@@ -83,6 +83,11 @@ again.
 **"VM ... didn't answer within 300 s".** The Mac may have been busy. Run the command again; when it keeps failing,
 open an issue with what it printed.
 
+**"VM ... didn't shut down within 180 s"** or **"VM ... didn't shut down: ..."**. The base VM's build was done, but
+the VM didn't shut down, so it wasn't kept: a VM cut off before macOS wrote its changes could keep SSH and screen
+sharing on, and lose the Actions runner. The second says what the VM answered. Run `setup` again; when it keeps
+failing, open an issue with what it printed.
+
 ## The GitHub App and repos
 
 **"no GitHub App on this computer yet".** Run `runshed app`, or `runshed init`. On a computer without a browser:
@@ -179,6 +184,18 @@ again; when it keeps failing, open an issue with what it printed.
 
 **A check fails, such as "reached ...".** A VM reached something it must not. Don't serve that system until it is
 fixed, and report it privately ([SECURITY.md](../SECURITY.md)).
+
+**"macos: SSH or screen sharing is on".** The macOS base VM kept a way in that its build turns off. Stop serving
+macOS jobs (`runshed stop`), delete the base VM so that `setup` builds it again, then start:
+
+```sh
+tart=(~/.runshed/macos/tart-*/tart.app/Contents/MacOS/tart)
+TART_HOME=~/.runshed/tart $tart list --source local    # the base VM is runshed-macos-base-...
+TART_HOME=~/.runshed/tart $tart delete runshed-macos-base-...   # the name from the list
+runshed setup && runshed start && runshed test
+```
+
+When it comes back, report it as above.
 
 **"... answers from here on none of the ports tried, so the check ... proves less" (or "proves nothing").** Nothing
 answered on your public address or gateway, even from this computer, so the VM had nothing to try. It isn't a

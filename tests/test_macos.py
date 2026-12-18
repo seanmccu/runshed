@@ -14,7 +14,7 @@ from fakes import FakeHttp, FakeRunner, done, reply
 
 from runshed import _macos
 from runshed._errors import CommandFailed, RunshedError
-from runshed._macos import BASE_PREFIX, BLOCKED, BUILD_PREFIX, TartMacos, base_name, build_script
+from runshed._macos import BASE_PREFIX, BLOCKED, BUILD_PREFIX, SHUTDOWN, TartMacos, base_name, build_script
 from runshed._report import Report
 from runshed._runner import Completed
 from runshed._settings import MacosSettings, Tool
@@ -82,6 +82,10 @@ class Vms:
         while self.threads:
             self.threads.pop()()
         return done()
+
+    def shut_down(self, args: Sequence[str]) -> Completed:
+        """tart exec ... shutdown: the VM stops, as if from inside."""
+        return self._stop(args)
 
     def on(self, word: str, script: Completed | Callable[[Sequence[str]], Completed] | Exception,
            *more: str) -> Vms:
@@ -181,15 +185,20 @@ def test_build_makes_the_base_vm_in_a_throwaway_clone_and_removes_old_ones(tmp_p
                                                                           monkeypatch: pytest.MonkeyPatch) -> None:
     installed(tmp_path, monkeypatch=monkeypatch)
     old_image = "ghcr.io/cirruslabs/macos-tahoe-base@sha256:" + "0" * 64
+    build = BUILD_PREFIX + BASE.removeprefix(BASE_PREFIX)
     vms = Vms(tmp_path, [BASE_PREFIX + "old", "mine"], [old_image]).on("exec", done("... base ready\n"))
+    vms.on("exec", vms.shut_down, build, "sudo", SHUTDOWN)
     report = Report()
     TartMacos(vms.runner, tmp_path, MACOS, spawn=vms.spawn, sleep=lambda _: None).build(report)
-    build = BUILD_PREFIX + BASE.removeprefix(BASE_PREFIX)
     assert vms.calls("pull") == [("pull", MACOS.base_image, "--concurrency", "4")]
     assert vms.calls("clone") == [("clone", MACOS.base_image, build)]
     script = [c for c in vms.calls("exec") if "bash" in c]
     assert script == [("exec", "-i", build, "sudo", "bash", "-s", "--", MACOS.runner.version, MACOS.runner.sha256,
                        ",".join(MACOS.dns))]
+    # shut down from inside before it's stopped and kept, so macOS has written build.sh's changes to the disk
+    order = [c[1:3] for c in vms.runner.calls if c[0] == vms.tart and c[1] in ("exec", "stop", "rename")]
+    assert order[-3:] == [("exec", build), ("stop", build), ("rename", build)]
+    assert vms.calls("exec")[-1] == ("exec", build, "sudo", "/sbin/shutdown", "-h", "now")
     assert vms.calls("rename") == [("rename", build, BASE)]
     assert sorted(vms.local) == sorted([BASE, "mine"]) and vms.oci == []
     assert texts(report) == [f"base VM {BASE} built from ghcr.io/cirruslabs/macos-tahoe-base",
@@ -203,6 +212,46 @@ def test_build_skips_a_base_vm_that_is_there(tmp_path: Path, monkeypatch: pytest
     TartMacos(vms.runner, tmp_path, MACOS).build(report)
     assert vms.calls("pull") == [] and vms.calls("clone") == [] and vms.oci == [MACOS.base_image]
     assert texts(report) == [f"base VM {BASE} ready"]
+
+
+def test_a_build_vm_that_doesnt_shut_down_is_deleted_not_kept(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    installed(tmp_path, monkeypatch=monkeypatch)
+    vms = Vms(tmp_path).on("exec", done("... base ready\n"))
+    clock = iter(range(0, 10_000, 10))
+    with pytest.raises(RunshedError, match="didn't shut down within"):
+        TartMacos(vms.runner, tmp_path, MACOS, spawn=vms.spawn, sleep=lambda _: None,
+                  clock=lambda: float(next(clock))).build(Report())
+    assert vms.local == [] and vms.calls("rename") == []
+
+
+def test_a_build_vm_keeps_going_when_tart_exec_loses_the_guest_it_shut_down(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """As on a Mac: the guest agent goes down with the VM, so tart exec ... shutdown fails, and so would any other."""
+    installed(tmp_path, monkeypatch=monkeypatch)
+    build = BUILD_PREFIX + BASE.removeprefix(BASE_PREFIX)
+    vms = Vms(tmp_path).on("exec", done("... base ready\n"))
+    vms.on("exec", lambda a: done("", 0 if vms.threads else 1, "Transport became inactive"), build, "true")
+
+    def shut_down(args: Sequence[str]) -> Completed:
+        vms.shut_down(args)
+        return done("Shutdown NOW!", 1, "Error: unavailable (14): Transport became inactive")
+
+    vms.on("exec", shut_down, build, "sudo", SHUTDOWN)
+    TartMacos(vms.runner, tmp_path, MACOS, spawn=vms.spawn, sleep=lambda _: None).build(Report())
+    assert vms.local == [BASE]
+
+
+def test_a_shutdown_that_fails_in_the_guest_stops_the_build_at_once(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    installed(tmp_path, monkeypatch=monkeypatch)
+    build = BUILD_PREFIX + BASE.removeprefix(BASE_PREFIX)
+    vms = Vms(tmp_path).on("exec", done("... base ready\n"))
+    vms.on("exec", done("", 1, f"sudo: {SHUTDOWN}: command not found"), build, "sudo", SHUTDOWN)
+    slept: list[float] = []
+    with pytest.raises(RunshedError, match="didn't shut down: sudo: /sbin/shutdown: command not found"):
+        TartMacos(vms.runner, tmp_path, MACOS, spawn=vms.spawn, sleep=slept.append).build(Report())
+    assert slept == []   # it didn't wait for a shutdown that never started
+    assert vms.local == [] and vms.calls("rename") == []
 
 
 def test_a_failed_build_deletes_its_vm_and_says_why(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
