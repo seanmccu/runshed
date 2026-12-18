@@ -35,7 +35,7 @@ PROBE_CHECKS = ((1, "a standard user, not an administrator"), (2, "the internet 
                 (4, "no private address: not the host, the home network (nor its public address), the tailnet or "
                     "169.254.169.254"),
                 (8, "no host folders but the read-only tools"), (16, "the tools are on the PATH (git, pwsh, uv, "
-                                                                     "node, bash)"))
+                                                                     "node, bash, rustup)"))
 UNTESTED = 32   # none of the host's ports the checks try answered before the bootstrap set the network rules
 
 
