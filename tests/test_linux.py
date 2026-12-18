@@ -147,12 +147,16 @@ def test_each_job_gets_a_sandbox_from_the_template_and_the_runner_runs_attached(
     fake = FakeRunner().on(["sbx", "exec"], done("", 0))
     linux = SbxLinux(fake, LINUX, public=public)
     assert linux.boot("runshed-pc-linux-abc") == "runshed-pc-linux-abc"
-    assert fake.calls[-2] == ("sbx", "create", "--name", "runshed-pc-linux-abc", "--no-progress", "-t",
+    assert fake.calls[-3] == ("sbx", "create", "--name", "runshed-pc-linux-abc", "--no-progress", "-t",
                               REGISTRY + TAG, "--cpus", "4", "--memory", "8192m", "shell")
     # sbx's proxy connects an allowed name wherever it resolves: the sandbox is denied the private ranges and the
     # public address, whatever name leads there
-    assert fake.calls[-1] == ("sbx", "policy", "deny", "network", "--sandbox", "runshed-pc-linux-abc",
+    assert fake.calls[-2] == ("sbx", "policy", "deny", "network", "--sandbox", "runshed-pc-linux-abc",
                               ",".join((*PRIVATE, "93.184.215.14/32")))
+    # and allowed its languages' sites, in this sandbox only
+    assert fake.calls[-1] == ("sbx", "policy", "allow", "network", "--sandbox", "runshed-pc-linux-abc",
+                              ",".join(LINUX.sites))
+    assert "api.nuget.org" in LINUX.sites
     assert linux.run("runshed-pc-linux-abc", "abc+/=", 600) == 0
     assert fake.calls[-1] == ("sbx", "exec", "runshed-pc-linux-abc", "/home/agent/actions-runner/run.sh",
                               "--jitconfig", "abc+/=")
@@ -176,6 +180,42 @@ def test_no_public_address_no_sandbox() -> None:
     assert fake.calls == []
     with pytest.raises(RunshedError, match="public address"):
         SbxLinux(fake, LINUX).boot("runshed-pc-linux-abc")   # made without a lookup: no job either
+
+
+def test_no_languages_no_allow_rule() -> None:
+    fake = FakeRunner()
+    bare = make_settings(RUNSHED_SERVICE_SYSTEMS="windows linux", RUNSHED_SERVICE_LANGUAGES="").linux
+    SbxLinux(fake, bare, public=public).boot("runshed-pc-linux-abc")
+    assert fake.calls[-1][:3] == ("sbx", "policy", "deny")
+
+
+def test_a_sandbox_the_allow_rule_failed_for_is_deleted() -> None:
+    fake = FakeRunner().on(["sbx", "policy", "allow"], done("", 1, "error: bad resource"))
+    with pytest.raises(RunshedError, match="allowing it its languages' sites failed.*bad resource"):
+        SbxLinux(fake, LINUX, public=public).boot("runshed-pc-linux-abc")
+    assert fake.calls[-1] == ("sbx", "rm", "-f", "runshed-pc-linux-abc")
+
+
+def test_the_probe_asks_sbx_whether_each_site_is_allowed_in_the_sandbox() -> None:
+    def check(args: Sequence[str]) -> Completed:
+        return done(json.dumps({"allowed": args[-1] != "api.nuget.org", "target": f"{args[-1]}:443"}))
+    fake = (FakeRunner().on(["sbx", "exec"], done("ok: no host folders\n"))
+            .on(["sbx", "policy", "check"], check))
+    found = SbxLinux(fake, LINUX, listener=listener, sleep=lambda s: None).probe("x", 600, 50123)
+    checked = [c for c in fake.calls if c[:3] == ("sbx", "policy", "check")]
+    assert [c[-1] for c in checked] == list(LINUX.sites) and all(c[4:6] == ("--sandbox", "x") for c in checked)
+    assert (False, "sbx's policy doesn't allow these languages' sites in the sandbox: api.nuget.org") in found
+    allowed = FakeRunner().on(["sbx", "policy", "check"], done(json.dumps({"allowed": True})))
+    found = SbxLinux(allowed, LINUX, listener=listener, sleep=lambda s: None).probe("x", 600, 50123)
+    assert (True, f"its languages' {len(LINUX.sites)} sites are allowed ([service] languages)") in found
+
+
+def test_a_wildcard_site_is_checked_with_a_name_it_covers() -> None:
+    linux = make_settings(RUNSHED_SERVICE_SYSTEMS="windows linux", RUNSHED_SERVICE_LANGUAGES="python",
+                          RUNSHED_LANGUAGES_PYTHON_SITES="*.rubygems.org").linux
+    fake = FakeRunner().on(["sbx", "policy", "check"], done(json.dumps({"allowed": True})))
+    SbxLinux(fake, linux, listener=listener, sleep=lambda s: None).probe("x", 600, 50123)
+    assert [c[-1] for c in fake.calls if c[:3] == ("sbx", "policy", "check")] == ["a.rubygems.org"]
 
 
 def test_a_sandbox_the_deny_rule_failed_for_is_deleted() -> None:
@@ -203,14 +243,15 @@ def test_probe_pipes_the_checks_into_the_sandbox() -> None:
     linux = SbxLinux(fake, LINUX, listener=listener, sleep=lambda s: None)
     found = linux.probe("runshed-pc-test-abc", 600, 50123, ["93.184.215.14:443"], ["172.20.0.1:53", "172.20.0.1:445"])
     # localhost on a second port of runshed's, allowed in the test's sandbox only: the deny must still refuse it
-    allow, run = fake.calls[-2], fake.calls[-1]
+    allow, run = (next(c for c in fake.calls if c[:3] == ("sbx", "policy", "allow")),
+                  next(c for c in fake.calls if c[:2] == ("sbx", "exec")))
     assert allow[:6] == ("sbx", "policy", "allow", "network", "--sandbox", "runshed-pc-test-abc")
     second = allow[6].removeprefix("localhost:")
     assert second.isdigit() and second != "50123"
     assert run == ("sbx", "exec", "-i", "runshed-pc-test-abc", "bash", "-s", "--", "50123", "93.184.215.14:443",
                    "172.20.0.1:53,172.20.0.1:445", second)
     assert found[:2] == [(True, "no host folders"), (False, "reached http://10.0.0.1/ (direct)")]
-    assert found[2][0] is True and "gets nothing through" in found[2][1]
+    assert any(ok and "gets nothing through" in text for ok, text in found)
     assert "\r" not in probe_script() and "fail=0" in probe_script()
     timed_out = FakeRunner().on(["sbx", "exec"], CommandFailed(["sbx"], -1, "timed out"))
     with pytest.raises(RunshedError, match="ran over 10 minutes"):

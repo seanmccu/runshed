@@ -9,7 +9,7 @@ import os
 import re
 import sys
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
 from typing import Any
@@ -27,6 +27,12 @@ _VERSION = r"\d+(\.\d+)*[0-9A-Za-z.+-]*"
 _SHA256 = r"[0-9a-f]{64}"
 _IMAGE = r"docker\.io/[a-z0-9._-]+/[a-z0-9._-]+@sha256:[0-9a-f]{64}"
 _OCI_IMAGE = r"[a-z0-9.-]+\.[a-z]{2,}(/[a-z0-9._-]+)+@sha256:[0-9a-f]{64}"
+_LANGUAGE = r"[a-z0-9][a-z0-9_-]*"
+# A site a Linux job's sandbox may reach: a public host name with a dot, or *.<name> for its subdomains. No address,
+# port or "**": the sandbox's deny rule keeps private addresses out anyway, and these keep a typo from opening more
+_SITE = r"(\*\.)?([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z][a-z0-9-]*[a-z0-9]"
+# Names that lead to the local network or the computer itself: never a site
+_LOCAL = (".local", ".localhost", ".internal", ".lan", ".home", ".arpa", ".ts.net", ".test", ".invalid")
 # The heartbeat: a machine writes it every heartbeat_seconds; the pick job counts one older than STALE_BEATS of them
 # as off, and a job left that long and more (STRANDED_BEATS) on a quiet machine is moved by another machine's service
 HEARTBEAT_DEFAULT = 60
@@ -115,6 +121,7 @@ class LinuxSettings:
     sbx_version: str    # the sbx it's tested with: setup and test warn when another one is installed
     runner: Tool
     shellcheck: Tool
+    sites: tuple[str, ...] = ()   # what each job's sandbox is allowed besides sbx's policy: its languages' sites
 
 
 @dataclass(frozen=True)
@@ -146,6 +153,8 @@ class Settings:
     windows: WindowsSettings
     linux: LinuxSettings
     macos: MacosSettings
+    languages: tuple[str, ...] = ()                       # [service] languages
+    known: Mapping[str, tuple[str, ...]] = field(default_factory=dict)   # each [languages.<name>] table's sites
 
     def max(self, system: System) -> int:
         return {System.WINDOWS: self.windows.max, System.LINUX: self.linux.max, System.MACOS: self.macos.max}[system]
@@ -180,7 +189,8 @@ def tables(s: Settings) -> dict[str, Any]:
     return {
         "files": {"defaults": str(s.defaults), "config": str(s.config) if s.config else None},
         "github": {"repos": list(s.repos), "probe_repo": s.probe_repo, "app_name": s.app_name},
-        "service": {"systems": [x.value for x in s.serve], "poll_seconds": s.poll_seconds,
+        "service": {"systems": [x.value for x in s.serve], "languages": list(s.languages),
+                    "poll_seconds": s.poll_seconds,
                     "heartbeat_seconds": s.heartbeat_seconds, "job_timeout_minutes": s.job_timeout_minutes,
                     "idle_minutes": s.idle_minutes},
         "runner": {"version": w.runner.version, "win_x64_sha256": w.runner.sha256,
@@ -192,6 +202,7 @@ def tables(s: Settings) -> dict[str, Any]:
         "windows": {"fallback": w.fallback, "warm": w.warm, "memory_mb": w.memory_mb, "dns": list(w.dns),
                     "git": tool(w.git), "pwsh": tool(w.pwsh), "uv": tool(w.uv), "node": tool(w.node),
                     "nuget_provider": tool(w.nuget)},
+        "languages": {name: {"sites": list(sites)} for name, sites in s.known.items()},
     }
 
 
@@ -220,6 +231,38 @@ def _dns(v: _config.Values, key: Key) -> tuple[str, ...]:
     return servers
 
 
+def _site_problem(site: str) -> str | None:
+    """Why site can't be allowed in a Linux job's sandbox, or None."""
+    if not re.fullmatch(_SITE, site):
+        return "is not a host name (like example.com, or *.example.com for its subdomains)"
+    if site.removeprefix("*.").endswith(_LOCAL) or site.removeprefix("*.").count(".") < 1:
+        return "leads to a local network, not the internet"
+    return None
+
+
+def _languages(v: _config.Values, values: Mapping[Key, object]) -> tuple[tuple[str, ...], dict[str, tuple[str, ...]]]:
+    """[service] languages, and the sites of every language a [languages.<name>] table names, checked."""
+    known: dict[str, tuple[str, ...]] = {}
+    for key in sorted(k for k in values if len(k) == 3 and k[0] == "languages" and k[2] == "sites"):
+        name = key[1]
+        if not re.fullmatch(_LANGUAGE, name):
+            v.problem(f"{v.name(key)}: '{name}' is not a language's name (small letters, digits, - and _)")
+            continue
+        sites = tuple(site.lower() for site in v.words(key))
+        for site in sites:
+            if (why := _site_problem(site)) is not None:
+                v.problem(f"{v.name(key)}: '{site}' {why}")
+        known[name] = tuple(dict.fromkeys(sites))
+    chosen = v.words("service.languages")
+    for name in chosen:
+        if name not in known:
+            v.problem(f"{v.name('service.languages')}: runshed doesn't know which sites '{name}' downloads from: add "
+                      f"[languages.{name}] sites = [...] to your config.toml (it knows {', '.join(known) or 'none'})")
+    if len(set(chosen)) != len(chosen):
+        v.problem(f"{v.name('service.languages')} names a language twice")
+    return chosen, known
+
+
 def settings_from_values(values: Mapping[Key, object], defaults: Path = DEFAULTS, config: Path | None = None,
                          personal: frozenset[Key] = frozenset(), platform: str = sys.platform,
                          environ: Mapping[str, str] | None = None) -> Settings:
@@ -242,6 +285,8 @@ def settings_from_values(values: Mapping[Key, object], defaults: Path = DEFAULTS
             v.problem(f"{v.name('service.systems')}: this computer can't run {word} jobs (it can: "
                       f"{', '.join(s.value for s in possible) or 'none yet'})")
         serve.append(system)
+    languages, known = _languages(v, values)
+    sites = tuple(sorted({site for name in languages for site in known.get(name, ())}))
     probe = v.text("github.probe_repo", required=False)
     if probe and not re.fullmatch(_REPO, probe):
         v.problem(f"{v.name('github.probe_repo')}: '{probe}' is not owner/name")
@@ -269,6 +314,7 @@ def settings_from_values(values: Mapping[Key, object], defaults: Path = DEFAULTS
         sbx_version=v.match("linux.sbx.version", _VERSION, "a version"),
         runner=_runner(v, "linux_x64_sha256"),
         shellcheck=_tool(v, "shellcheck", "linux.shellcheck"),
+        sites=sites,
     )
     macos = MacosSettings(
         max=v.integer("macos.max", minimum=1, maximum=MACOS_MAX),
@@ -295,6 +341,8 @@ def settings_from_values(values: Mapping[Key, object], defaults: Path = DEFAULTS
         windows=windows,
         linux=linux,
         macos=macos,
+        languages=languages,
+        known=known,
     )
     v.unused(personal, config or _config.CONFIG_NAME)
     v.unused(frozenset(values) - personal, defaults)

@@ -116,6 +116,13 @@ enforced outside it, as agent sandboxes in sbx have, and doesn't touch WSL.
   jobs get sbx's global policy (GitHub, package and container registries), because runshed must never add a rule
   that reaches every sandbox, an agent's included. Since the policy is enforced outside the VM, the job keeps
   `sudo`, as on GitHub's runners. The cost: a global allow added for an agent reaches CI jobs too.
+- **Languages' sites, by allow rule** (decided 2026-12-17, #23): a job written for GitHub's runners downloads its
+  toolchain during the job (`setup-dotnet`, `setup-java`), and sbx's `balanced` policy blocks some of those sites
+  (.NET's, NuGet, Adoptium's API). Each job's sandbox gets an allow rule, scoped to it, for the sites of the
+  languages in `[service] languages`, including each one's package registry. Building the languages into the
+  template instead would mean about 15 more pins and 2 to 3 GB more per image; #23 measures whether the downloads
+  are fast enough. A rule for every sandbox stays out: it would reach any agent's sandbox on the computer. This
+  loosens what Linux jobs reach by those sites only, and the deny rule below still keeps private addresses out.
 - **Private addresses, by deny rule** (checked 2026-12-17, #105): sbx's proxy connects an allowed name to wherever
   it resolves. A name that led to 127.0.0.1 or the host's LAN address reached a web server on the host. So each
   job's sandbox gets a deny rule scoped to it, for the private ranges and the host's public address (looked up

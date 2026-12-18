@@ -5,13 +5,13 @@ with Docker inside), where payload/linux/build.sh adds the runner and what GitHu
 image lacks; sbx template save keeps it. Each job's sandbox is made from it in about 5 seconds, with no host folder.
 
 Its network is sbx's policy, enforced outside the VM: what sbx's global rules allow (GitHub, package registries),
-nothing else. sbx's proxy connects an allowed name to wherever it resolves, a private address or the host's own
-localhost too, so each job's sandbox also gets a deny rule, scoped to it, for the private ranges and this computer's
-public address (PRIVATE): never the host, the home network or the tailnet, whatever a name leads to. A deny wins over
-an allow, and sbx deletes the rules with the sandbox. runshed never adds a rule for every sandbox: it would reach any
-other sandbox on the computer, an agent's too. Since the policy holds outside the VM, the job may run as a user with
-sudo, as on GitHub's runners. A secret set for every sandbox would reach jobs, so Linux jobs don't run while one
-exists.
+and the sites of the languages its jobs set up ([service] languages), allowed in that sandbox only: nothing else.
+sbx's proxy connects an allowed name to wherever it resolves, a private address or the host's own localhost too, so
+each job's sandbox also gets a deny rule, scoped to it, for the private ranges and this computer's public address
+(PRIVATE): never the host, the home network or the tailnet, whatever a name leads to. A deny wins over an allow, and
+sbx deletes the rules with the sandbox. runshed never adds a rule for every sandbox: it would reach any other
+sandbox on the computer, an agent's too. Since the policy holds outside the VM, the job may run as a user with sudo,
+as on GitHub's runners. A secret set for every sandbox would reach jobs, so Linux jobs don't run while one exists.
 
 sbx stops a sandbox once nothing is attached to it, so the runner runs attached (sbx exec) until its job is done.
 
@@ -246,17 +246,21 @@ class SbxLinux:
 
     def boot(self, name: str) -> str:
         """A sandbox from the template, denied the private ranges and this computer's public address (looked up now,
-        before the sandbox: no address, no job)."""
+        before the sandbox: no address, no job), and allowed its languages' sites ([service] languages). Both rules
+        are scoped to the sandbox, and sbx deletes them with it; the deny wins over any allow."""
         denied = (*PRIVATE, *(f"{address}/32" for address in self._public()))
         self._sbx("create", "--name", name, "--no-progress", "-t", REGISTRY + self.template,
                   "--cpus", str(self._linux.cpus), "--memory", f"{self._linux.memory_mb}m", "shell", timeout=300)
-        try:
-            self._sbx("policy", "deny", "network", "--sandbox", name, ",".join(denied), timeout=RULE_SECONDS)
-        except RunshedError as e:
-            self.destroy(name)
-            why = e.output.strip()[:200] if isinstance(e, CommandFailed) else str(e)
-            raise RunshedError(f"sandbox {name}: denying it the private addresses failed, so it was deleted: "
-                               f"{why}") from e
+        rules = [("deny", denied, "denying it the private addresses")]
+        if self._linux.sites:
+            rules.append(("allow", self._linux.sites, "allowing it its languages' sites"))
+        for verb, resources, what in rules:
+            try:
+                self._sbx("policy", verb, "network", "--sandbox", name, ",".join(resources), timeout=RULE_SECONDS)
+            except RunshedError as e:
+                self.destroy(name)
+                why = e.output.strip()[:200] if isinstance(e, CommandFailed) else str(e)
+                raise RunshedError(f"sandbox {name}: {what} failed, so it was deleted: {why}") from e
         return name
 
     def run(self, handle: str, jit_config: str, timeout: float) -> int:
@@ -293,6 +297,7 @@ class SbxLinux:
             self._sleep(READ_SECONDS)   # for a connection still being read
             sent = allowed.sent()
         found = checks(done)
+        found.append(self._sites_check(handle))
         if sent:
             found.append((False, f"an allowed name led to this computer: localhost, allowed on port {allowed.port} "
                                  f"for this check, got a request from {', '.join(sorted(set(sent)))}"))
@@ -300,6 +305,24 @@ class SbxLinux:
             found.append((True, f"an allowed name that leads to this computer gets nothing through (localhost, "
                                 f"allowed on port {allowed.port} for this check only)"))
         return found
+
+    def _sites_check(self, handle: str) -> Check:
+        """Whether sbx's policy lets the sandbox reach each of its languages' sites, as sbx itself answers on this
+        computer: the jobs' downloads are the compatibility workflow's to try."""
+        sites = self._linux.sites
+        if not sites:
+            return True, "no languages' sites to allow ([service] languages = [])"
+        refused: list[str] = []
+        for site in sites:
+            target = f"a{site[1:]}" if site.startswith("*.") else site   # a name the wildcard covers
+            done = self._sbx("policy", "check", "network", "--sandbox", handle, "--json", target, check=False,
+                             timeout=RULE_SECONDS)
+            answer = _json(done, "sbx policy check") if done.stdout.strip() else None
+            if not (isinstance(answer, dict) and answer.get("allowed") is True):
+                refused.append(site)
+        if refused:
+            return False, f"sbx's policy doesn't allow these languages' sites in the sandbox: {', '.join(refused)}"
+        return True, f"its languages' {len(sites)} sites are allowed ([service] languages)"
 
     def destroy(self, handle: str) -> None:
         self._sbx("rm", "-f", handle, check=False, timeout=300)

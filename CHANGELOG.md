@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Linux jobs can set up .NET, Java and the other languages GitHub's runners can: a new setting, `[service]
+  languages` (Python, Node, Go, Java, .NET and Rust by default), allows each listed language's download sites and
+  package registry in each Linux job's own sandbox, and in no other. A language runshed doesn't know takes its sites
+  from your config.toml (`[languages.<name>] sites`). `runshed config --json` shows both. `runshed test` checks that
+  sbx allows them in its sandbox. Apply with `runshed restart`.
+
 - Linux jobs can't reach a private address or this computer's public address even through a name sbx allows: sbx's
   proxy connects an allowed name to wherever it resolves, the host's own localhost included. Each job's sandbox now
   gets a deny rule for those addresses, scoped to it, and `runshed test` checks it. Linux jobs now need the public
