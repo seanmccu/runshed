@@ -73,6 +73,16 @@ microVM as on a computer. Only for Linux jobs: Windows Sandbox in a Windows VM i
 framework has no nested virtualization for macOS guests. `runshed test` also tries the computer's default gateway,
 which in a VM on a NAT network is the computer under it, and warns when none of its ports answer, since sbx accepts
 every connection and then drops it.
+Decided 2026-12-18 (#94): that Linux computer may also be a container. There sbx needs only `/dev/kvm` and the
+computer's `kvm` group, with Docker's default seccomp and AppArmor, no added capabilities and a normal user; runshed
+supports no container that needs `--privileged`, since a job that broke out of its microVM could then get root on
+the computer. A container has no systemd, which runshed tells by systemd's own check (`/run/systemd/system`): there
+it has no service, and `runshed serve` runs in the foreground as the container's command, logging to standard output.
+The example container (`examples/container`) is built from the user's clone, so its runshed and pins are that
+release's: no image is published yet. Its sbx is the version the defaults pin, from its Ubuntu package, checked
+against a sha256 the defaults also pin (`runshed pin` keeps the two in step); its Ubuntu packages come from Ubuntu's
+snapshot of the base image's date, so a build is reproducible. Each start runs `runshed setup` before `serve`, so a
+rebuilt image builds its template without a step of the user's.
 Each machine serves the systems its platform can (`[service] systems` overrides it), and a job picks its system by
 its labels, `[self-hosted, runshed-<system>]`.
 
@@ -260,6 +270,16 @@ while another serves. There's no lock or leader between them; each one's service
 - **Which computer takes a job** is whichever looks first. A preference between computers would need a setting, and
   isn't needed yet.
 
+## Which job gets a free VM
+
+Decided 2026-12-17: when a system is at its limit of VMs, the oldest queued job gets the next free one, whichever
+repo it's in. The service used to start runners as it went through the repos, so a busy repo early in the list took
+every VM that came free, and a later repo's jobs waited as long as it had any queued: six Windows jobs once waited
+over 25 minutes while an earlier repo got the one sandbox every 2 minutes. Now a tick first goes through every repo
+to find the jobs no runner covers, then starts runners for them oldest first, by when GitHub says each was queued.
+Runners aren't tied to jobs, so in a repo with some jobs covered, the newest count as the ones still waiting. A
+rotating start repo was weighed: it would take turns between repos, but not by how long a job has waited.
+
 ## Keeping the pins current
 
 Decided 2026-12-12: Renovate. GitHub stops
@@ -271,14 +291,16 @@ so a new runner leaves 49 days to update. Nothing updated the pins but someone r
   newer ones, the oldest of them 13 days old. A `# renovate:` comment above each pin it updates in the defaults says
   where it comes from; custom regex managers read them, and `tests/check_repo.py` checks that each comment is
   matched. It also updates CI's actions and uv, and the package's dependencies and `uv.lock`.
-- **Two paces, by what a merge changes** (decided 2026-12-14). What the machines get (the VM tools, the sbx image)
-  is checked daily, so a new runner reaches a PR the day it turns 14 days old; it reaches the machines only through a
-  release and `runshed setup`, and several can share one release, but the runner sets the deadline. Everything CI
-  tests on its own comes weekly, grouped: CI's actions in one PR, majors included, so one action's minor and major
-  aren't two PRs; uv in the workflows and `uv_build` in one PR, so CI never builds with one uv and another backend;
-  and the lock file. Daily and ungrouped, the first run opened six PRs, two of them duplicates, and each needs the
-  maintainer's merge, after which the PRs that touch the same workflow rebase. Security alerts come at once, off the
-  schedule. Not automerge: Renovate would need a way past main's code-owner approval.
+- **One weekly run, grouped by what moves together** (decided 2026-12-17). The VM tools in one PR, CI's actions in
+  one PR, majors included, so one action's minor and major aren't two PRs; uv in the workflows and `uv_build` in one
+  PR, so CI never builds with one uv and another backend; and the lock file. Daily and ungrouped, the first run opened
+  six PRs, two of them duplicates, and each needs the maintainer's merge, after which the PRs that touch the same
+  workflow rebase. Security alerts come at once, off the schedule. Not automerge: Renovate would need a way past
+  main's code-owner approval.
+  - **What changed:** from 2026-12-14 the VM tools and the sbx image were checked daily, so a new runner would reach a
+    PR the day it turned 14 days old. Weekly, it arrives at most a week later, about 21 days after its release,
+    which still leaves about 40 days of the 63 for the merge, a release and `runshed setup`. The daily run gained
+    those few days at the cost of a PR, and an email, on any day a tool had a release.
 - **The sha256s are `pin`'s:** Renovate changes a tool's version, but has no documented way to fetch the sha256 of one
   file in a release (the runner has three). So the tools the VMs get come in one PR labelled `needs-pin`; on its
   branch, `runshed pin --checksums` writes the sha256 GitHub publishes for each pinned version. rustup has git tags,
@@ -287,7 +309,9 @@ so a new runner leaves 49 days to update. Nothing updated the pins but someone r
   sha256 against its version, so the PR can't pass without it.
 - **Images:** sbx's daily builds have dated tags, so Renovate follows the tag (in the comment above the image) and
   the 14 days hold. The macOS image has only `latest`; a digest has no release date, so Renovate offers it monthly
-  without the wait. `runshed pin` still waits 14 days for it.
+  without the wait. `runshed pin` still waits 14 days for it. The example container's Ubuntu has dated tags too
+  (`noble-<yyyymmdd>`); its package snapshot's date follows the tag by hand, which `tests/check_repo.py` checks, and
+  its uv image moves with CI's uv.
 - **Not a scheduled workflow running `pin`,** the first version of this change: a pull request opened with
   `GITHUB_TOKEN` starts no CI, it needed a repo setting that lets Actions open PRs, and it was a second way to do what
   Renovate does.

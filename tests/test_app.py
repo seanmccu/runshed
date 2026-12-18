@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import io
 import itertools
 import json
 import shutil
@@ -260,6 +261,50 @@ def test_on_linux_start_runs_a_systemd_service_and_test_checks_lingering(
     assert [t for t in texts(report, Level.FAIL) if t.startswith("lingering is off")]
 
 
+def test_in_a_container_start_says_to_run_serve_and_stop_still_stops_it(tmp_path: Path,
+                                                                       systemd_marker: Path) -> None:
+    systemd_marker.rmdir()
+    clock = Clock()
+    app = make(tmp_path, settings=make_settings(platform="linux"), platform="linux", clock=clock)
+    assert not app.has_service
+    for command in (app.start, app.restart):
+        with pytest.raises(RunshedError, match="runshed serve in the foreground, as the container's command"):
+            command(Report())
+    report = Report()
+    app.stop(report)
+    assert texts(report, Level.OK) == ["not running"]
+    _service.write_state(tmp_path, {"running": True})
+    report = Report()
+    app.stop(report)   # a serve that doesn't answer: nothing here can end it
+    assert "docker stop" in texts(report, Level.FAIL)[0]
+    clock.on_sleep.append(lambda: _service.write_state(tmp_path, {"running": False}))
+    report = Report()
+    app.stop(report)
+    assert "heartbeat off" in texts(report, Level.OK)[0] and _service.stop_file(tmp_path).is_file()
+    status = app.status()
+    assert status["service"] is None and status["task"] is None
+
+
+def test_in_a_container_test_checks_no_lingering(tmp_path: Path, pem: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    from runshed._linux import LinuxHost, SbxLinux
+    _github.store(tmp_path, 5, pem)
+    settings = make_settings(platform="linux")
+    tag = template_tag(settings.linux)
+    runner = (FakeRunner()
+              .on(["sbx", "template", "ls"], done(json.dumps([{"repository": "docker.io/library/runshed-linux",
+                                                                "tag": tag.split(":")[1]}])))
+              .on(["sbx", "secret", "ls"], done(json.dumps({"secrets": []}))))
+    device = tmp_path / "kvm"
+    device.write_text("", encoding="utf-8")
+    host = LinuxHost(runner, user="me", machine="x86_64", kvm=device, can_open=lambda path: True, systemd=False)
+    app = make(tmp_path, runner, probe_http(), settings=settings, platform="linux")
+    monkeypatch.setattr(app, "linux", lambda: SbxLinux(runner, settings.linux, host))
+    report = Report()
+    app.test(report, probe=False)
+    assert "linux sandboxes can start" in texts(report, Level.OK)
+    assert not [t for t in texts(report) if "lingering" in t] and not [c for c in runner.calls if c[0] == "loginctl"]
+
+
 def _uid() -> int:
     import os
     import sys
@@ -340,13 +385,15 @@ def test_serve_runs_ticks_writes_state_and_stops_cleanly(tmp_path: Path, pem: st
     http.on("GET", r"/actions/runners\?", reply(200, {"runners": []}))
     _service.write_state(tmp_path, {"handles": {"windows": ["old"], "bsd": ["x"]}})
     runner = FakeRunner()
-    make(tmp_path, runner, http).serve(ticks=2)
+    out = io.StringIO()
+    make(tmp_path, runner, http).serve(ticks=2, echo=out)
     state = _service.read_state(tmp_path)
     assert state is not None and state["running"] is False and state["serve"] == ["windows"]
     assert ("wsb", "stop", "--id", "old") in runner.calls
     assert "aren't downloaded" in str(state["ready"]["windows"])  # no tools yet: no heartbeat
     assert {c[2]["value"] for c in http.calls("PATCH", "variables")} == {"0"}  # only the stop's "off"
     assert "serving windows jobs" in _service.log_file(tmp_path).read_text(encoding="utf-8")
+    assert "serving windows jobs" in out.getvalue()   # standard output too: docker logs
 
 
 def test_start_needs_the_app_and_the_tools(tmp_path: Path, pem: str) -> None:
@@ -753,7 +800,7 @@ def test_pin_checksums_keeps_the_versions_and_writes_their_sha256s(tmp_path: Pat
     assert {k: v for k, v in after.items() if k != "runner"} == {k: v for k, v in pinned.items() if k != "runner"}
     report = Report()
     make(tmp_path, http=http).pin(config, dry_run=True, report=report, checksums=True)
-    assert report.ok and texts(report, Level.OK) == ["each of the 11 sha256s is its version's"]
+    assert report.ok and texts(report, Level.OK) == ["each of the 12 sha256s is its version's"]
 
 
 @pytest.mark.parametrize(("published", "level"), [
@@ -1165,6 +1212,7 @@ def test_pin_writes_the_newest_pins(tmp_path: Path) -> None:
                               ("git-for-windows/git", "v2.60.0.windows.1", ("Git-2.60.0-64-bit.tar.bz2",)),
                               ("PowerShell/PowerShell", "v7.8.0", ("PowerShell-7.8.0-win-x64.zip",)),
                               ("koalaman/shellcheck", "v0.12.0", ("shellcheck-v0.12.0.linux.x86_64.tar.xz",)),
+                              ("docker/sbx-releases", "v0.60.0", ("DockerSandboxes-linux-amd64-ubuntu2404.deb",)),
                               ("astral-sh/uv", "0.14.0", ("uv-x86_64-pc-windows-msvc.zip",))):
         listed = [{"tag_name": tag, "published_at": "2026-01-01T00:00:00Z",
                    "assets": [{"name": a, "digest": f"sha256:{sha}"} for a in assets]}]
@@ -1202,6 +1250,7 @@ def test_pin_writes_the_newest_pins(tmp_path: Path) -> None:
     assert pins["linux"]["rustup"] == {"version": "1.30.0", "sha256": sha}
     assert pins["windows"]["rustup"] == {"version": "1.30.0", "sha256": sha}
     assert all("Authorization" not in c[3] for c in http.requests if "rust-lang.org" in c[1])
+    assert pins["linux"]["sbx"] == {"version": "0.60.0", "deb_sha256": sha}
     assert pins["linux"]["image"] == f"docker.io/sbx/shell-docker-image@{image}"
     assert f"# renovate: datasource=docker tag=20251231-{'a' * 40}\n" in text
     assert pins["runner"]["osx_arm64_sha256"] == sha and pins["macos"]["tart"]["version"] == "2.50.0"

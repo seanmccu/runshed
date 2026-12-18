@@ -79,8 +79,9 @@ def build_parser() -> argparse.ArgumentParser:
     c.add_argument("--org", metavar="ORGANIZATION",
                    help="create the App of this organization, for its repos (you need to be one of its owners)")
     cmd("start", "start the service (and run it at your sign-in, or at boot on Linux): it gives queued jobs "
-               "single-use runners")
-    cmd("stop", "stop the service: jobs go to GitHub's runners, and its VMs are deleted")
+               "single-use runners; in a container, run serve instead")
+    cmd("stop", "stop the service, or a serve that runs in the foreground: jobs go to GitHub's runners, and its "
+              "VMs are deleted")
     cmd("restart", "stop, then start the service (after changing a setting); checks first, so a service that "
                    "couldn't start again keeps running")
     c = cmd("status", "the service, its heartbeat and its VMs")
@@ -112,7 +113,9 @@ def build_parser() -> argparse.ArgumentParser:
                    help="a local clone of it, whose workflow files to read (default: this folder)")
     c = cmd("config", "print the settings this tool reads, checked")
     c.add_argument("--json", action="store_true", help="as JSON")
-    # For maintainers, in a checkout (it writes the package's defaults): unlisted, like serve
+    cmd("serve", "run the service in the foreground, logging to standard output as well as its file: what start "
+               "runs in the background, and a container's command (it stops on SIGTERM, Ctrl+C or runshed stop)")
+    # For maintainers, in a checkout (it writes the package's defaults): unlisted
     c = cmd("pin", "for maintainers: pin each tool's newest release and each base image's newest build, each at "
                    "least 14 days old, with its sha256 (with GITHUB_TOKEN set, it uses it for GitHub's API)",
             listed=False)
@@ -120,7 +123,6 @@ def build_parser() -> argparse.ArgumentParser:
                                                           "on each sha256 that isn't its version's)")
     c.add_argument("--checksums", action="store_true", help="keep the versions, and write each tool's sha256 for "
                                                             "its version (after Renovate changed a version)")
-    cmd("serve", None)  # the service itself, run by the scheduled task or the LaunchAgent
     sub._choices_actions = [a for a in sub._choices_actions if a.help != argparse.SUPPRESS]
     return p
 
@@ -185,7 +187,9 @@ def _say_settings(settings: Settings, out: TextIO) -> None:
 def _print_status(status: dict[str, Any], out: TextIO) -> None:
     running = ("not running" if not status["running"] else
                "running, starting: its first pass over the repos" if status["phase"] == "starting" else "running")
-    print(f"service       {running} ({status['service'] or 'service'}: {status['task'] or 'none'})", file=out)
+    service = (f"{status['service']}: {status['task'] or 'none'}" if status["service"] else
+               "no service here: runshed serve in the foreground")
+    print(f"service       {running} ({service})", file=out)
     beat = status["heartbeat_seconds_ago"]
     print(f"heartbeat     {f'{beat} s ago' if beat is not None else 'none'} "
           f"(older than {status['stale_seconds']} s: jobs go to GitHub's runners)", file=out)
@@ -302,8 +306,12 @@ def _init(app: Runshed, out: TextIO, report: Report, *, join: bool = False, port
     if app.running():
         report.section("Service")
         report.good("running (runshed restart after changing a setting)")
-    else:
+    elif app.has_service:
         app.start(report)
+    else:
+        report.section("Service")
+        report.warn("not running, and systemd doesn't run this computer (as in a container): start runshed serve, "
+                    "as the container's command")
     app.test(report)
     pages = "\n".join(f"     {info.owner}'s: {_github_store.install_url(info.slug)}" for info in app.github().apps())
     print(f"""
@@ -341,7 +349,8 @@ def run(args: argparse.Namespace, out: TextIO, factory: Factory) -> int:
             if app.setup(report):
                 return 0
             first = "" if _github_store.stored(app.data_dir) else "runshed app (once), then "
-            print(f"Next: {first}runshed start and runshed test", file=out)
+            start = "runshed start" if app.has_service else "runshed serve (the container's command)"
+            print(f"Next: {first}{start} and runshed test", file=out)
         case "app":
             return _create_app(app, args, out)
         case "start":
@@ -373,7 +382,7 @@ def run(args: argparse.Namespace, out: TextIO, factory: Factory) -> int:
             app.pin(target, dry_run=args.dry_run, report=report, checksums=args.checksums,
                     github_token=os.environ.get("GITHUB_TOKEN") or None)
         case "serve":
-            app.serve()
+            app.serve(echo=out)
     return 0 if report.ok else 1
 
 

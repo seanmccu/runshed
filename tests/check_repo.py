@@ -7,6 +7,8 @@
 - no key files are tracked
 - the paths the README, CONTRIBUTING.md, AGENTS.md and the agent skills name exist
 - each '# renovate:' comment is matched by one of renovate.json's custom managers, so no pin goes unwatched
+- the example container (examples/container/Dockerfile) pins each image by tag and digest, takes Ubuntu's packages
+  from the base image's date, and gets the uv CI uses
 - every agent skill (.agents/skills/<name>/SKILL.md) has its pointer for Claude Code (.claude/skills/<name>/SKILL.md),
   with the same name and description and the fixed text. --fix writes the pointers
 """
@@ -24,6 +26,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 CONFIG = ROOT / "src" / "runshed" / "defaults" / "config.toml"
 RENOVATE = ROOT / "renovate.json"
+DOCKERFILE = ROOT / "examples" / "container" / "Dockerfile"
+CI = ROOT / ".github" / "workflows" / "ci.yml"
 RENOVATE_COMMENT = re.compile(r"^[ \t]*# renovate:", re.MULTILINE)
 DOC_PATH = re.compile(r"`((?:src|tests|examples|\.github)/[A-Za-z0-9_./-]+)`")
 SKILLS = ".agents/skills"      # the real skills, which most coding agents read
@@ -113,6 +117,29 @@ def check_renovate(files: list[str]) -> None:
                     for match in manager.get("matchStrings", []))
         if found != comments:
             fail(f"{path}: {comments} '# renovate:' comments, but renovate.json's managers match {found}")
+
+
+def container_problems(dockerfile: str, ci: str) -> list[str]:
+    """The example container's pins: each image by tag and digest (Renovate updates both), Ubuntu's packages from
+    the snapshot of the base image's date (Renovate changes the tag only: the date follows by hand), and uv the
+    version CI uses (Renovate's uv group changes both)."""
+    name = "examples/container/Dockerfile"
+    problems = [f"{name}: {image} is not pinned by tag and digest"
+                for image in re.findall(r"^(?:FROM\s+|COPY --from=)(\S+)", dockerfile, re.MULTILINE)
+                if not re.fullmatch(r"[^@\s]+:[^@\s]+@sha256:[0-9a-f]{64}", image)]
+    base = re.search(r"^FROM ubuntu:noble-(\d{8})(?:\.\d+)?@", dockerfile, re.MULTILINE)
+    snapshot = re.search(r"^ARG SNAPSHOT=(\d{8})T000000Z$", dockerfile, re.MULTILINE)
+    if base is None or snapshot is None:
+        problems.append(f"{name}: no FROM ubuntu:noble-<yyyymmdd>@sha256:... and ARG SNAPSHOT=<yyyymmdd>T000000Z")
+    elif base.group(1) != snapshot.group(1):
+        problems.append(f"{name}: SNAPSHOT is {snapshot.group(1)}, but the base image is from {base.group(1)}: set "
+                        f"SNAPSHOT={base.group(1)}T000000Z")
+    uv = re.search(r"^COPY --from=ghcr\.io/astral-sh/uv:(\S+)@", dockerfile, re.MULTILINE)
+    ci_uv = re.search(r"^\s*UV_VERSION: (\S+)$", ci, re.MULTILINE)
+    if uv is None or ci_uv is None or uv.group(1) != ci_uv.group(1):
+        problems.append(f"{name}: uv {uv.group(1) if uv else '(none)'}, but CI uses "
+                        f"{ci_uv.group(1) if ci_uv else '(none)'}")
+    return problems
 
 
 def skill_names(root: Path, folder: str) -> list[str]:
@@ -208,6 +235,7 @@ def main() -> int:
     check_no_keys(files)
     check_doc_paths()
     check_renovate(files)
+    failures.extend(container_problems(DOCKERFILE.read_text(encoding="utf-8"), CI.read_text(encoding="utf-8")))
     failures.extend(skill_problems(ROOT))
     for text in failures:
         print(f"FAIL {text}")

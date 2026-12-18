@@ -41,7 +41,7 @@ def no_secrets() -> str:
 
 
 def runner(*tags: str, secrets: str | None = None) -> FakeRunner:
-    return (FakeRunner().on(["sbx", "version"], done(f"sbx version v{LINUX.sbx_version} abc"))
+    return (FakeRunner().on(["sbx", "version"], done(f"sbx version v{LINUX.sbx.version} abc"))
             .on(["sbx", "template", "ls"], done(templates(*tags)))
             .on(["sbx", "secret", "ls"], done(secrets or no_secrets())))
 
@@ -125,7 +125,7 @@ def test_build_skips_a_template_that_is_there_and_warns_about_another_sbx() -> N
     report = Report()
     SbxLinux(fake, LINUX).build(report)
     assert not any(c[:2] == ("sbx", "create") for c in fake.calls)
-    assert texts(report) == [f"sbx 0.60.1 is installed; runshed is tested with {LINUX.sbx_version}",
+    assert texts(report) == [f"sbx 0.60.1 is installed; runshed is tested with {LINUX.sbx.version}",
                              f"template {TAG} ready"]
 
 
@@ -287,14 +287,14 @@ def test_a_connection_that_sends_nothing_isnt_a_request() -> None:
 # ---- a Linux computer ----
 
 def host(tmp_path: Path, *, machine: str = "x86_64", kvm: bool = True, group: bool = True, opens: bool = True,
-         linger: bool = True, runner: FakeRunner | None = None) -> LinuxHost:
+         linger: bool = True, runner: FakeRunner | None = None, systemd: bool = True) -> LinuxHost:
     device = tmp_path / "kvm" if kvm else tmp_path / "none" / "kvm"
     device.parent.mkdir(exist_ok=True)
     if kvm:
         device.write_text("", encoding="utf-8")
     r = (runner or FakeRunner()).on(["id", "-nG"], done("me adm sudo" + (" kvm" if group else "")))
     r.on(["loginctl", "show-user"], done("yes\n" if linger else "no\n"))
-    return LinuxHost(r, user="me", machine=machine, kvm=device, can_open=lambda path: opens)
+    return LinuxHost(r, user="me", machine=machine, kvm=device, can_open=lambda path: opens, systemd=systemd)
 
 
 def test_a_linux_computer_needs_x64_and_kvm_it_can_open(tmp_path: Path) -> None:
@@ -349,6 +349,21 @@ def test_host_setup_asks_sudo_and_a_new_group_needs_a_reboot(tmp_path: Path) -> 
     h.runner.interactive = lambda args: 1  # type: ignore[method-assign]
     with pytest.raises(RunshedError, match="sudo loginctl enable-linger ... failed"):
         host_setup(h, Report(), elevate=True)
+
+
+def test_in_a_container_host_setup_only_checks_kvm(tmp_path: Path) -> None:
+    # The kvm group comes by its ID (--group-add), with no name in the container: opening /dev/kvm is what counts
+    h = host(tmp_path, group=False, linger=False, systemd=False)
+    report = Report()
+    assert host_setup(h, report, elevate=True) is False
+    assert "this container can open /dev/kvm" in texts(report)
+    assert not [c for c in h.runner.calls if c[0] in ("sudo", "loginctl", "id")]
+    with pytest.raises(RunshedError, match=r"can't open /dev/kvm: add the computer's kvm group to it \(--group-add"):
+        host_setup(host(tmp_path, opens=False, systemd=False), Report(), elevate=True)
+    with pytest.raises(RunshedError, match=r"no KVM \(/dev/kvm\) in this container: .*--device /dev/kvm"):
+        host_setup(host(tmp_path, kvm=False, systemd=False), Report())
+    assert setup(SbxLinux(runner(TAG), LINUX, host(tmp_path, group=False, linger=False, systemd=False)),
+                 Report()) is False
 
 
 def test_setup_on_a_linux_computer_checks_it_then_sbx_then_builds(tmp_path: Path) -> None:

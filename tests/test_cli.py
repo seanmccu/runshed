@@ -13,7 +13,7 @@ from fakes import FakeHttp, FakeRunner, done, github_http, missing, reply
 from runshed import _config, _service, _windows, cli
 from runshed._app import Runshed
 from runshed._errors import RunshedError, SettingsError
-from runshed._report import Report
+from runshed._report import Level, Report
 from runshed._settings import DEFAULTS, Settings
 
 
@@ -40,13 +40,13 @@ def run(tmp_path: Path, *argv: str, runner: FakeRunner | None = None, http: Fake
     return code, out.getvalue(), err.getvalue()
 
 
-def test_help_lists_the_commands_but_not_serve(capsys: pytest.CaptureFixture[str]) -> None:
+def test_help_lists_the_commands_but_not_pin(capsys: pytest.CaptureFixture[str]) -> None:
     with pytest.raises(SystemExit):
         cli.main(["--help"])
     text = capsys.readouterr().out
-    for command in ("init", "setup", "app", "start", "stop", "restart", "status", "test", "repo", "config"):
+    for command in ("init", "setup", "app", "start", "stop", "restart", "status", "test", "repo", "config", "serve"):
         assert f"    {command}" in text
-    assert "    serve" not in text and "    pin" not in text
+    assert "    pin" not in text
 
 
 def test_config(tmp_path: Path) -> None:
@@ -85,6 +85,15 @@ def test_status(tmp_path: Path) -> None:
     _service.write_state(tmp_path / "data", {"running": True, "phase": "starting", "updated": time.time()})
     code, out, _ = run(tmp_path, "status")
     assert "service       running, starting: its first pass over the repos (" in out
+
+
+def test_status_in_a_container_says_there_is_no_service() -> None:
+    out = io.StringIO()
+    cli._print_status({"running": True, "phase": "serving", "service": None, "task": None,
+                       "heartbeat_seconds_ago": 5, "stale_seconds": 180, "systems": ["linux"], "repos_filter": [],
+                       "repos": ["me/one"], "fallback": {"linux": True}, "ready": {"linux": None}, "slots": [],
+                       "log": "/home/runner/.runshed/logs/serve.log"}, out)
+    assert out.getvalue().startswith("service       running (no service here: runshed serve in the foreground)\n")
 
 
 def test_errors_are_fail_lines(tmp_path: Path) -> None:
@@ -197,11 +206,13 @@ def test_repo_add_prints_the_changes_after_the_check(tmp_path: Path, pem: str) -
 class InitApp:
     """Records the steps init takes."""
 
-    def __init__(self, tmp_path: Path, *, reboot: bool = False, running: bool = False) -> None:
+    def __init__(self, tmp_path: Path, *, reboot: bool = False, running: bool = False,
+                 has_service: bool = True) -> None:
         self.data_dir = tmp_path
         self.steps: list[str] = []
         self._reboot = reboot
         self._running = running
+        self.has_service = has_service
 
     def setup(self, report: Report, *, elevate: bool = False, keep_going: bool = False) -> bool:
         self.steps.append(f"setup elevate={elevate} keep_going={keep_going}")
@@ -254,6 +265,18 @@ def test_init_run_again_skips_what_is_done(tmp_path: Path, pem: str, monkeypatch
     assert cli._init(app, io.StringIO(), report) == 0   # type: ignore[arg-type]
     assert app.steps == ["setup elevate=True keep_going=True", "test"]
     assert "running (runshed restart after changing a setting)" in [line.text for line in report.lines]
+
+
+def test_init_in_a_container_says_to_run_serve_instead_of_starting(tmp_path: Path, pem: str) -> None:
+    from runshed import _github
+    _github.store(tmp_path, 5, pem)
+    app = InitApp(tmp_path, has_service=False)
+    report = Report()
+    assert cli._init(app, io.StringIO(), report) == 0   # type: ignore[arg-type]
+    assert app.steps == ["setup elevate=True keep_going=True", "test"]
+    assert [line.text for line in report.lines if line.level is Level.WARN] == [
+        "not running, and systemd doesn't run this computer (as in a container): start runshed serve, as the "
+        "container's command"]
 
 
 def join_app(tmp_path: Path, http: FakeHttp | None = None) -> Runshed:

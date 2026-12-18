@@ -1,0 +1,34 @@
+# runshed in a container, serving Linux jobs (README, "In a container"). In this folder:
+#   echo "KVM_GID=$(getent group kvm | cut -d: -f3)" > .env
+#   docker compose build
+# then sign sbx in and store the GitHub App as the README says, and docker compose up -d.
+services:
+  runshed:
+    build:
+      context: ../..
+      dockerfile: examples/container/Dockerfile
+    image: runshed:local
+    # Runner names carry it. Keep it when the container is recreated, so the new one removes the old one's runners;
+    # give each computer's container its own.
+    hostname: ${RUNSHED_HOSTNAME:-runshed}
+    restart: unless-stopped
+    # Collects the processes sbx leaves behind, and passes docker stop's SIGTERM on to runshed serve
+    init: true
+    # serve clears its heartbeat and deletes its VMs when stopped: the time the systemd service gives it
+    stop_grace_period: 180s
+    # KVM for sbx's microVMs, and nothing more: no --privileged, no capability, Docker's own seccomp and AppArmor
+    devices:
+      - /dev/kvm
+    group_add:
+      - "${KVM_GID:?set KVM_GID in .env to the computer's kvm group ID: getent group kvm}"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    # The home folder: runshed's (~/.runshed, with the App's key) and sbx's sign-in, settings and templates. Never
+    # in the image; recreating the container keeps them. No folder or socket of the computer's.
+    volumes:
+      - home:/home/runner
+
+volumes:
+  home:
