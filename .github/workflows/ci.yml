@@ -177,7 +177,9 @@ jobs:
           [[ $job_path == /home/agent/.cargo/bin:* ]] || { echo "the runner's PATH: $job_path"; exit 1; }
           docker exec -u agent -e PATH="$job_path" build rustup --version
           docker exec build grep -qx 'auto_self_update = "disable"' /home/agent/.rustup/settings.toml
-          ! docker exec -u agent -e PATH="$job_path" build rustup show active-toolchain
+          if docker exec -u agent -e PATH="$job_path" build rustup show active-toolchain; then
+            echo "the template has a toolchain: a job should install its own"; exit 1
+          fi
           docker exec build bash -c '! compgen -G "/usr/lib/python3*/EXTERNALLY-MANAGED"'   # pip install --user works
 
   secrets:
