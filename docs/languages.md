@@ -42,12 +42,12 @@ With the usual setup steps, from that workflow's runs in December 2026 (the timi
 
 | Language | Linux | Windows | macOS |
 |---|---|---|---|
-| Python | `actions/setup-python` | **`setup-python` fails**: its installer needs an administrator, and jobs run as a standard user. uv is on the PATH: `uv python install`, or `astral-sh/setup-uv` with `python-version` | not tested yet |
-| Node | `actions/setup-node` | `actions/setup-node` (Node.js 22 is there already) | not tested yet |
-| Go | `actions/setup-go` | `actions/setup-go` | not tested yet |
-| Java | `actions/setup-java` and `gradle/actions/setup-gradle`. No Maven: a Maven project builds with its wrapper (`mvnw`) | as on Linux | not tested yet |
-| .NET | `actions/setup-dotnet` | `actions/setup-dotnet` | not tested yet |
-| Rust | rustup, then `rustup toolchain install` | rustup, with the GNU toolchain as its default. An MSVC toolchain doesn't build: a sandbox has no Visual Studio linker | not tested yet: the base VM has no rustup |
+| Python | `actions/setup-python` | **`setup-python` fails**: its installer needs an administrator, and jobs run as a standard user. uv is on the PATH: `uv python install`, or `astral-sh/setup-uv` with `python-version` | `actions/setup-python` |
+| Node | `actions/setup-node` | `actions/setup-node` (Node.js 22 is there already) | `actions/setup-node` |
+| Go | `actions/setup-go` | `actions/setup-go` | `actions/setup-go` |
+| Java | `actions/setup-java` and `gradle/actions/setup-gradle`. No Maven: a Maven project builds with its wrapper (`mvnw`) | as on Linux | as on Linux |
+| .NET | `actions/setup-dotnet` | `actions/setup-dotnet` | `actions/setup-dotnet` |
+| Rust | rustup, then `rustup toolchain install` | rustup, with the GNU toolchain as its default. An MSVC toolchain doesn't build: a sandbox has no Visual Studio linker | **fails**: the base VM has no rustup, which GitHub's macOS runners have |
 
 Setup takes longer than on GitHub's runners, whose images already hold the toolchains: 8 to 36 s more on runshed,
 while whole jobs came out about even. Downloading during the job is fast enough that runshed builds no languages
