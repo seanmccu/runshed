@@ -51,6 +51,8 @@ BLOCKED = _public.PRIVATE
 PULL_SECONDS = 6 * 3600   # tens of GB
 BUILD_SECONDS = 1800
 BOOT_SECONDS = 300
+SHUTDOWN_SECONDS = 180
+SHUTDOWN = "/sbin/shutdown"   # by its path: the guest agent's PATH has no /sbin, and sudo keeps it
 _JIT = re.compile(r"[A-Za-z0-9+/=]+")
 _DONE = ".complete"
 
@@ -275,6 +277,7 @@ class TartMacos:
             if not done.ok or "base ready" not in done.stdout:
                 tail = (done.stderr.strip() or done.stdout.strip())[-600:]
                 raise RunshedError(f"building the macOS base VM failed ({done.returncode}): {tail}")
+            self._shut_down(build)
             self._stop(build)
             self._tart("rename", build, name)
         except BaseException:
@@ -304,15 +307,38 @@ class TartMacos:
             if vm.done.is_set():
                 out = (vm.result.stderr.strip() or vm.result.stdout.strip()) if vm.result else ""
                 raise RunshedError(f"VM {name} stopped while starting: {out[-400:]}")
-            try:
-                answered = self._tart("exec", name, "true", check=False, timeout=30).ok
-            except CommandFailed:   # tart exec waits for the guest agent, and a slow boot outlasts one try
-                answered = False
-            if answered:
+            if self._answers(name, 30):   # tart exec waits for the guest agent, and a slow boot outlasts one try
                 return
             if self._clock() > deadline:
                 raise RunshedError(f"VM {name} didn't answer within {BOOT_SECONDS} s")
             self._sleep(2)
+
+    def _answers(self, name: str, timeout: float) -> bool:
+        """Whether the VM's guest agent runs a command."""
+        try:
+            return self._tart("exec", name, "true", check=False, timeout=timeout).ok
+        except CommandFailed:   # the timeout
+            return False
+
+    def _shut_down(self, name: str) -> None:
+        """Shuts the VM down from inside and waits until it's off, so macOS has written everything to its disk. tart
+        stop doesn't wait for a macOS guest to shut down (Tart 2.42 stopped one in under a second): what was still
+        only in memory is lost, such as build.sh's launchctl disable, and SSH and screen sharing stay on in every
+        job's VM."""
+        try:
+            done = self._tart("exec", name, "sudo", SHUTDOWN, "-h", "now", check=False, timeout=60)
+        except CommandFailed:   # the guest agent stops with the VM, so its answer may never come
+            done = None
+        # The guest agent drops the call as the VM goes down: one that still answers means the command failed
+        if done is not None and not done.ok and self._answers(name, 10):
+            out = (done.stderr.strip() or done.stdout.strip())[-400:]
+            raise RunshedError(f"VM {name} didn't shut down: {out}")
+        vm = self._vms.get(name)
+        deadline = self._clock() + SHUTDOWN_SECONDS
+        while vm is not None and not vm.done.is_set():
+            if self._clock() > deadline:
+                raise RunshedError(f"VM {name} didn't shut down within {SHUTDOWN_SECONDS} s")
+            self._sleep(1)
 
     def boot(self, name: str) -> str:
         m = self._macos

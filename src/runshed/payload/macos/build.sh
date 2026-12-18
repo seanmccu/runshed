@@ -49,6 +49,8 @@ for _ in $(seq 60); do
 done
 [ "$(defaults read "$overrides" com.openssh.sshd)" = 1 ]
 [ "$(defaults read "$overrides" com.apple.screensharing)" = 1 ]
+# Onto the disk now: runshed shuts this VM down next, and a VM cut off before macOS wrote it would keep them on
+sync
 
 cd /
 rm -rf "$work"
