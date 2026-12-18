@@ -399,6 +399,22 @@ from its registry. `runshed test --workflow` runs it on each system served, with
 each one's setup took. Started by hand with `runner: github`, it runs the same jobs on GitHub's hosted runners, to
 compare.
 
+What works where, with the usual setup steps, from that workflow's runs in December 2026 (the timings are in
+[#23](https://github.com/seanmccu/runshed/issues/23)):
+
+| Language | Linux | Windows | macOS |
+|---|---|---|---|
+| Python | `actions/setup-python` | **`setup-python` fails**: its installer needs an administrator, and jobs run as a standard user. uv is on the PATH: `uv python install`, or `astral-sh/setup-uv` with `python-version` | not tested yet |
+| Node | `actions/setup-node` | `actions/setup-node` (Node.js 22 is there already) | not tested yet |
+| Go | `actions/setup-go` | `actions/setup-go` | not tested yet |
+| Java | `actions/setup-java` and `gradle/actions/setup-gradle`. No Maven: a Maven project builds with its wrapper (`mvnw`) | as on Linux | not tested yet |
+| .NET | `actions/setup-dotnet` | `actions/setup-dotnet` | not tested yet |
+| Rust | rustup, then `rustup toolchain install` | rustup, with the GNU toolchain as its default. An MSVC toolchain doesn't build: a sandbox has no Visual Studio linker | not tested yet: the base VM has no rustup |
+
+Setup takes longer than on GitHub's runners, whose images already hold the toolchains: 8 to 36 s more on runshed,
+while whole jobs came out about even. Downloading during the job is fast enough that runshed builds no languages
+into its images.
+
 **Turning the fallback off.** `fallback = false` under a system's table makes its jobs wait for this machine
 instead of going to GitHub's runners (paid minutes) while it's off, so CI waits too. The service writes it to each
 repo it serves as `RUNSHED_<SYSTEM>_FALLBACK` (an organization can set that variable for all its repos instead). A
