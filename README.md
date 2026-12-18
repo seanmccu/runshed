@@ -85,7 +85,8 @@ of a workflow you changed shows a `runshed-<computer>-...` runner in its jobs' l
 <owner/name>` says what's missing for a repo.
 
 What `init` does on each system, and how to run runshed in a VM or a container:
-[setup.md](https://github.com/seanmccu/runshed/blob/main/docs/setup.md). To update: [setup.md](https://github.com/seanmccu/runshed/blob/main/docs/setup.md#updating).
+[setup.md](https://github.com/seanmccu/runshed/blob/main/docs/setup.md). To update: [setup.md](https://github.com/seanmccu/runshed/blob/main/docs/setup.md#updating). Something doesn't work:
+[troubleshooting.md](https://github.com/seanmccu/runshed/blob/main/docs/troubleshooting.md).
 
 ## How it works
 
@@ -168,6 +169,7 @@ checks: [isolation.md](https://github.com/seanmccu/runshed/blob/main/docs/isolat
 | [languages.md](https://github.com/seanmccu/runshed/blob/main/docs/languages.md) | the languages jobs set up, the sites Linux jobs reach for them, and what works where |
 | [configuration.md](https://github.com/seanmccu/runshed/blob/main/docs/configuration.md) | your `config.toml`, every setting, and the heartbeat's pace |
 | [cli.md](https://github.com/seanmccu/runshed/blob/main/docs/cli.md) | every command and switch, exit codes, `--json`, the logs |
+| [troubleshooting.md](https://github.com/seanmccu/runshed/blob/main/docs/troubleshooting.md) | what a `FAIL` or `!!` line means, and what to do |
 | [isolation.md](https://github.com/seanmccu/runshed/blob/main/docs/isolation.md) | what a job can and can't reach on each system, and how `runshed test` checks it |
 | [design.md](https://github.com/seanmccu/runshed/blob/main/docs/design.md) | why it works this way, and the decisions behind it |
 | [CONTRIBUTING.md](https://github.com/seanmccu/runshed/blob/main/CONTRIBUTING.md) | work on runshed |

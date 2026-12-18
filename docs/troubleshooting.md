@@ -1,0 +1,199 @@
+# Troubleshooting
+
+Every command marks what is wrong with `FAIL`, and what may become a problem with `!!`. Most say what to do. Fix the
+first one, then run the same command again: `init` and `setup` go on from where they stopped.
+
+These show what is going on:
+
+```sh
+runshed status                  # the service, its heartbeat, the repos it serves, each system: ready, or why not
+runshed test                    # the settings, each App, the repos and this computer, then a fresh VM on each system
+runshed repo check OWNER/NAME   # what's missing for one repo
+runshed config                  # the settings runshed ends up with, checked
+```
+
+The service's own log is `logs/serve.log` in the home folder ([cli.md](cli.md#logs)): its `WARNING` and `ERROR` lines
+say why a job didn't run here.
+
+## Settings
+
+**"... isn't one of these settings".** A key in your `config.toml`, or a `RUNSHED_*` variable, that runshed doesn't
+read: usually a typing mistake. [configuration.md](configuration.md#settings) lists them.
+
+**"... sets ..., a pin: pins stay in ...".** Versions, images and sha256s can't be set in your `config.toml`: they
+change with a new version of runshed.
+
+**"service.systems: this computer can't run ... jobs".** A Windows PC serves `windows` and `linux`, a Mac `macos`, and a
+Linux computer `linux`.
+
+**"runshed doesn't know which sites '...' downloads from".** A language in `[service] languages` that runshed has no
+sites for: give them as `[languages.<name>] sites` ([languages.md](languages.md#which-sites-linux-jobs-reach)).
+
+## Setup on Windows
+
+**"Windows Sandbox is off. Turning it on needs an elevated terminal".** Run `runshed setup` in a terminal opened with
+Run as administrator, then reboot. `runshed init` asks for the rights itself.
+
+**"Windows Sandbox turned on: reboot".** Reboot, then run `runshed init` (or `setup`) again: it picks up from there.
+
+**"Windows Sandbox is on, but not the version with the wsb command".** Open Windows Sandbox once from the Start menu:
+it updates itself from the Microsoft Store in a minute or two. Close it, then run `runshed setup` again.
+
+**"... has sha256 ..., not the pinned ...".** A download isn't the file runshed was tested with, so it wasn't used. Run
+`setup` again; if it says the same, open an issue.
+
+## Setup for Linux jobs
+
+**"sbx isn't installed".** Install Docker Sandboxes ([setup.md](setup.md#a-linux-computer)), sign in with
+`sbx login`, and run `sbx policy init balanced`. On Windows, to serve Windows jobs only, set
+`[service] systems = ["windows"]`.
+
+**"sbx isn't signed in to Docker".** Run `sbx login`. Docker can end a sign-in, and then Linux jobs go to GitHub's
+runners until you sign in again. On a headless machine, sign in with an access token
+([setup.md](setup.md#a-linux-computer)).
+
+**"sbx's global network policy isn't set up".** Run `sbx policy init balanced`. runshed never sets sbx's global rules.
+
+**"sbx has secrets for every sandbox".** A secret that every sandbox gets would reach CI jobs too, so runshed runs no
+Linux job while there is one. Scope it to its sandbox (`sbx secret set --sandbox <name>`) or remove it, then run
+`runshed setup` again.
+
+**"sbx ... is installed; runshed is tested with ...".** It may work. To be sure, install the version runshed names.
+
+**"there is no KVM (/dev/kvm)".** Turn on virtualization (Intel VT-x or AMD-V) in the computer's firmware settings, or
+nested virtualization when it is a VM ([setup.md](setup.md#in-a-vm)). In a container, give it the device
+([setup.md](setup.md#in-a-container)).
+
+**"this session can't open /dev/kvm", or "you're in the kvm group, but this session started before".** Reboot:
+signing out isn't enough while lingering keeps your services running. Then run `setup` again.
+
+**"runshed serves Linux jobs on x64 computers only".** An Arm computer can't serve Linux jobs yet.
+
+**"building the Linux template failed".** The lines after it say why: often a download that didn't answer. Run
+`setup` again once the network works.
+
+## Setup on a Mac
+
+**"softnet must be owned by root with the setuid bit".** Run the two `sudo` commands it prints (they ask for your
+password), then `runshed setup` again. `runshed init` runs them itself.
+
+**"building the macOS base VM needs about 80 GB free".** Free that much space on the Mac's disk, then run `setup`
+again.
+
+**"VM ... didn't answer within 300 s".** The Mac may have been busy. Run the command again; when it keeps failing,
+open an issue with what it printed.
+
+## The GitHub App and repos
+
+**"no GitHub App on this computer yet".** Run `runshed app`, or `runshed init`. On a computer without a browser:
+[setup.md](setup.md#a-headless-machine).
+
+**"can't open the page on port ...".** Another program uses that port: give `--port` another number, or none for any
+free one.
+
+**"The App was created on GitHub, but taking it over failed".** Delete the App at the address it prints, then run
+`runshed app` again.
+
+**"The key was not stored: check that ... is the App's ID".** The App ID is a number on the App's page, under About,
+and the key has to be one of that App's private keys (a `.pem` file).
+
+**"App ... is installed on ..., not on ..., which owns it".** One App serves one account. Uninstall it from the other
+account, and keep the App private. For an organization's repos, make its own App:
+[setup.md](setup.md#repos-in-an-organization).
+
+**"App ... needs ...: ...".** The App lacks a permission: change it in the App's settings on GitHub, then accept the
+new permissions on its installation.
+
+**"no repos to serve".** Install the App on your private repos, at the address it prints. The service picks a repo up
+within 5 minutes.
+
+**"... is public: runshed never serves it".** Anyone can open a pull request on a public repo, so its jobs never run
+here ([isolation.md](isolation.md)).
+
+**"... isn't in [github] repos".** `[github] repos` narrows the repos this computer serves: add the repo there, or
+empty the list.
+
+**"... turns off repo-level self-hosted runners", or "lets only selected repos have their own self-hosted
+runners".** In the organization's settings, under Actions, Runners, allow them for this repo.
+
+**"... may use only its own account's actions", or "only selected actions".** In the repo's (or its organization's)
+Actions settings, allow `seanmccu/runshed/.github/workflows/pick.yml@*`.
+
+**"no workflow calls the pick job".** Every job runs on GitHub's runners. `runshed repo add <owner/name>` prints what to
+change ([workflows.md](workflows.md#the-pick-job)).
+
+**"... always waits for a self-hosted runner that isn't runshed's".** A job's `runs-on` names a self-hosted runner
+that no runshed machine serves. Take its `runs-on` from the pick job.
+
+**"... is ..., but this computer's ... makes it ...".** Two computers serving the same system have a different
+`fallback` or `heartbeat_seconds`, or one hasn't restarted since a change. Give them the same values and run
+`runshed restart` on each ([setup.md](setup.md#several-computers-per-system)).
+
+## The service
+
+**"not serving ... jobs, which go to GitHub's runners: ...".** That system isn't ready; the reason follows, and one of
+the sections above covers it. The other systems are served.
+
+**"the service didn't start within 30 seconds".** Its log says why: `logs/serve.log` in the home folder, and on a Mac
+also `logs/launchd.log`.
+
+**"systemd doesn't run this computer (as in a container)".** There is no service to start: run `runshed serve` in the
+foreground, as a container's command ([setup.md](setup.md#in-a-container)).
+
+**"lingering is off, so the service runs only while you're signed in".** Run
+`sudo loginctl enable-linger <your user>`, or `runshed setup`, which prints it.
+
+**"Actions runner ... is pinned and ... came out ... days ago".** GitHub stops sending jobs to a runner 63 days after a
+newer release, and the service stops taking them after 61. Update runshed, then run `runshed setup` and
+`runshed restart` ([setup.md](setup.md#updating)).
+
+**"Access is denied" while installing on Windows.** The service still runs from the folder the install replaces:
+[setup.md](setup.md#updating) says how to stop it by hand.
+
+**"the heartbeat: about ... writes an hour".** The heartbeat uses more than half the App's 5,000 calls an hour. Raise
+`[service] heartbeat_seconds` ([configuration.md](configuration.md#the-heartbeats-pace)).
+
+## Jobs
+
+**Jobs go to GitHub's runners while the computer is on.** `runshed status` says whether the service runs and how old
+its heartbeat is. Its log says why it skipped a system or a repo. A system whose VMs kept failing gets no new VM for a
+while (`no new VM for ... s after ... failed in a row`), and has no heartbeat meanwhile.
+
+**Jobs wait and never start.** A system with `fallback = false` waits for its computer while that is off. GitHub
+cancels a job that has waited 24 hours ([workflows.md](workflows.md#turning-the-fallback-off)).
+
+**"can't find this computer's public address".** No job starts until runshed knows the address to block
+([isolation.md](isolation.md#your-public-address)): `1.1.1.1` and `checkip.amazonaws.com` didn't answer. Check this
+computer's internet connection.
+
+**A Python job on Windows fails in `setup-python`.** Its installer needs an administrator, and jobs run as a standard
+user: use uv instead ([languages.md](languages.md#what-works-where)).
+
+**A Linux job can't download something.** Linux jobs reach only what sbx's policy and their languages allow. Add the
+language to `[service] languages`, or its sites ([languages.md](languages.md)).
+
+## `runshed test`
+
+**"the checks didn't run", or "the checks exited ...".** The VM started, but its checks didn't finish. Run `test`
+again; when it keeps failing, open an issue with what it printed.
+
+**A check fails, such as "reached ...".** A VM reached something it must not. Don't serve that system until it is
+fixed, and report it privately ([SECURITY.md](../SECURITY.md)).
+
+**"... answers from here on none of the ports tried, so the check ... proves less" (or "proves nothing").** Nothing
+answered on your public address or gateway, even from this computer, so the VM had nothing to try. It isn't a
+failure: your router has no NAT loopback, or nothing listens there.
+
+**Windows: a fresh VM didn't boot.** Windows Sandbox runs one sandbox at a time: `test` fails while a Windows job runs,
+while `[windows] warm = 1` keeps one started, or while you have one open. Look at `runshed status` first.
+
+**"--workflow needs [github] probe_repo".** Set it to a private repo with copies of `examples/runshed-probe.yml` and
+`examples/runshed-languages.yml` ([languages.md](languages.md#checking-them)).
+
+**"the probe passed on ..., not on this computer".** GitHub gave the job to another computer that serves the same
+system. Run the test again.
+
+## Still stuck
+
+[Open an issue](https://github.com/seanmccu/runshed/issues) with what the command printed and `runshed --version`.
+Neither prints a key, but they show your computer's name, your repos' names and your public address: take those out.

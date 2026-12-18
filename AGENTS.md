@@ -54,7 +54,8 @@ Update them when a change makes them wrong or incomplete, in the same change. Ch
 
 - `docs/cli.md`, and the README, for any command or switch you touched (and its `--help`)
 - `docs/configuration.md` and the comments in the defaults, for a setting; `docs/languages.md` for the languages
-- `docs/setup.md`, when `setup` or `init` does something else, or for a new system or way to run
+- `docs/setup.md`, when `setup` or `init` does something else, or for a new system or way to run, and
+  `docs/troubleshooting.md` when a command can stop on something new
 - `docs/workflows.md`, for the pick workflow and what a served repo needs
 - `docs/isolation.md`, and `docs/design.md`, when the change affects what a job can reach
 - `docs/project-structure.md` for new or moved files, `docs/testing.md` for CI and the tests, `docs/releasing.md` for
