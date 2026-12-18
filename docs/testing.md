@@ -1,0 +1,49 @@
+# Testing
+
+What CI checks, the same checks on your computer, and what only a real VM can test. Paths start at the top of the
+repo.
+
+## CI
+
+CI is one workflow (`.github/workflows/ci.yml`), run on every pull request, into `main` or any other branch, and on
+every push to `main` and `feature/**` branches (which collect several pull requests to test together). It never
+starts a VM, so it checks everything around one:
+
+| Job | What it checks |
+|---|---|
+| Python (each system) | on Linux, Windows and macOS with Python 3.12, and on Linux with the newest Python too, with the tools `uv.lock` pins: ruff, mypy (strict), pytest, and `tests/check_repo.py` (the rules in `AGENTS.md` a script can check, listed at its top). On Linux with 3.12, `pytest --cov` fails below the coverage floor in `pyproject.toml`, and `runshed pin --checksums --dry-run` checks each pinned tool's sha256 against its version. On Windows, the payload's `.ps1` files must parse in Windows PowerShell 5.1. Then the package is built as a wheel, installed outside the checkout, and `runshed config` runs |
+| Pick workflow, and its outputs | `pick.yml` called as a repo calls it, with variables that give each system a different answer, and the outputs checked. Each case, and the pull request's comment, is in `tests/test_pick.py` with a fake `gh` |
+| Scripts | shellcheck (the version the Linux template gets) on the Linux and macOS payload and the example container's script, and actionlint on the workflows and `examples/runshed-languages.yml` |
+| Linux template build | `payload/linux/build.sh`, run as `runshed setup` runs it, in a container of the pinned base image with the pinned runner, shellcheck and rustup, then what a job gets checked as the user it runs as |
+| Example container build | `examples/container` built with `docker compose build`, and the runshed, sbx and user in it checked |
+| Secret scan | gitleaks over the whole history |
+| runshed: all checks | passes only when every other job passed or was skipped: the one check `main`'s ruleset requires, so a new job goes in its `needs` |
+
+**Where it runs:** on GitHub's runners, never on runshed's own, so a broken runner can't block its own fix. Each job
+has a token that can only read the repo, and no secrets.
+
+## On your computer
+
+The same checks from a checkout, from the top folder:
+
+```sh
+uv sync
+uv run ruff check
+uv run mypy
+uv run pytest                # in parallel, one worker per CPU (-n 0: one at a time); --cov for coverage
+uv run python tests/check_repo.py
+```
+
+The tests use fakes for programs and HTTP (`tests/fakes.py`): they never reach GitHub or start a VM.
+
+## On the machines
+
+CI never starts a VM, and the tests use fakes. So a change to what happens in or around a VM is tested on the
+maintainer's machines, with `runshed test` (a fresh VM on each system, checked against [isolation.md](isolation.md))
+or `runshed test --workflow` (also a real job, through GitHub). The result goes in the pull request.
+[test-on-machines](../.agents/skills/test-on-machines/SKILL.md) has the steps: which test a change needs, on which
+system, and how to test as the installed service.
+
+The checks a VM runs are in `src/runshed/payload/<system>/probe.*`, and the same checks in a job are in
+`examples/runshed-probe.yml`: a change to one goes into the other. `--workflow` runs the copy in the probe repo
+(`[github] probe_repo`), and `examples/runshed-languages.yml` after it.
