@@ -78,6 +78,11 @@ computer's `kvm` group, with Docker's default seccomp and AppArmor, no added cap
 supports no container that needs `--privileged`, since a job that broke out of its microVM could then get root on
 the computer. A container has no systemd, which runshed tells by systemd's own check (`/run/systemd/system`): there
 it has no service, and `runshed serve` runs in the foreground as the container's command, logging to standard output.
+The example container (`examples/container`) is built from the user's clone, so its runshed and pins are that
+release's: no image is published yet. Its sbx is the version the defaults pin, from its Ubuntu package, checked
+against a sha256 the defaults also pin (`runshed pin` keeps the two in step); its Ubuntu packages come from Ubuntu's
+snapshot of the base image's date, so a build is reproducible. Each start runs `runshed setup` before `serve`, so a
+rebuilt image builds its template without a step of the user's.
 Each machine serves the systems its platform can (`[service] systems` overrides it), and a job picks its system by
 its labels, `[self-hosted, runshed-<system>]`.
 
@@ -273,7 +278,9 @@ so a new runner leaves 49 days to update. Nothing updated the pins but someone r
   sha256 against its version, so the PR can't pass without it.
 - **Images:** sbx's daily builds have dated tags, so Renovate follows the tag (in the comment above the image) and
   the 14 days hold. The macOS image has only `latest`; a digest has no release date, so Renovate offers it monthly
-  without the wait. `runshed pin` still waits 14 days for it.
+  without the wait. `runshed pin` still waits 14 days for it. The example container's Ubuntu has dated tags too
+  (`noble-<yyyymmdd>`); its package snapshot's date follows the tag by hand, which `tests/check_repo.py` checks, and
+  its uv image moves with CI's uv.
 - **Not a scheduled workflow running `pin`,** the first version of this change: a pull request opened with
   `GITHUB_TOKEN` starts no CI, it needed a repo setting that lets Actions open PRs, and it was a second way to do what
   Renovate does.
