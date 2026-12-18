@@ -101,7 +101,8 @@ jobs:
           gradle-version: "8.14.3"
           cache-disabled: true
       - name: Is Maven there
-        run: mvn --version || echo "no Maven: only a project with the Maven wrapper (mvnw) builds with it here"
+        run: |
+          mvn --version || echo "no Maven: only a project with the Maven wrapper (mvnw) builds with it here"
       - name: Build
         run: |
           mkdir app && cd app
