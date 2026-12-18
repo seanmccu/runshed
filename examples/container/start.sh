@@ -9,14 +9,7 @@
 set -u
 serve=
 stopping=
-# shellcheck disable=SC2317  # the trap below calls it
-forward() {
-    stopping=1
-    if [ -n "$serve" ]; then
-        kill -TERM "$serve" 2>/dev/null
-    fi
-}
-trap forward TERM INT
+trap 'stopping=1; [ -z "$serve" ] || kill -TERM "$serve" 2>/dev/null' TERM INT
 
 if ! runshed setup; then
     echo "runshed-start: runshed setup failed (above), so Linux jobs go to GitHub's runners until it's fixed;" \
