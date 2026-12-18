@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Features
+  - The docs have a page for each subject, and a troubleshooting page ([#123](https://github.com/seanmccu/runshed/pull/123))
   - Linux jobs can set up the languages in `[service] languages`, a new setting ([#118](https://github.com/seanmccu/runshed/pull/118))
   - Windows and Linux jobs get rustup 1.29.3, as on GitHub's runners ([#118](https://github.com/seanmccu/runshed/pull/118))
   - `runshed test --workflow` also runs a job for each language ([#118](https://github.com/seanmccu/runshed/pull/118))
