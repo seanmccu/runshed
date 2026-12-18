@@ -5,9 +5,13 @@ with Docker inside), where payload/linux/build.sh adds the runner and what GitHu
 image lacks; sbx template save keeps it. Each job's sandbox is made from it in about 5 seconds, with no host folder.
 
 Its network is sbx's policy, enforced outside the VM: what sbx's global rules allow (GitHub, package registries),
-nothing else, so never the host, the home network or the tailnet. That's why the job may run as a user with sudo, as on
-GitHub's runners. runshed adds no rule of its own. A secret set for every sandbox would reach jobs, so Linux jobs
-don't run while one exists.
+nothing else. sbx's proxy connects an allowed name to wherever it resolves, a private address or the host's own
+localhost too, so each job's sandbox also gets a deny rule, scoped to it, for the private ranges and this computer's
+public address (PRIVATE): never the host, the home network or the tailnet, whatever a name leads to. A deny wins over
+an allow, and sbx deletes the rules with the sandbox. runshed never adds a rule for every sandbox: it would reach any
+other sandbox on the computer, an agent's too. Since the policy holds outside the VM, the job may run as a user with
+sudo, as on GitHub's runners. A secret set for every sandbox would reach jobs, so Linux jobs don't run while one
+exists.
 
 sbx stops a sandbox once nothing is attached to it, so the runner runs attached (sbx exec) until its job is done.
 
@@ -44,6 +48,10 @@ NO_POLICY = ("sbx's global network policy isn't set up: run sbx policy init bala
              "GitHub, package registries; runshed never sets sbx's rules)")
 NOT_SIGNED_IN = "sbx isn't signed in to Docker: run sbx login (its sign-in can end)"
 X64 = ("x86_64", "amd64")   # the runner's pin is the x64 build
+# What a job's sandbox is denied, whatever name leads there: the private ranges, and IPv6's loopback, unique local
+# and link-local ones. Not IPv4-mapped addresses (::ffff:0:0/96): sbx then refuses every connection.
+PRIVATE = (*_public.PRIVATE, "::1/128", "fc00::/7", "fe80::/10")
+RULE_SECONDS = 60
 KVM = Path("/dev/kvm")
 
 
@@ -114,10 +122,12 @@ class LinuxHost:
 class SbxLinux:
     system = System.LINUX
 
-    def __init__(self, runner: Runner, linux: LinuxSettings, host: LinuxHost | None = None) -> None:
+    def __init__(self, runner: Runner, linux: LinuxSettings, host: LinuxHost | None = None,
+                 public: _public.Lookup = _public.missing) -> None:
         self._runner = runner
         self._linux = linux
         self.host = host   # a Linux computer's checks; None on Windows
+        self._public = public
 
     def _sbx(self, *args: str, timeout: float = 120, check: bool = True, input: str | None = None) -> Completed:
         return self._runner.run(["sbx", *args], timeout=timeout, check=check, input=input)
@@ -224,8 +234,18 @@ class SbxLinux:
     # ---- each job ----
 
     def boot(self, name: str) -> str:
+        """A sandbox from the template, denied the private ranges and this computer's public address (looked up now,
+        before the sandbox: no address, no job)."""
+        denied = (*PRIVATE, *(f"{address}/32" for address in self._public()))
         self._sbx("create", "--name", name, "--no-progress", "-t", REGISTRY + self.template,
                   "--cpus", str(self._linux.cpus), "--memory", f"{self._linux.memory_mb}m", "shell", timeout=300)
+        try:
+            self._sbx("policy", "deny", "network", "--sandbox", name, ",".join(denied), timeout=RULE_SECONDS)
+        except RunshedError as e:
+            self.destroy(name)
+            why = e.output.strip()[:200] if isinstance(e, CommandFailed) else str(e)
+            raise RunshedError(f"sandbox {name}: denying it the private addresses failed, so it was deleted: "
+                               f"{why}") from e
         return name
 
     def run(self, handle: str, jit_config: str, timeout: float) -> int:
@@ -242,9 +262,12 @@ class SbxLinux:
         """runshed test's checks in the sandbox, as the user a job runs as. public: this computer's public address's
         ports that answered from it (address:port), which the checks try too: sbx's policy allows names, not
         addresses, so it should refuse them. gateway: this computer's default gateway's ports that answered from it
-        (address:port, _gateway), which the checks try too: the router, or the computer under a VM."""
+        (address:port, _gateway), which the checks try too: the router, or the computer under a VM. The sandbox
+        also gets localhost allowed on port, for this check only: the proxy, on this computer, would connect it to
+        runshed test's listener, which the deny boot added must still refuse."""
         if any(not _public.TARGET.fullmatch(target) for target in (*public, *gateway)):
             raise RunshedError(f"not address:port: {', '.join((*public, *gateway))}")
+        self._sbx("policy", "allow", "network", "--sandbox", handle, f"localhost:{port}", timeout=RULE_SECONDS)
         try:
             done = self._sbx("exec", "-i", handle, "bash", "-s", "--", str(port), ",".join(public), ",".join(gateway),
                              input=probe_script(), check=False, timeout=timeout)

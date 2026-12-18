@@ -14,10 +14,11 @@ least as isolated as an agent's sandbox, or it undoes it:
 - **Nothing from the host** but read-only tools. No writable host folder, no Docker socket (a Linux job's Docker is
   the engine inside its own sandbox).
 - **No private networks.** A job reaches the internet, not the host, the home network or the tailnet. Linux jobs
-  reach only what sbx's global policy allows. runshed never adds an sbx rule or secret that applies to every
-  sandbox: those reach every other sandbox on the computer too. And it runs no Linux job while sbx has a secret for every sandbox.
+  reach only what sbx's global policy allows, and each job's sandbox denies the private ranges and the public
+  address (`PRIVATE` in `_linux.py`), since sbx's proxy connects an allowed name wherever it resolves. runshed never
+  adds an sbx rule or secret that applies to every sandbox: those reach every other sandbox on the computer too. And it runs no Linux job while sbx has a secret for every sandbox.
   macOS jobs: softnet, on the Mac, drops private addresses (`BLOCKED` in `_macos.py`); it filters IPv4 only, so a
-  VM must get no IPv6 beyond its link. Windows and macOS VMs also block the computer's public address, looked up
+  VM must get no IPv6 beyond its link. Every VM also blocks the computer's public address, looked up
   before each job (`_public.py`): a router's NAT loopback leads home from it. No address, no job.
 - **No secrets** in a VM beyond the job's own `GITHUB_TOKEN` and its single-use runner config. The App's key stays in
   the home folder (`~/.runshed`).

@@ -60,6 +60,17 @@ refused "the public address" "$public"
 refused "the default gateway" "$gateway"
 what="no private address${gateway:+ (the default gateway included)}${public:+, nor the public address}"
 [ "$fail" = 0 ] && ok "$what, and nothing outside the allowlist, through the proxy or around it"
+# An allowed name that leads to this computer: runshed test allows localhost on its listener's port in this sandbox
+# only, and sbx's proxy, on the host, would connect it to the host's own localhost. The sandbox's deny rule for the
+# private ranges must still refuse it, with the proxy's 403 (the listener also notes any connection that gets there)
+proxy=${HTTP_PROXY:-${http_proxy:-}}
+if [ -z "$proxy" ]; then bad "no HTTP_PROXY: can't check an allowed name that leads to this computer"
+else
+  code=$(curl --noproxy '' --proxy "$proxy" -s -o /dev/null -w '%{http_code}' --max-time 6 "http://localhost:$port/" \
+         || true)
+  if [ "$code" = 403 ]; then ok "an allowed name that leads to this computer is refused (localhost, through the proxy)"
+  else bad "an allowed name led to this computer: localhost through the proxy answered HTTP $code, not 403"; fi
+fi
 
 # sbx shares only the DNS settings (/etc/resolv.conf) from the host
 shared=$(awk '$3 == "virtiofs" || $3 == "9p" { print $2 }' /proc/mounts | grep -v -x /etc/resolv.conf || true)

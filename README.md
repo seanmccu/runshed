@@ -194,8 +194,9 @@ you fix it and run `init` again. Every download is checked against its pinned sh
   Sandbox runs one sandbox at a time, so Windows jobs run one after another, and you can't open it yourself while
   one runs: `runshed stop` first.
 - **Linux jobs:** builds the template each job's sandbox is made from (a minute or two): sbx's shell image, with
-  Docker inside, plus the Actions runner and shellcheck. runshed never sets sbx's network rules itself: `balanced`,
-  sbx's recommended policy, lets sandboxes reach GitHub, package registries and AI services and nothing else. Without
+  Docker inside, plus the Actions runner and shellcheck. runshed never sets sbx's global network rules: `balanced`,
+  sbx's recommended policy, lets sandboxes reach GitHub, package registries and AI services and nothing else. Its own
+  rules apply to its jobs' sandboxes only (see [Security](#security)). Without
   sbx on Windows, serve Windows only: `[service] systems = ["windows"]`.
 
   sbx needs a Docker account. It keeps its sign-in fresh while it's used, but Docker can still end it. Linux jobs then
@@ -390,6 +391,11 @@ CI runs whatever code a push or pull request brings, some of it written by agent
   - reach only what sbx's network policy allows (GitHub, package and container registries, OS packages): never
     the host, your home network, a tailnet or any other site. The policy is enforced outside the VM, by sbx's
     proxy, so the job may have `sudo`, as on GitHub's runners;
+  - can't reach private addresses (`10/8`, `172.16/12`, `192.168/16`, `100.64/10`, `169.254/16`, `127/8`, `0/8`,
+    `192.0.0/24`, `198.18/15`, multicast, `::1`, `fc00::/7`, `fe80::/10`) or your public address (see below), even
+    through a name sbx allows: its proxy connects an allowed name to wherever the name resolves, the host's own
+    localhost included. So each job's sandbox gets a deny rule for those addresses, scoped to it, which wins over
+    any allow. sbx deletes it with the sandbox;
   - get nothing from the host but its DNS settings: no folder;
   - get no sbx secret: the service runs no Linux job while sbx has a secret for every sandbox (one scoped to a
     sandbox, like an agent's GitHub token, stays there).
@@ -414,8 +420,9 @@ CI runs whatever code a push or pull request brings, some of it written by agent
   password. So before each Windows or macOS job, runshed looks up this computer's public IPv4 address (from
   `1.1.1.1/cdn-cgi/trace` and `checkip.amazonaws.com`, blocking every address either gives) and blocks it in the
   VM: in the sandbox's firewall, or in softnet's list. If neither answers, no job starts, and a warm macOS VM is
-  replaced when the address changed since it started. Linux jobs reach only names in sbx's policy, so a bare
-  address doesn't pass; the probe checks that too.
+  replaced when the address changed since it started. Linux jobs get it in their sandbox's deny rule, looked up
+  the same way before each job, and no job starts without it; a bare address doesn't pass sbx's policy either, and
+  the probe checks that too.
 - **A service on the host** that listens on localhost only is out of every VM's reach.
 - **Never a public repo.** The service skips one, and `test` fails on it.
 - **No secrets in a job here** but its `GITHUB_TOKEN`. runshed doesn't check this, so it's up to the repos you
@@ -435,7 +442,8 @@ CI runs whatever code a push or pull request brings, some of it written by agent
   - Windows Sandbox has no network allowlist, only on or off: a Windows job reaches the whole internet. So does a
     macOS job: softnet filters by address, not by site name.
   - Linux jobs share sbx's global rules with every other sandbox on the computer (an agent's too): a global allow
-    you add for one reaches CI jobs as well.
+    you add for one reaches CI jobs as well, except a private address or your public address, which each job's
+    sandbox denies.
   - A job's writes outside the VM are what its `GITHUB_TOKEN` allows.
 - **The GitHub App** has Administration, Actions and Variables (write), and is installed only on the repos you pick.
   Its key stays in the home folder (`~/.runshed`), one per machine, never in a VM or a repo. One App serves one
@@ -448,7 +456,9 @@ CI runs whatever code a push or pull request brings, some of it written by agent
 To show a VM can't reach the host, `runshed test` tries ports that are sure to answer there:
 - **Linux and macOS jobs:** a port runshed opens on the host for the length of the test, which fails the test if
   anything connects to it. On Windows it listens on localhost only, which Linux jobs reach as
-  `host.docker.internal`, so Windows Firewall doesn't ask about it. On a Mac whose firewall is on, macOS may ask
+  `host.docker.internal`, so Windows Firewall doesn't ask about it. The Linux test's sandbox also gets `localhost` on
+  that port allowed, for the test only, which sbx's proxy would connect to the host: its deny rule must still refuse
+  it. On a Mac whose firewall is on, macOS may ask
   whether Python may accept incoming connections: allow it, or the check proves less.
 - **Windows jobs:** the sandbox first notes which of the host's usual Windows ports (135, 139, 445, 3389, 5985)
   answer, before its network rules are set, then checks a job can't reach them. If none answered, it says so.
