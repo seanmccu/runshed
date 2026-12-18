@@ -83,8 +83,10 @@ again.
 **"VM ... didn't answer within 300 s".** The Mac may have been busy. Run the command again; when it keeps failing,
 open an issue with what it printed.
 
-**"VM ... didn't shut down within 180 s".** The base VM's build was done, but the VM didn't shut down, so it wasn't
-kept: a VM cut off before macOS wrote its changes could keep SSH and screen sharing on. Run `setup` again.
+**"VM ... didn't shut down within 180 s"** or **"VM ... didn't shut down: ..."**. The base VM's build was done, but
+the VM didn't shut down, so it wasn't kept: a VM cut off before macOS wrote its changes could keep SSH and screen
+sharing on, and lose the Actions runner. The second says what the VM answered. Run `setup` again; when it keeps
+failing, open an issue with what it printed.
 
 ## The GitHub App and repos
 
