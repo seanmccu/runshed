@@ -6,7 +6,7 @@ description: Test a change to runshed in real VMs with runshed test or runshed t
 # Test on a real machine
 
 CI never starts a VM, and the tests use fakes. So a change to what happens in or around a VM is tested on the
-maintainer's machines. [Security](../../../README.md#security) says what a VM must not reach, which is what `runshed test`
+maintainer's machines. [Isolation](../../../docs/isolation.md) says what a VM must not reach, which is what `runshed test`
 checks. Run every command from the top of the repo.
 
 ## 1. Which test, on which system

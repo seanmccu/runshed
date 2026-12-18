@@ -31,7 +31,7 @@ as the public interface. Run every command from the top of the repo.
    - what changed in the public interface, or that nothing did;
    - what was tested, on which systems, and what still has to be tested before the tag;
    - what is left after the merge: the tag `v<version>` on `main`, `publish.yml` run by hand on that tag, the GitHub
-     release, and what to run on each machine. [Updating](../../../README.md#updating) has the commands, but
+     release, and what to run on each machine. [Updating](../../../docs/setup.md#updating) has the commands, but
      `uv tool upgrade` stays on a build that was installed from a commit: there it's
      `uv tool install --force --refresh runshed`. Say which systems `runshed setup` builds something new for: those
      whose pins or payload changed.

@@ -1,5 +1,5 @@
-"""tests/check_repo.py's checks of the agent skills and their pointers (each way they can fail, and --fix), and of
-the example container's pins."""
+"""tests/check_repo.py's checks of the agent skills and their pointers (each way they can fail, and --fix), of
+the example container's pins, and of the links between the docs."""
 
 from __future__ import annotations
 
@@ -109,3 +109,32 @@ def test_a_pointers_own_settings_are_allowed_and_kept(tmp_path: Path) -> None:
     assert len(check.skill_problems(tmp_path)) == 1
     assert check.fix_pointers(tmp_path) == [".claude/skills/do-it/SKILL.md"]
     assert pointer.read_text(encoding="utf-8") == own.replace("Do it.", "Do it all.")
+
+
+def test_the_docs_pass_as_they_are() -> None:
+    assert check.doc_problems(check.ROOT) == []
+
+
+def _docs(root: Path, readme: str, page: str = "# Setup\n\n## What `setup` does\n") -> None:
+    (root / "docs").mkdir()
+    (root / "docs" / "setup.md").write_text(page, encoding="utf-8")
+    (root / "README.md").write_text(readme, encoding="utf-8")
+
+
+def test_a_link_needs_its_file_and_heading(tmp_path: Path) -> None:
+    _docs(tmp_path, f"[a]({check.GITHUB}docs/setup.md#what-setup-does)\n[b]({check.GITHUB}docs/setup.md#gone)\n"
+                    f"[c]({check.GITHUB}docs/gone.md)\n")
+    assert check.doc_problems(tmp_path) == [
+        "README.md:2: links to #gone, which setup.md has no heading for",
+        "README.md:3: links to docs/gone.md, which doesn't exist"]
+
+
+def test_the_readme_links_by_full_address_and_the_pages_relatively(tmp_path: Path) -> None:
+    _docs(tmp_path, "[a](docs/setup.md)\n", "# Setup\n\n[back](../README.md) [here](#setup)\n")
+    assert check.doc_problems(tmp_path) == [
+        f"README.md:1: links to docs/setup.md, which is broken on PyPI: use {check.GITHUB}docs/setup.md"]
+
+
+def test_a_page_nothing_links_to_fails(tmp_path: Path) -> None:
+    _docs(tmp_path, "# runshed\n")
+    assert check.doc_problems(tmp_path) == ["docs/setup.md: neither README.md nor CONTRIBUTING.md links to it"]

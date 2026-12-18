@@ -27,7 +27,7 @@ least as isolated as an agent's sandbox, or it undoes it:
 - **Never a public repo.** Anyone can open a pull request there. The service skips public repos, and `test` fails on
   one.
 
-Loosening any of these needs the maintainer's OK, said in the commit and the README.
+Loosening any of these needs the maintainer's OK, said in the commit and in `docs/isolation.md`.
 
 ## Keep it reproducible
 
@@ -46,7 +46,8 @@ Loosening any of these needs the maintainer's OK, said in the commit and the REA
 ## Code
 
 - Python 3.12+, typed (mypy strict), standard library plus `cryptography`. The commands are the public interface; the
-  Python API is internal. A change to a command, a switch or `--json` output is called out in the PR and the README.
+  Python API is internal. A change to a command, a switch or `--json` output is called out in the PR and in
+  `docs/cli.md`.
 - Only `cli.py` prints, reads the terminal or exits. Programs and HTTP go through the `Runner` and `Http` a class is
   given, so tests pass fakes. Tests never reach GitHub or start a VM.
 - Each system is a `Backend` (`src/runshed/_fleet.py`): ready, boot, run, probe, destroy. Its module

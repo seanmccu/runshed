@@ -1,7 +1,7 @@
-# runshed in a container, serving Linux jobs (README, "In a container"). In this folder:
+# runshed in a container, serving Linux jobs (docs/setup.md, "In a container"). In this folder:
 #   echo "KVM_GID=$(getent group kvm | cut -d: -f3)" > .env
 #   docker compose build
-# then sign sbx in and store the GitHub App as the README says, and docker compose up -d.
+# then sign sbx in and store the GitHub App as docs/setup.md says, and docker compose up -d.
 services:
   runshed:
     build:

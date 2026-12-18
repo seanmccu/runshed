@@ -24,9 +24,9 @@ def test_manifest_asks_only_for_what_the_service_needs() -> None:
     assert m["public"] is False and m["default_events"] == [] and m["hook_attributes"]["active"] is False
 
 
-def test_the_readmes_links_fill_in_what_the_manifest_asks_for() -> None:
-    readme = (Path(__file__).parents[1] / "README.md").read_text(encoding="utf-8")
-    links = re.findall(r"https://github\.com/\S*settings/apps/new\?[^\s)]+", readme)
+def test_the_setup_pages_links_fill_in_what_the_manifest_asks_for() -> None:
+    page = (Path(__file__).parents[1] / "docs" / "setup.md").read_text(encoding="utf-8")
+    links = re.findall(r"https://github\.com/\S*settings/apps/new\?[^\s)]+", page)
     assert [link.split("?")[0] for link in links] == [_github.new_app_url(), _github.new_app_url("ORGANIZATION")]
     manifest = _github.manifest("runshed", "http://127.0.0.1:1/created")
     for link in links:

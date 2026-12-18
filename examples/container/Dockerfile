@@ -1,5 +1,5 @@
 # runshed in a container, serving Linux jobs: each job still gets its own single-use sbx microVM, which sbx starts
-# in here. Built from the clone it's in: docker compose build, in this folder (README, "In a container").
+# in here. Built from the clone it's in: docker compose build, in this folder (docs/setup.md, "In a container").
 
 # The base image by tag and digest. Its date is also the date of the Ubuntu packages (SNAPSHOT below), which
 # tests/check_repo.py checks.

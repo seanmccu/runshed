@@ -1,0 +1,67 @@
+# Configuration
+
+runshed works without any settings of yours. To change something, put it in your own `config.toml`.
+
+## The home folder
+
+`~/.runshed` (`%USERPROFILE%\.runshed` on Windows), or the folder `RUNSHED_HOME` names. It holds your `config.toml`,
+the App's key (a file only you can read, not in a keychain), this computer's ID, the tools, the VMs, and the
+service's state and log.
+
+## config.toml
+
+Your settings go in `config.toml` in the home folder, read on top of the defaults a key at a time, so it needs only
+what you change. Keep it where you like (a settings repo, say) and copy it in; run `runshed restart` after a change.
+
+```toml
+[linux]
+max = 3
+```
+
+- `--config FILE` or `RUNSHED_CONFIG` reads another file instead.
+- One setting can also come from a variable, `RUNSHED_<TABLE>_<KEY>` (`RUNSHED_LINUX_MAX=4`; a list's items separated
+  by spaces), for that command only.
+- A key nothing reads, a string where the defaults have a list, or an unknown `RUNSHED_*` variable is an error, so a
+  typing mistake can't go unnoticed. `runshed config` shows the settings it ends up with, and which files it read.
+- **Pins can't be changed there:** each `version`, `image` and `sha256` stays in the defaults. They change with a new
+  version of runshed.
+
+**The defaults** are [config.toml](../src/runshed/defaults/config.toml) in the package, with a comment for each
+setting that says what it does and what to run after a change.
+
+## Settings
+
+| Setting | Default | What |
+|---|---|---|
+| `[github] repos` | empty: all | narrows the private repos the App is installed on to these, for a computer that should serve only some |
+| `[github] probe_repo` | empty | where the probe workflow and the languages workflow are, for `test --workflow` |
+| `[github] app_name` | runshed | the name `app` offers for a new App |
+| `[service] systems` | empty: all it can | the systems this computer serves (`windows`, `linux` on Windows; `macos` on a Mac; `linux` on Linux) |
+| `[service] poll_seconds` | 15 | how often it looks for queued jobs |
+| `[service] heartbeat_seconds` | 60 | how often it writes the heartbeat ([below](#the-heartbeats-pace)) |
+| `[service] job_timeout_minutes` | 120 | a longer job's VM is deleted |
+| `[service] idle_minutes` | 10 | a runner without a job for this long is deleted |
+| `[service] languages` | python, node, go, java, dotnet, rust | the languages jobs set up; Linux jobs get their sites allowed ([languages.md](languages.md)) |
+| `[languages.<name>] sites` | each language's (the defaults) | where a language's setup action and packages come from |
+| `[windows]`, `[linux]`, `[macos] fallback` | true | while this computer is off, the system's jobs go to GitHub's runners; `false`: they wait for it ([workflows.md](workflows.md#turning-the-fallback-off)) |
+| `[windows] warm` | 0 | 1 keeps the sandbox started before a job comes (a few seconds faster; holds its memory) |
+| `[windows] memory_mb` | 4096 | memory per sandbox |
+| `[windows] dns` | 1.1.1.1, 8.8.8.8 | the DNS servers jobs use |
+| `[linux] max` | 2 | Linux sandboxes at once |
+| `[linux] warm` | 0 | Linux sandboxes kept started before a job comes (a new one takes about 5 s) |
+| `[linux] memory_mb`, `cpus` | 8192, 4 | the most memory a Linux sandbox may use, and its CPUs |
+| `[macos] max` | 1 | macOS VMs at once (Apple allows 2) |
+| `[macos] warm` | 0 | macOS VMs kept started before a job comes (about 30 s faster; holds their memory) |
+| `[macos] memory_mb`, `cpus` | 8192, 4 | memory and CPUs per macOS VM |
+| `[macos] dns` | 1.1.1.1, 8.8.8.8 | the DNS servers jobs use |
+
+## The heartbeat's pace
+
+Each heartbeat is a call per repo and system, and the App's limit of 5,000 calls an hour (each App's, for an
+organization's repos) is shared by all your machines: at 60 seconds, 4 repos and 2 systems take about 480 an hour;
+20 repos, 2,400. A heartbeat 3 times as old counts as off, so after a crash or a lost network, jobs go to GitHub's
+runners within 3 heartbeats. A slower heartbeat makes fewer calls and notices a crash later: at 120 seconds, the limit
+fits about 50 repos.
+
+Your workflows don't change: the service writes the stale limit to each repo as `RUNSHED_<SYSTEM>_STALE_SECONDS`.
+`runshed test` says how many calls the heartbeat takes, and warns past half the limit.
