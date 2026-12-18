@@ -13,7 +13,7 @@ from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, TextIO
 
 from . import _gateway, _github, _linux, _macos, _pin, _power, _public, _repos, _service, _tools, _windows
 from ._errors import GitHubError, NotRunning, RunshedError, SettingsError
@@ -38,6 +38,8 @@ STATE_SECONDS = 10   # how often a long pass over the repos rewrites the service
 VM_CHECK_SECONDS = 600   # the checks in a fresh VM (booting it has its own limit)
 _LEVELS = {"info": 20, "warn": 30, "error": 40}
 ID_FILE = "id"   # in the home folder: computer_id
+NO_SYSTEMD = ("systemd doesn't run this computer (as in a container), so runshed has no service here: run runshed "
+              "serve in the foreground, as the container's command")
 
 
 def host_name(node: str | None = None) -> str:
@@ -128,8 +130,15 @@ class Runshed:
     def macos(self) -> TartMacos:
         return TartMacos(self._runner, self.data_dir, self.settings.macos, public=self.public, sleep=self._sleep)
 
+    @property
+    def has_service(self) -> bool:
+        """Whether start can run serve in the background here: not on Linux without systemd (a container)."""
+        return self._task is not None
+
     def _service(self) -> _service.Service:
         if self._task is None:
+            if self._platform.startswith("linux"):
+                raise RunshedError(NO_SYSTEMD)
             raise RunshedError("runshed runs as a service on Windows, macOS and Linux only")
         return self._task
 
@@ -191,10 +200,11 @@ class Runshed:
 
     # ---- the service ----
 
-    def serve(self, *, ticks: int | None = None) -> None:
-        """The loop the service runs. ticks: stop after that many (tests)."""
+    def serve(self, *, ticks: int | None = None, echo: TextIO | None = None) -> None:
+        """The loop the service runs, or a container's command. echo: where the log goes too (standard output).
+        ticks: stop after that many (tests)."""
         lock = _service.SingleInstance(self.data_dir)
-        log = _service.logger(self.data_dir)
+        log = _service.logger(self.data_dir, echo)
         stop = _service.stop_file(self.data_dir)
         stop.unlink(missing_ok=True)
         phase = "starting"   # until the first tick ends: it calls GitHub several times for each repo
@@ -217,7 +227,7 @@ class Runshed:
                       lambda level, text: log.log(_LEVELS.get(level, 20), text),
                       ident=computer_id(self.data_dir), clock=self._clock,
                       runner_check=self.runner_check, progress=progress)
-        # launchd stops a LaunchAgent with SIGTERM (bootout, signing out): stop as stop does, heartbeat off first
+        # launchd, systemd and docker stop serve with SIGTERM: stop as stop does, heartbeat off first
         previous = signal.signal(signal.SIGTERM, lambda *_: stop.write_text("stop\n", encoding="utf-8"))
         power = self._power or _power.for_platform(self._platform)
         try:
@@ -346,12 +356,17 @@ class Runshed:
         self.start(report)
 
     def stop(self, report: Report) -> None:
-        task = self._service()
+        """Asks serve to stop through the stop file. Without a service (a container), it stops serve all the same,
+        which ends the container."""
+        task = self._task
+        if task is None and not self._platform.startswith("linux"):
+            self._service()   # says why there is none
         report.section("Service")
         folder = self.data_dir
         state = _service.read_state(folder)
         if not state or not state.get("running"):
-            task.end()
+            if task is not None:
+                task.end()
             report.good("not running")
             return
         _service.stop_file(folder).write_text("stop\n", encoding="utf-8")
@@ -361,6 +376,10 @@ class Runshed:
                 report.good("stopped: heartbeat off (jobs go to GitHub's runners), VMs deleted")
                 return
             self._sleep(1)
+        if task is None:
+            report.bad("it didn't stop within 90 seconds: stop its process (in a container, docker stop); VMs may be "
+                       "left, and the next serve deletes them")
+            return
         task.end()
         report.warn("it didn't stop within 90 seconds, so its task was ended: VMs may be left, and the next start "
                     "deletes them")
@@ -437,7 +456,7 @@ class Runshed:
             else:
                 report.bad(f"{system}: {why}")
         host = self.linux().host if System.LINUX in self.settings.serve else None
-        if host is not None:
+        if host is not None and host.systemd:   # a container has no lingering: it runs serve itself
             if host.lingers():
                 report.good("lingering is on: the service starts at boot, without anyone signed in")
             else:

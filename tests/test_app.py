@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import io
 import itertools
 import json
 import shutil
@@ -259,6 +260,50 @@ def test_on_linux_start_runs_a_systemd_service_and_test_checks_lingering(
     assert [t for t in texts(report, Level.FAIL) if t.startswith("lingering is off")]
 
 
+def test_in_a_container_start_says_to_run_serve_and_stop_still_stops_it(tmp_path: Path,
+                                                                       systemd_marker: Path) -> None:
+    systemd_marker.rmdir()
+    clock = Clock()
+    app = make(tmp_path, settings=make_settings(platform="linux"), platform="linux", clock=clock)
+    assert not app.has_service
+    for command in (app.start, app.restart):
+        with pytest.raises(RunshedError, match="runshed serve in the foreground, as the container's command"):
+            command(Report())
+    report = Report()
+    app.stop(report)
+    assert texts(report, Level.OK) == ["not running"]
+    _service.write_state(tmp_path, {"running": True})
+    report = Report()
+    app.stop(report)   # a serve that doesn't answer: nothing here can end it
+    assert "docker stop" in texts(report, Level.FAIL)[0]
+    clock.on_sleep.append(lambda: _service.write_state(tmp_path, {"running": False}))
+    report = Report()
+    app.stop(report)
+    assert "heartbeat off" in texts(report, Level.OK)[0] and _service.stop_file(tmp_path).is_file()
+    status = app.status()
+    assert status["service"] is None and status["task"] is None
+
+
+def test_in_a_container_test_checks_no_lingering(tmp_path: Path, pem: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    from runshed._linux import LinuxHost, SbxLinux
+    _github.store(tmp_path, 5, pem)
+    settings = make_settings(platform="linux")
+    tag = template_tag(settings.linux)
+    runner = (FakeRunner()
+              .on(["sbx", "template", "ls"], done(json.dumps([{"repository": "docker.io/library/runshed-linux",
+                                                                "tag": tag.split(":")[1]}])))
+              .on(["sbx", "secret", "ls"], done(json.dumps({"secrets": []}))))
+    device = tmp_path / "kvm"
+    device.write_text("", encoding="utf-8")
+    host = LinuxHost(runner, user="me", machine="x86_64", kvm=device, can_open=lambda path: True, systemd=False)
+    app = make(tmp_path, runner, probe_http(), settings=settings, platform="linux")
+    monkeypatch.setattr(app, "linux", lambda: SbxLinux(runner, settings.linux, host))
+    report = Report()
+    app.test(report, probe=False)
+    assert "linux sandboxes can start" in texts(report, Level.OK)
+    assert not [t for t in texts(report) if "lingering" in t] and not [c for c in runner.calls if c[0] == "loginctl"]
+
+
 def _uid() -> int:
     import os
     import sys
@@ -339,13 +384,15 @@ def test_serve_runs_ticks_writes_state_and_stops_cleanly(tmp_path: Path, pem: st
     http.on("GET", r"/actions/runners\?", reply(200, {"runners": []}))
     _service.write_state(tmp_path, {"handles": {"windows": ["old"], "bsd": ["x"]}})
     runner = FakeRunner()
-    make(tmp_path, runner, http).serve(ticks=2)
+    out = io.StringIO()
+    make(tmp_path, runner, http).serve(ticks=2, echo=out)
     state = _service.read_state(tmp_path)
     assert state is not None and state["running"] is False and state["serve"] == ["windows"]
     assert ("wsb", "stop", "--id", "old") in runner.calls
     assert "aren't downloaded" in str(state["ready"]["windows"])  # no tools yet: no heartbeat
     assert {c[2]["value"] for c in http.calls("PATCH", "variables")} == {"0"}  # only the stop's "off"
     assert "serving windows jobs" in _service.log_file(tmp_path).read_text(encoding="utf-8")
+    assert "serving windows jobs" in out.getvalue()   # standard output too: docker logs
 
 
 def test_start_needs_the_app_and_the_tools(tmp_path: Path, pem: str) -> None:

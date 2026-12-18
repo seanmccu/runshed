@@ -10,7 +10,7 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 
 sys.path.insert(0, str(Path(__file__).parent))
 
-from runshed import _config, _github  # noqa: E402
+from runshed import _config, _github, _service  # noqa: E402
 from runshed._settings import DEFAULTS, PREFIX, Settings, settings_from_values  # noqa: E402
 
 _DEFAULTS = _config.read(DEFAULTS)
@@ -32,6 +32,16 @@ def make_settings(platform: str = "win32", **values: str) -> Settings:
         else:
             base[key] = value.split() if isinstance(_DEFAULTS[key], list) else value
     return settings_from_values(base, platform=platform, environ=environ)
+
+
+@pytest.fixture(autouse=True)
+def systemd_marker(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """systemd runs the computer, whatever the tests run on: the marker _service.systemd_running looks for is
+    there. A test of a container removes it (rmdir)."""
+    marker = tmp_path_factory.mktemp("run") / "systemd-system"
+    marker.mkdir()
+    monkeypatch.setattr(_service, "SYSTEMD", marker)
+    return marker
 
 
 @pytest.fixture
