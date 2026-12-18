@@ -47,8 +47,8 @@ for _ in $(seq 60); do
   fi
   sleep 1
 done
-defaults read "$overrides" com.openssh.sshd | grep -qx 1
-defaults read "$overrides" com.apple.screensharing | grep -qx 1
+[ "$(defaults read "$overrides" com.openssh.sshd)" = 1 ]
+[ "$(defaults read "$overrides" com.apple.screensharing)" = 1 ]
 
 cd /
 rm -rf "$work"

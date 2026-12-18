@@ -86,8 +86,8 @@ deb_sha256 = "d732a888d4e5b2c9480fd2706960f3c7ee65d754da9c16232177d07aa1a4dde8"
 # the template.
 [linux.shellcheck]
 # renovate: datasource=github-releases depName=koalaman/shellcheck
-version = "0.11.0"
-sha256 = "8c3be12b05d5c177a04c29e3c78ce89ac86f1595681cab149b65b97c4e227198"
+version = "0.12.0"
+sha256 = "28827970d4166f58329182a0593f506ea54b40e34f18414ff43392baff9dc754"
 
 # ---- macOS jobs, in Tart -----------------------------------------------------------------------------
 # Each job gets a copy-on-write clone of a base VM that runshed setup builds, deleted when the job ends. Its network
