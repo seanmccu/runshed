@@ -5,10 +5,12 @@
 # $1: the port of runshed test's listener on the host (_listener.py), which sbx reaches as host.docker.internal. $2:
 # the host's public address's ports that answered from the host, as address:port,...: NAT loopback would lead home.
 # $3: the host's default gateway's ports that answered from the host, as address:port,...: the router, or the
-# computer under the VM when runshed runs in one.
+# computer under the VM when runshed runs in one. $4: a second port of runshed test's on the host, which it allowed as
+# localhost in this sandbox only.
 port=${1:?give the port of the listener runshed test opened}
 public=${2:-}
 gateway=${3:-}
+allowed=${4:-}
 fail=0
 ok() { echo "ok: $*"; }
 bad() { echo "fail: $*"; fail=1; }
@@ -60,14 +62,15 @@ refused "the public address" "$public"
 refused "the default gateway" "$gateway"
 what="no private address${gateway:+ (the default gateway included)}${public:+, nor the public address}"
 [ "$fail" = 0 ] && ok "$what, and nothing outside the allowlist, through the proxy or around it"
-# An allowed name that leads to this computer: runshed test allows localhost on its listener's port in this sandbox
+# An allowed name that leads to this computer: runshed test allows localhost on its second port in this sandbox
 # only, and sbx's proxy, on the host, would connect it to the host's own localhost. The sandbox's deny rule for the
-# private ranges must still refuse it, with the proxy's 403 (the listener also notes any connection that gets there)
+# private ranges must still refuse it, with the proxy's 403 (runshed also checks that nothing reached that port)
 proxy=${HTTP_PROXY:-${http_proxy:-}}
-if [ -z "$proxy" ]; then bad "no HTTP_PROXY: can't check an allowed name that leads to this computer"
+if [ -z "$allowed" ]; then :
+elif [ -z "$proxy" ]; then bad "no HTTP_PROXY: can't check an allowed name that leads to this computer"
 else
-  code=$(curl --noproxy '' --proxy "$proxy" -s -o /dev/null -w '%{http_code}' --max-time 6 "http://localhost:$port/" \
-         || true)
+  code=$(curl --noproxy '' --proxy "$proxy" -s -o /dev/null -w '%{http_code}' --max-time 6 \
+         "http://localhost:$allowed/" || true)
   if [ "$code" = 403 ]; then ok "an allowed name that leads to this computer is refused (localhost, through the proxy)"
   else bad "an allowed name led to this computer: localhost through the proxy answered HTTP $code, not 403"; fi
 fi

@@ -443,7 +443,8 @@ CI runs whatever code a push or pull request brings, some of it written by agent
     macOS job: softnet filters by address, not by site name.
   - Linux jobs share sbx's global rules with every other sandbox on the computer (an agent's too): a global allow
     you add for one reaches CI jobs as well, except a private address or your public address, which each job's
-    sandbox denies.
+    sandbox denies. sbx's proxy still opens a connection to such an address when a name it allows leads there, then
+    refuses it and sends nothing: so a job can tell whether that port is open, but nothing gets through.
   - A job's writes outside the VM are what its `GITHUB_TOKEN` allows.
 - **The GitHub App** has Administration, Actions and Variables (write), and is installed only on the repos you pick.
   Its key stays in the home folder (`~/.runshed`), one per machine, never in a VM or a repo. One App serves one
@@ -456,9 +457,9 @@ CI runs whatever code a push or pull request brings, some of it written by agent
 To show a VM can't reach the host, `runshed test` tries ports that are sure to answer there:
 - **Linux and macOS jobs:** a port runshed opens on the host for the length of the test, which fails the test if
   anything connects to it. On Windows it listens on localhost only, which Linux jobs reach as
-  `host.docker.internal`, so Windows Firewall doesn't ask about it. The Linux test's sandbox also gets `localhost` on
-  that port allowed, for the test only, which sbx's proxy would connect to the host: its deny rule must still refuse
-  it. On a Mac whose firewall is on, macOS may ask
+  `host.docker.internal`, so Windows Firewall doesn't ask about it. For Linux, runshed opens a second port and
+  allows `localhost` on it in the test's sandbox only, which sbx's proxy would connect to the host: the sandbox's deny
+  rule must still refuse it, and nothing may get through to that port. On a Mac whose firewall is on, macOS may ask
   whether Python may accept incoming connections: allow it, or the check proves less.
 - **Windows jobs:** the sandbox first notes which of the host's usual Windows ports (135, 139, 445, 3389, 5985)
   answer, before its network rules are set, then checks a job can't reach them. If none answered, it says so.

@@ -121,8 +121,11 @@ enforced outside it, as agent sandboxes in sbx have, and doesn't touch WSL.
   job's sandbox gets a deny rule scoped to it, for the private ranges and the host's public address (looked up
   before each job, as for Windows and macOS): a sandbox's deny wins over any allow, Docker inside the sandbox still
   works, and sbx deletes the rule with the sandbox. Not IPv4-mapped addresses (`::ffff:0:0/96`): with them sbx
-  refuses every connection. `runshed test` allows `localhost` on its listener's port in its own sandbox, which the
-  proxy would connect to the host, and checks that the deny refuses it.
+  refuses every connection. When an allowed name leads to a denied address, the proxy still opens the connection,
+  then refuses it with a 403 and sends nothing: a job can learn that the port is open, nothing more. Without an
+  allow for the name, it opens none. `runshed test` allows `localhost` on a second port of its own in its sandbox,
+  which the proxy would connect to the host, and checks that the deny refuses it and nothing gets through; its
+  first port stays strict about any connection.
 - **Secrets:** a secret sbx sets for every sandbox would reach jobs, so no Linux job runs while one exists.
 - **Attached:** sbx stops a sandbox once nothing is attached to it, so the runner runs attached (`sbx exec`) for
   the whole job.

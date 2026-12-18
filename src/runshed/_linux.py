@@ -27,6 +27,7 @@ import json
 import os
 import platform as platform_module
 import re
+import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from importlib.resources import files
@@ -35,6 +36,7 @@ from typing import Any
 
 from . import _public
 from ._errors import CommandFailed, NotRunning, RunshedError
+from ._listener import HostListener
 from ._report import Report
 from ._runner import Check, Completed, Runner, checks
 from ._settings import LinuxSettings, System
@@ -52,6 +54,11 @@ X64 = ("x86_64", "amd64")   # the runner's pin is the x64 build
 # and link-local ones. Not IPv4-mapped addresses (::ffff:0:0/96): sbx then refuses every connection.
 PRIVATE = (*_public.PRIVATE, "::1/128", "fc00::/7", "fe80::/10")
 RULE_SECONDS = 60
+READ_SECONDS = 3   # how long runshed test's second listener waits for a connection's first bytes
+
+
+def _data_listener() -> HostListener:
+    return HostListener(read_seconds=READ_SECONDS)
 KVM = Path("/dev/kvm")
 
 
@@ -123,11 +130,15 @@ class SbxLinux:
     system = System.LINUX
 
     def __init__(self, runner: Runner, linux: LinuxSettings, host: LinuxHost | None = None,
-                 public: _public.Lookup = _public.missing) -> None:
+                 public: _public.Lookup = _public.missing,
+                 listener: Callable[[], HostListener] = _data_listener,
+                 sleep: Callable[[float], None] = time.sleep) -> None:
         self._runner = runner
         self._linux = linux
         self.host = host   # a Linux computer's checks; None on Windows
         self._public = public
+        self._listener = listener   # probe's second port on this computer, which an allowed name leads to
+        self._sleep = sleep
 
     def _sbx(self, *args: str, timeout: float = 120, check: bool = True, input: str | None = None) -> Completed:
         return self._runner.run(["sbx", *args], timeout=timeout, check=check, input=input)
@@ -262,18 +273,33 @@ class SbxLinux:
         """runshed test's checks in the sandbox, as the user a job runs as. public: this computer's public address's
         ports that answered from it (address:port), which the checks try too: sbx's policy allows names, not
         addresses, so it should refuse them. gateway: this computer's default gateway's ports that answered from it
-        (address:port, _gateway), which the checks try too: the router, or the computer under a VM. The sandbox
-        also gets localhost allowed on port, for this check only: the proxy, on this computer, would connect it to
-        runshed test's listener, which the deny boot added must still refuse."""
+        (address:port, _gateway), which the checks try too: the router, or the computer under a VM.
+
+        An allowed name that leads to this computer: the sandbox also gets localhost allowed, for this check only, on
+        a second port of runshed's, which sbx's proxy, on this computer, would connect it to. Its deny rule must
+        refuse it, so nothing gets through. sbx's proxy still opens the connection before it refuses, and sends
+        nothing: so this port counts what's sent, while port stays strict about any connection."""
         if any(not _public.TARGET.fullmatch(target) for target in (*public, *gateway)):
             raise RunshedError(f"not address:port: {', '.join((*public, *gateway))}")
-        self._sbx("policy", "allow", "network", "--sandbox", handle, f"localhost:{port}", timeout=RULE_SECONDS)
-        try:
-            done = self._sbx("exec", "-i", handle, "bash", "-s", "--", str(port), ",".join(public), ",".join(gateway),
-                             input=probe_script(), check=False, timeout=timeout)
-        except CommandFailed as e:  # the timeout
-            raise RunshedError(f"sandbox {handle}: the checks ran over {timeout / 60:g} minutes") from e
-        return checks(done)
+        with self._listener() as allowed:
+            self._sbx("policy", "allow", "network", "--sandbox", handle, f"localhost:{allowed.port}",
+                      timeout=RULE_SECONDS)
+            try:
+                done = self._sbx("exec", "-i", handle, "bash", "-s", "--", str(port), ",".join(public),
+                                 ",".join(gateway), str(allowed.port), input=probe_script(), check=False,
+                                 timeout=timeout)
+            except CommandFailed as e:  # the timeout
+                raise RunshedError(f"sandbox {handle}: the checks ran over {timeout / 60:g} minutes") from e
+            self._sleep(READ_SECONDS)   # for a connection still being read
+            sent = allowed.sent()
+        found = checks(done)
+        if sent:
+            found.append((False, f"an allowed name led to this computer: localhost, allowed on port {allowed.port} "
+                                 f"for this check, got a request from {', '.join(sorted(set(sent)))}"))
+        else:
+            found.append((True, f"an allowed name that leads to this computer gets nothing through (localhost, "
+                                f"allowed on port {allowed.port} for this check only)"))
+        return found
 
     def destroy(self, handle: str) -> None:
         self._sbx("rm", "-f", handle, check=False, timeout=300)

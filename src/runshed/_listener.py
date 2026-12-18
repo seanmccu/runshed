@@ -17,9 +17,12 @@ from types import TracebackType
 
 
 class HostListener:
-    """Accepts and closes every connection, keeping where each came from, until closed. Use it in a with block."""
+    """Accepts and closes every connection, keeping where each came from, until closed. Use it in a with block.
+    read_seconds: also waits that long for a connection's first bytes, keeping where those that sent any came from
+    (sent): sbx's proxy opens a connection to an allowed name before its deny rule for the address refuses it, and
+    then sends nothing."""
 
-    def __init__(self, *, everywhere: bool | None = None) -> None:
+    def __init__(self, *, everywhere: bool | None = None, read_seconds: float = 0) -> None:
         everywhere = sys.platform != "win32" if everywhere is None else everywhere
         self._socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         self._socket.bind(("0.0.0.0" if everywhere else "127.0.0.1", 0))
@@ -27,6 +30,8 @@ class HostListener:
         self._socket.settimeout(0.2)
         self.port: int = self._socket.getsockname()[1]
         self._reached: list[str] = []
+        self._sent: list[str] = []
+        self._read_seconds = read_seconds
         self._lock = threading.Lock()
         self._closing = threading.Event()
         self._thread = threading.Thread(target=self._accept, name="runshed-listener", daemon=True)
@@ -40,15 +45,31 @@ class HostListener:
                 continue
             except OSError:   # closed
                 return
+            sent = self._read_seconds > 0 and self._first_bytes(connection)
             connection.close()
             with self._lock:
                 self._reached.append(address)
+                if sent:
+                    self._sent.append(address)
+
+    def _first_bytes(self, connection: socket.socket) -> bool:
+        connection.settimeout(self._read_seconds)
+        try:
+            return bool(connection.recv(1))
+        except OSError:   # the timeout too
+            return False
 
     def take(self) -> list[str]:
         """The addresses that connected since the last take."""
         with self._lock:
             reached, self._reached = self._reached, []
         return reached
+
+    def sent(self) -> list[str]:
+        """The addresses whose connection sent bytes (with read_seconds), since the last call."""
+        with self._lock:
+            sent, self._sent = self._sent, []
+        return sent
 
     def close(self) -> None:
         self._closing.set()
