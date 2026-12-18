@@ -47,8 +47,7 @@ RUNNER = f"/Users/{USER}/actions-runner/run.sh"
 LOGIN_SHELL = ("/bin/zsh", "-l", "-c", 'exec "$@"', "zsh")
 # What a VM can't reach: every address that isn't on the internet. softnet blocks most of these already, but not the
 # Mac (the VM's gateway, on a private subnet): listed, the gateway is blocked too.
-BLOCKED = ("0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12",
-           "192.0.0.0/24", "192.168.0.0/16", "198.18.0.0/15", "224.0.0.0/3")
+BLOCKED = _public.PRIVATE
 PULL_SECONDS = 6 * 3600   # tens of GB
 BUILD_SECONDS = 1800
 BOOT_SECONDS = 300

@@ -124,7 +124,7 @@ class Runshed:
 
     def linux(self) -> SbxLinux:
         host = _linux.LinuxHost(self._runner) if self._platform.startswith("linux") else None
-        return SbxLinux(self._runner, self.settings.linux, host)
+        return SbxLinux(self._runner, self.settings.linux, host, public=self.public)
 
     def macos(self) -> TartMacos:
         return TartMacos(self._runner, self.data_dir, self.settings.macos, public=self.public, sleep=self._sleep)
