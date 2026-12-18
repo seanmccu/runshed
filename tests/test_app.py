@@ -26,7 +26,7 @@ from runshed._errors import GitHubError, RunshedError, SettingsError
 from runshed._fleet import runner_prefix
 from runshed._http import Response
 from runshed._linux import template_tag
-from runshed._macos import TartMacos, base_name
+from runshed._macos import BASE_PREFIX, BUILD_PREFIX, TartMacos, base_name
 from runshed._power import NoPower
 from runshed._report import Level, Report
 from runshed._runner import Completed
@@ -341,6 +341,8 @@ def macos_app(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, vms: Vms, *, free
 def test_setup_downloads_tart_and_builds_the_macos_base_vm(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     vms = Vms(tmp_path).on("exec", done("base ready\n"))
     app = macos_app(tmp_path, monkeypatch, vms)
+    build = BUILD_PREFIX + base_name(app.settings.macos).removeprefix(BASE_PREFIX)
+    vms.on("exec", vms.shut_down, build, "sudo", "shutdown")
     app.macos = lambda: TartMacos(vms.runner, tmp_path, app.settings.macos, spawn=vms.spawn,  # type: ignore[method-assign]
                                   sleep=lambda _: None)
     report = Report()
