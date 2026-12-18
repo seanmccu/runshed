@@ -425,4 +425,9 @@ For the public address, `runshed test` tries the usual ports of a router's admin
 80, 443, 445, 3389, 5000, 5001, 8080, 8123, 8443 and 32400) on it from the host, then checks that no VM reaches those
 that answered. If none answered (your router has no NAT loopback, or nothing listens there), it says so.
 
+For Linux jobs, it does the same with the computer's default gateway: the router, or the computer under a VM when
+runshed runs in one. It finds the gateway in the route table, tries the same ports and 53, 135, 139 and 5985 on it
+from the host, then checks that no Linux VM reaches those that answered. If none answered, it warns that the check
+proves nothing.
+
 The probe workflow runs without runshed, so it tries only the usual addresses, where nothing may be listening.

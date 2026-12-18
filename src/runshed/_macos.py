@@ -346,9 +346,11 @@ class TartMacos:
             raise RunshedError(f"VM {handle}: the job ran over {timeout / 60:g} minutes") from e
         return done.returncode
 
-    def probe(self, handle: str, timeout: float, port: int, public: Sequence[str] = ()) -> list[Check]:
+    def probe(self, handle: str, timeout: float, port: int, public: Sequence[str] = (),
+              gateway: Sequence[str] = ()) -> list[Check]:
         """runshed test's checks in the VM, as the image's user, as a job runs. public: the Mac's public address's
-        ports that answered from the Mac (address:port), which the checks try too."""
+        ports that answered from the Mac (address:port), which the checks try too. Not gateway: a Mac serves no
+        Linux jobs, and the VM's gateway is the Mac, which the checks try."""
         if any(not _public.TARGET.fullmatch(target) for target in public):
             raise RunshedError(f"not address:port: {', '.join(public)}")
         try:

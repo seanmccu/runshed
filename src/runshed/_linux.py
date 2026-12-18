@@ -237,14 +237,16 @@ class SbxLinux:
             raise RunshedError(f"sandbox {handle}: the job ran over {timeout / 60:g} minutes") from e
         return done.returncode
 
-    def probe(self, handle: str, timeout: float, port: int, public: Sequence[str] = ()) -> list[Check]:
+    def probe(self, handle: str, timeout: float, port: int, public: Sequence[str] = (),
+              gateway: Sequence[str] = ()) -> list[Check]:
         """runshed test's checks in the sandbox, as the user a job runs as. public: this computer's public address's
         ports that answered from it (address:port), which the checks try too: sbx's policy allows names, not
-        addresses, so it should refuse them."""
-        if any(not _public.TARGET.fullmatch(target) for target in public):
-            raise RunshedError(f"not address:port: {', '.join(public)}")
+        addresses, so it should refuse them. gateway: this computer's default gateway's ports that answered from it
+        (address:port, _gateway), which the checks try too: the router, or the computer under a VM."""
+        if any(not _public.TARGET.fullmatch(target) for target in (*public, *gateway)):
+            raise RunshedError(f"not address:port: {', '.join((*public, *gateway))}")
         try:
-            done = self._sbx("exec", "-i", handle, "bash", "-s", "--", str(port), ",".join(public),
+            done = self._sbx("exec", "-i", handle, "bash", "-s", "--", str(port), ",".join(public), ",".join(gateway),
                              input=probe_script(), check=False, timeout=timeout)
         except CommandFailed as e:  # the timeout
             raise RunshedError(f"sandbox {handle}: the checks ran over {timeout / 60:g} minutes") from e

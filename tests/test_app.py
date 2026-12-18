@@ -28,6 +28,7 @@ from runshed._linux import template_tag
 from runshed._macos import TartMacos, base_name
 from runshed._power import NoPower
 from runshed._report import Level, Report
+from runshed._runner import Completed
 from runshed._settings import DEFAULTS, Settings, System
 
 
@@ -49,13 +50,13 @@ RUNNER = make_settings().windows.runner.version   # the pinned Actions runner, w
 PUBLIC = "93.184.215.14"   # what the fake lookup services say is this computer's public address
 
 
-def no_ports(found: Sequence[str]) -> list[str]:
+def no_ports(found: Sequence[str], ports: Sequence[int]) -> list[str]:
     return []
 
 
 def make(tmp_path: Path, runner: FakeRunner | None = None, http: FakeHttp | None = None,
          settings: Settings | None = None, platform: str = "win32", clock: Clock | None = None,
-         answering: Callable[[Sequence[str]], list[str]] = no_ports) -> Runshed:
+         answering: Callable[[Sequence[str], Sequence[int]], list[str]] = no_ports) -> Runshed:
     c = clock or Clock()
     return Runshed(settings or make_settings(), runner or FakeRunner(), http or github_http(), tmp_path,
                      platform=platform, clock=c, sleep=c.sleep, power=NoPower(), home=tmp_path / "home",
@@ -555,7 +556,7 @@ def test_test_boots_a_fresh_vm_on_each_system_checks_it_and_deletes_it(tmp_path:
     runner.on(["wsb", "exec"], lambda args: done('{"ExitCode": 68}' if "-Probe" in " ".join(args)
                                                  else '{"ExitCode": 0}'))
     report = Report()
-    make(tmp_path, runner, probe_http(), settings, answering=lambda found: [f"{found[0]}:443"]).test(report)
+    make(tmp_path, runner, probe_http(), settings, answering=lambda found, ports: [f"{found[0]}:443"]).test(report)
     assert [t for t in texts(report, Level.FAIL) if t.startswith("windows:")] == [
         "windows: no private address: not the host, the home network (nor its public address), the tailnet or "
         "169.254.169.254"]
@@ -592,6 +593,7 @@ class ProbedVm:
     def __init__(self, reach: bool) -> None:
         self.reach = reach
         self.ports: list[int] = []
+        self.gateways: list[list[str]] = []
 
     def ready(self) -> str | None:
         return None
@@ -599,8 +601,10 @@ class ProbedVm:
     def boot(self, name: str) -> str:
         return name
 
-    def probe(self, handle: str, timeout: float, port: int, public: Sequence[str] = ()) -> list[tuple[bool, str]]:
+    def probe(self, handle: str, timeout: float, port: int, public: Sequence[str] = (),
+              gateway: Sequence[str] = ()) -> list[tuple[bool, str]]:
         self.ports.append(port)
+        self.gateways.append(list(gateway))
         if self.reach:
             with socket.create_connection(("127.0.0.1", port), timeout=5):
                 pass
@@ -628,6 +632,52 @@ def test_test_checks_a_vm_cant_reach_runsheds_listener_on_the_host(
     else:
         assert f"linux: not this computer: runshed's listener on port {port} got no connection" in texts(
             report, Level.OK)
+
+
+ROUTE_PRINT = """Network Destination        Netmask          Gateway       Interface  Metric
+          0.0.0.0          0.0.0.0      172.20.0.1     172.20.0.10     25
+"""
+
+
+def gateway_answers(found: Sequence[str], ports: Sequence[int]) -> list[str]:
+    """The public address answers on nothing; the gateway on DNS and SMB, among the ports runshed tries there."""
+    return [f"{found[0]}:{port}" for port in (53, 445) if port in ports and found[0] == "172.20.0.1"]
+
+
+@pytest.mark.parametrize(("route", "answering", "expected"), [
+    (done(ROUTE_PRINT), gateway_answers, ["172.20.0.1:53", "172.20.0.1:445"]),
+    (done(ROUTE_PRINT), no_ports, []),
+    (done("", 1), gateway_answers, []),
+])
+def test_test_has_the_linux_vm_try_the_default_gateways_ports_that_answer(
+        tmp_path: Path, pem: str, monkeypatch: pytest.MonkeyPatch, route: Completed,
+        answering: Callable[[Sequence[str], Sequence[int]], list[str]], expected: list[str]) -> None:
+    _github.store(tmp_path, 5, pem)
+    runner = FakeRunner().on(["route", "print"], route)
+    app = make(tmp_path, runner, probe_http(), make_settings(RUNSHED_SERVICE_SYSTEMS="linux"), answering=answering)
+    vm = ProbedVm(False)
+    monkeypatch.setattr(app, "backends", lambda: {System.LINUX: vm})
+    report = Report()
+    app.test(report)
+    assert vm.gateways == [expected]
+    if expected:
+        assert ("the default gateway 172.20.0.1 answers from here on 172.20.0.1:53, 172.20.0.1:445: the Linux VM "
+                "tries them") in texts(report, Level.OK)
+    elif route.ok:
+        assert ("the default gateway 172.20.0.1 answers from here on none of the ports tried, so the check that a "
+                "Linux VM can't reach it proves nothing") in texts(report, Level.WARN)
+    else:
+        assert "can't find this computer's default gateway, so the Linux VM doesn't try it" in texts(
+            report, Level.WARN)
+
+
+def test_test_looks_up_no_gateway_without_a_linux_vm(tmp_path: Path, pem: str) -> None:
+    _github.store(tmp_path, 5, pem)
+    settings = replace(make_settings(), windows=pinned(b"x"))
+    windows_ready(tmp_path, settings)
+    runner = FakeRunner().on(["wsb", "start"], done("nothing"))
+    make(tmp_path, runner, probe_http(), settings).test(Report())
+    assert not any(call[:1] == ("route",) for call in runner.calls)
 
 
 def test_a_vm_that_doesnt_boot_fails_the_test_and_no_probe_skips_the_vms(tmp_path: Path, pem: str) -> None:
