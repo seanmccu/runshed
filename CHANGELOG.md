@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- When a system's VMs are all in use, the next free one goes to the oldest queued job, whichever repo it's in. Before,
+  it went to the first repo in the list with a queued job, so a busy repo could keep the jobs of repos after it
+  waiting for as long as it had any. Apply with `runshed restart`.
 - Linux jobs can't reach a private address or this computer's public address even through a name sbx allows: sbx's
   proxy connects an allowed name to wherever it resolves, the host's own localhost included. Each job's sandbox now
   gets a deny rule for those addresses, scoped to it, and `runshed test` checks it. Linux jobs now need the public
