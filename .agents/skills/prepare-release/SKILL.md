@@ -10,9 +10,11 @@ as the public interface. Run every command from the top of the repo.
 
 1. **See what it would contain.** Fetch, then compare the last tag with `main`:
    `git log --oneline "$(git describe --tags --abbrev=0 origin/main)..origin/main"`. Check that each change a user would
-   notice has a line under Unreleased in `CHANGELOG.md`. A line that is missing there may sit under the last release by
-   mistake, when that one was merged just before the change: move it then. Look at the open pull requests (`gh pr list`):
-   one that is nearly ready may belong in this release.
+   notice has a line under Unreleased in `CHANGELOG.md`, with a link to its pull request, in the form that
+   [Commits and branches](../../../AGENTS.md#commits-and-branches) describes. A bot's pull request, such as
+   Renovate's, has no line of its own: add it. A line that is missing there may sit under the last release by mistake,
+   when that one was merged just before the change: move it then. Note what each pull request's description says to
+   run to apply it. Look at the open pull requests (`gh pr list`): one that is nearly ready may belong in this release.
 2. **Propose the version and wait.** Give the next number and say why: what changed for users, and whether the public
    interface did. List the changes that haven't been tested on a machine, from what their pull requests say, and offer to
    test them first ([test-on-machines](../test-on-machines/SKILL.md)). Change nothing until the maintainer has answered
@@ -31,7 +33,7 @@ as the public interface. Run every command from the top of the repo.
    - what changed in the public interface, or that nothing did;
    - what was tested, on which systems, and what still has to be tested before the tag;
    - what is left after the merge: the tag `v<version>` on `main`, `publish.yml` run by hand on that tag, the GitHub
-     release, and what to run on each machine. [Updating](../../../README.md#updating) has the commands, but
+     release, and what to run on each machine, from what step 1 noted. [Updating](../../../README.md#updating) has the commands, but
      `uv tool upgrade` stays on a build that was installed from a commit: there it's
      `uv tool install --force --refresh runshed`. Say which systems `runshed setup` builds something new for: those
      whose pins or payload changed.
