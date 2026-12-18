@@ -41,7 +41,8 @@ them), and jobs that need secrets, which should stay on GitHub's runners ([Secur
 
 - **For Windows jobs:** a PC with Windows 11 Pro.
 - **For Linux jobs:** that PC, or an x64 Linux computer with virtualization on (KVM), on Ubuntu 24.04 or later, or a
-  Linux VM like that ([In a VM](#in-a-vm)). Either way, Docker Sandboxes (sbx), signed in to a Docker account
+  Linux VM like that ([In a VM](#in-a-vm)), or a container on either ([In a container](#in-a-container)). Either
+  way, Docker Sandboxes (sbx), signed in to a Docker account
   (`sbx login`), with its network policy set up (`sbx policy init balanced`).
 - **For macOS jobs:** a Mac with Apple silicon, on macOS 26 or newer, with about 80 GB free.
 - [uv](https://docs.astral.sh/uv/), and a real terminal (not one inside an app that keeps its own copy of your
@@ -181,6 +182,64 @@ VM, `runshed test --workflow`, and a reboot with nobody signed in. A job's sandb
 one on the computer itself; running many small programs (200 git commits) took 15 to 20% longer. sbx has a
 [report of TLS failures](https://github.com/docker/sbx-releases/issues/991) in nested VMs on one AMD cloud server,
 for connections that go around its proxy; on this computer, 20 downloads each way all worked.
+
+### In a container
+
+runshed can also run in a container on a Linux computer or VM, serving Linux jobs. Each job still gets its own
+sandbox, which sbx starts from inside the container. `examples/container` has a Dockerfile and a Compose file that
+build an image from your clone of runshed: Ubuntu 24.04, sbx and runshed, each at the version the clone pins. Windows
+and macOS jobs can't run in a container, and neither can Docker Desktop's: on Windows and macOS its containers run in
+a VM of its own, with no KVM.
+
+The container gets `/dev/kvm` and the computer's `kvm` group, which is what sbx needs, and nothing else: no
+`--privileged`, no capabilities, no folder or socket of the computer's. It runs as a normal user (uid 1000) with no
+`sudo`, and Docker's own seccomp and AppArmor profiles stay on. Its home folder is a volume: runshed's settings and
+the App's key, sbx's sign-in and the template stay there when the container is recreated.
+
+The computer needs:
+
+- **x64 Linux with `/dev/kvm`,** as for runshed itself: a computer, or a VM with nested virtualization
+  ([In a VM](#in-a-vm)). Its user needs no `kvm` group or lingering: the container has them.
+- **Docker Engine with Compose and buildx.** On Ubuntu, Docker's own packages
+  (`curl -fsSL https://get.docker.com | sudo sh`), or Ubuntu's: `sudo apt install docker.io docker-compose-v2
+  docker-buildx`.
+
+Then, in a clone of runshed, checked out at the release you want (`git checkout v<version>`). Use `sudo docker`
+if your user isn't in the `docker` group:
+
+1. **Build the image:**
+
+   ```sh
+   cd examples/container
+   echo "KVM_GID=$(getent group kvm | cut -d: -f3)" > .env
+   docker compose build
+   ```
+2. **Sign sbx in, in a shell in the container:** `docker compose run --rm runshed bash`. There, sign in with an
+   access token, as on a [headless machine](#a-headless-machine) (`read -rs DOCKER_PAT`, then `sbx login` and
+   `unset DOCKER_PAT`), then run `sbx policy init balanced` and `exit`.
+3. **Give it the GitHub App,** made by hand as on a [headless machine](#a-headless-machine) (Without a tunnel),
+   or one you already have. With the key file in this folder:
+
+   ```sh
+   docker compose run --rm -T runshed sh -c 'cat > /tmp/app.pem && runshed app --app-id <ID> --key /tmp/app.pem' < <file>.pem
+   ```
+
+   It checks the key with GitHub and keeps a copy in the volume. Delete the file.
+4. **Start it:** `docker compose up -d`. Each start runs `runshed setup` (it builds the template the first time, a
+   minute or two), then `runshed serve`. The container starts again when the computer does.
+5. **Check it:** `docker compose exec runshed runshed test`. Then install the App on your repos and point their
+   workflows at the pick job, as in [Getting started](#getting-started) (steps 3 and 4).
+
+`docker compose logs -f` shows the service's log, and `docker compose exec runshed runshed status` its state. Runner
+names carry the container's host name, `runshed` unless `.env` sets `RUNSHED_HOSTNAME`. A setting goes in the
+volume's `config.toml` (`docker compose exec runshed sh -c 'cat >> ~/.runshed/config.toml'`), or in the Compose
+file as a `RUNSHED_<TABLE>_<KEY>` variable under `environment:`.
+
+**Updating:** check out the new release, then `docker compose build` and `docker compose up -d`. The old container
+gets three minutes to delete its VMs, and the new one builds a new template if the pins changed.
+
+**Tested** on Ubuntu 24.04 in a Hyper-V VM, with Ubuntu's Docker 29: the steps above, `runshed test --workflow`, and
+`docker compose up -d` again after a rebuild, which kept sbx's sign-in and the App.
 
 ### What `setup` does
 

@@ -56,11 +56,13 @@ def test_no_digest_or_no_old_release_fails() -> None:
 
 
 def test_each_tool_names_its_file() -> None:
-    tags = ("v1.2.3", "v2.5.0.windows.2", "v7.7.0", "v1.2.3", "v0.11.0", "0.13.10", "v1.2.3", "2.42.0", "0.26.0")
+    tags = ("v1.2.3", "v2.5.0.windows.2", "v7.7.0", "v1.2.3", "v0.11.0", "v0.55.0", "0.13.10", "v1.2.3", "2.42.0",
+            "0.26.0")
     assert [t.asset(t.version(tag)) for t, tag in zip(_pin.TOOLS, tags, strict=True)] == [
         "actions-runner-win-x64-1.2.3.zip", "Git-2.5.0.2-64-bit.tar.bz2", "PowerShell-7.7.0-win-x64.zip",
         "actions-runner-linux-x64-1.2.3.tar.gz", "shellcheck-v0.11.0.linux.x86_64.tar.xz",
-        "uv-x86_64-pc-windows-msvc.zip", "actions-runner-osx-arm64-1.2.3.tar.gz", "tart.tar.gz", "softnet.tar.gz"]
+        "DockerSandboxes-linux-amd64-ubuntu2404.deb", "uv-x86_64-pc-windows-msvc.zip",
+        "actions-runner-osx-arm64-1.2.3.tar.gz", "tart.tar.gz", "softnet.tar.gz"]
     assert [t.version(tag) for t, tag in zip(_pin.TOOLS[-2:], tags[-2:], strict=True)] == ["2.42.0", "0.26.0"]
 
 

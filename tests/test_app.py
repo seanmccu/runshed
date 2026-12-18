@@ -792,7 +792,7 @@ def test_pin_checksums_keeps_the_versions_and_writes_their_sha256s(tmp_path: Pat
     assert {k: v for k, v in after.items() if k != "runner"} == {k: v for k, v in pinned.items() if k != "runner"}
     report = Report()
     make(tmp_path, http=http).pin(config, dry_run=True, report=report, checksums=True)
-    assert report.ok and texts(report, Level.OK) == ["each of the 9 sha256s is its version's"]
+    assert report.ok and texts(report, Level.OK) == ["each of the 10 sha256s is its version's"]
 
 
 @pytest.mark.parametrize(("published", "level"), [
@@ -1183,6 +1183,7 @@ def test_pin_writes_the_newest_pins(tmp_path: Path) -> None:
                               ("git-for-windows/git", "v2.60.0.windows.1", ("Git-2.60.0-64-bit.tar.bz2",)),
                               ("PowerShell/PowerShell", "v7.8.0", ("PowerShell-7.8.0-win-x64.zip",)),
                               ("koalaman/shellcheck", "v0.12.0", ("shellcheck-v0.12.0.linux.x86_64.tar.xz",)),
+                              ("docker/sbx-releases", "v0.60.0", ("DockerSandboxes-linux-amd64-ubuntu2404.deb",)),
                               ("astral-sh/uv", "0.14.0", ("uv-x86_64-pc-windows-msvc.zip",))):
         listed = [{"tag_name": tag, "published_at": "2026-01-01T00:00:00Z",
                    "assets": [{"name": a, "digest": f"sha256:{sha}"} for a in assets]}]
@@ -1213,6 +1214,7 @@ def test_pin_writes_the_newest_pins(tmp_path: Path) -> None:
     pins = tomllib.loads(text)
     assert pins["runner"]["version"] == "2.400.0" and pins["windows"]["pwsh"]["sha256"] == sha
     assert pins["runner"]["linux_x64_sha256"] == sha and pins["linux"]["shellcheck"]["version"] == "0.12.0"
+    assert pins["linux"]["sbx"] == {"version": "0.60.0", "deb_sha256": sha}
     assert pins["linux"]["image"] == f"docker.io/sbx/shell-docker-image@{image}"
     assert f"# renovate: datasource=docker tag=20251231-{'a' * 40}\n" in text
     assert pins["runner"]["osx_arm64_sha256"] == sha and pins["macos"]["tart"]["version"] == "2.50.0"

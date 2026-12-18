@@ -54,6 +54,8 @@ TOOLS = (
     PinnedTool("koalaman/shellcheck", ("linux", "shellcheck", "version"),
                ("linux", "shellcheck", "sha256"),
                lambda tag: tag.removeprefix("v"), lambda v: f"shellcheck-v{v}.linux.x86_64.tar.xz"),
+    PinnedTool("docker/sbx-releases", ("linux", "sbx", "version"), ("linux", "sbx", "deb_sha256"),
+               lambda tag: tag.removeprefix("v"), lambda v: "DockerSandboxes-linux-amd64-ubuntu2404.deb"),
     PinnedTool("astral-sh/uv", ("windows", "uv", "version"), ("windows", "uv", "sha256"),
                lambda tag: tag, lambda v: "uv-x86_64-pc-windows-msvc.zip"),
     PinnedTool("actions/runner", ("runner", "version"), ("runner", "osx_arm64_sha256"),
