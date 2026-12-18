@@ -139,11 +139,14 @@ class WindowsSandbox:
             raise RunshedError(f"sandbox {handle}: the bootstrap didn't start")
         return code
 
-    def probe(self, handle: str, timeout: float, port: int, public: Sequence[str] = ()) -> list[Check]:
+    def probe(self, handle: str, timeout: float, port: int, public: Sequence[str] = (),
+              gateway: Sequence[str] = ()) -> list[Check]:
         """runshed test's checks in the sandbox, as a job's user behind a job's network rules (bootstrap.ps1
         -Probe). Not port: runshed's listener is on localhost only on Windows (_listener). Instead the bootstrap
         notes which of the host's ports answer before it sets the rules, and the checks try them after. public: the
-        public address's ports that answered from this computer (address:port), which the checks try too."""
+        public address's ports that answered from this computer (address:port), which the checks try too. Not
+        gateway: the sandbox's gateway is this computer, whose ports the checks try, and its rules block every
+        private address beyond it."""
         try:
             command = f"{self._bootstrap()} -Probe"
         except RunshedError as e:

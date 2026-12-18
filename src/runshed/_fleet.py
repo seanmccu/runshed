@@ -48,11 +48,13 @@ class Backend(Protocol):
         starting it failed (the job's own result is on GitHub)."""
         ...
 
-    def probe(self, handle: str, timeout: float, port: int, public: Sequence[str] = ()) -> list[Check]:
+    def probe(self, handle: str, timeout: float, port: int, public: Sequence[str] = (),
+              gateway: Sequence[str] = ()) -> list[Check]:
         """runshed test's checks in the VM, as a job's user would run them: what it can and can't reach. port:
         runshed test's listener on this computer (_listener), which the VM tries and mustn't reach. public: this
         computer's public address's ports that answered from here (address:port, _public), which it mustn't reach
-        either."""
+        either. gateway: this computer's default gateway's ports that answered from here (address:port, _gateway),
+        which a Linux VM tries too; the others check their own way."""
         ...
 
     def destroy(self, handle: str) -> None:

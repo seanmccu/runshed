@@ -21,6 +21,9 @@
   `runshed setup` stops with it on Windows too. The README says that Linux jobs need a Docker account, what
   happens when its sign-in ends, and how to sign in with an access token on a headless machine. Apply
   with `runshed restart`.
+- `runshed test` also checks that a Linux job can't reach the computer's default gateway: the router, or the computer
+  under a VM when runshed runs in one. It tries the gateway's ports that answer from the computer, and warns when none
+  do. The Linux checks also try 192.168.0.1, a common router address. Nothing to apply: `runshed test` runs them.
 
 ## 0.3.1 - 2026-12-14
 
