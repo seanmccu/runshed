@@ -468,9 +468,11 @@ class GitHub:
         data = self.call("GET", f"/repos/{repo}/actions/variables/{name}", ok_statuses=(404,))
         return str(data.get("value", "")) if isinstance(data, dict) else None
 
-    def run_state(self, repo: str, run_id: int) -> tuple[str, int]:
-        """The run's status (queued, in_progress, completed, ...) and its attempt, which a re-run adds one to."""
-        data = self.call("GET", f"/repos/{repo}/actions/runs/{run_id}")
+    def run_state(self, repo: str, run_id: int, *, missing_ok: bool = False) -> tuple[str, int]:
+        """The run's status (queued, in_progress, completed, ...) and its attempt, which a re-run adds one to.
+        missing_ok: a 404 gives ("", 0), for a run GitHub has only just started: it can answer 404 for it for some
+        seconds."""
+        data = self.call("GET", f"/repos/{repo}/actions/runs/{run_id}", ok_statuses=(404,) if missing_ok else ())
         if not isinstance(data, dict):
             return "", 0
         attempt = data.get("run_attempt")

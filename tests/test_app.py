@@ -827,6 +827,26 @@ def test_the_probe_says_when_its_job_ran_on_another_computer(tmp_path: Path, pem
                texts(failed, Level.FAIL))
 
 
+def test_the_probe_waits_for_github_to_show_the_run_it_just_started(tmp_path: Path, pem: str) -> None:
+    # GitHub can answer 404 for a run it started a few seconds ago, though it's there
+    answers = [reply(404, {"message": "Not Found"}), reply(404, {"message": "Not Found"}),
+               reply(200, {"status": "queued"}), reply(200, {"status": "completed"})]
+    http = probe_http().on("GET", r"/actions/runs/2$", lambda *_: answers.pop(0) if len(answers) > 1 else answers[0])
+    report = run_probe(tmp_path, pem, [{"name": "windows", "conclusion": "success", "runner_name": mine(tmp_path)}],
+                       http)
+    assert report.ok, [line.render() for line in report.failures]
+    assert texts(report, Level.OK) == [f"windows: probe passed on {mine(tmp_path)} (u)"]
+    assert len(http.calls("GET", r"/actions/runs/2$")) == 4
+
+
+def test_the_probe_fails_with_githubs_error_when_its_run_stays_missing(tmp_path: Path, pem: str) -> None:
+    # Past a minute, a 404 is GitHub's error (say, an App that can't read the repo's Actions), not a wait
+    http = probe_http().on("GET", r"/actions/runs/2$", reply(404, {"message": "Not Found"}))
+    with pytest.raises(GitHubError, match=r"GET /repos/me/probe/actions/runs/2: HTTP 404"):
+        run_probe(tmp_path, pem, [], http)
+    assert len(http.calls("GET", r"/actions/runs/2$")) == 7   # every 10 s, from the dispatch to a minute after it
+
+
 def test_the_probe_fails_when_github_doesnt_say_which_run_it_started(tmp_path: Path, pem: str) -> None:
     with pytest.raises(GitHubError, match="didn't say which run it started"):
         run_probe(tmp_path, pem, [], probe_http().on("POST", r"/dispatches$", reply(204)))

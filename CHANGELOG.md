@@ -26,6 +26,8 @@
   do. The Linux checks also try 192.168.0.1, a common router address. Nothing to apply: `runshed test` runs them.
 - runshed can run in a Linux VM with nested virtualization, serving Linux jobs: the README's "In a VM" says what the VM
   needs and what was tested (Ubuntu 24.04 in Hyper-V, with nobody signed in).
+- Fixed: `runshed test --workflow` could fail at once with "HTTP 404" for the probe run it had just started, although
+  the run was there and passed: GitHub can take some seconds to show a new run. It now waits up to a minute for it.
 
 ## 0.3.1 - 2026-12-14
 

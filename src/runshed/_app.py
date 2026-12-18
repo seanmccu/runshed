@@ -36,6 +36,7 @@ UPDATE_RUNNER = ("update runshed, then run runshed setup and runshed restart; Re
                  "the new runner")
 STATE_SECONDS = 10   # how often a long pass over the repos rewrites the service's state, well within _running's limit
 VM_CHECK_SECONDS = 600   # the checks in a fresh VM (booting it has its own limit)
+RUN_SHOWN_SECONDS = 60   # how long GitHub may answer 404 for a run it has just started, before that's an error
 _LEVELS = {"info": 20, "warn": 30, "error": 40}
 ID_FILE = "id"   # in the home folder: computer_id
 
@@ -615,7 +616,7 @@ class Runshed:
             started = self._clock()
             # Only the run this dispatch started: another computer may start one at the same time
             run_id, url = github.dispatch(repo, PROBE_WORKFLOW, ref, {"system": system.value})
-            if not self._wait_for_run(github, repo, run_id, started + timeout):
+            if not self._wait_for_run(github, repo, run_id, started, started + timeout):
                 report.bad(f"{system}: the probe didn't finish within {timeout / 60:g} minutes ({url})")
                 continue
             # A run whose jobs were all skipped (a probe workflow without this system's job) can still say success
@@ -637,10 +638,13 @@ class Runshed:
             else:
                 report.bad(f"{system}: probe {job.get('conclusion')} on {runner} ({url})")
 
-    def _wait_for_run(self, github: GitHub, repo: str, run_id: int, deadline: float) -> bool:
-        """Whether the run completed before the deadline."""
+    def _wait_for_run(self, github: GitHub, repo: str, run_id: int, started: float, deadline: float) -> bool:
+        """Whether the run, dispatched at started, completed before the deadline. GitHub can answer 404 for a run
+        it has just started: that's waited out for RUN_SHOWN_SECONDS, and after that it's GitHub's error, as for a
+        repo the App can't read."""
         while self._clock() < deadline:
-            if github.run_state(repo, run_id)[0] == "completed":
+            shown = self._clock() >= started + RUN_SHOWN_SECONDS
+            if github.run_state(repo, run_id, missing_ok=not shown)[0] == "completed":
                 return True
             self._sleep(10)
         return False
