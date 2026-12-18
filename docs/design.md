@@ -264,14 +264,16 @@ so a new runner leaves 49 days to update. Nothing updated the pins but someone r
   newer ones, the oldest of them 13 days old. A `# renovate:` comment above each pin it updates in the defaults says
   where it comes from; custom regex managers read them, and `tests/check_repo.py` checks that each comment is
   matched. It also updates CI's actions and uv, and the package's dependencies and `uv.lock`.
-- **Two paces, by what a merge changes** (decided 2026-12-14). What the machines get (the VM tools, the sbx image)
-  is checked daily, so a new runner reaches a PR the day it turns 14 days old; it reaches the machines only through a
-  release and `runshed setup`, and several can share one release, but the runner sets the deadline. Everything CI
-  tests on its own comes weekly, grouped: CI's actions in one PR, majors included, so one action's minor and major
-  aren't two PRs; uv in the workflows and `uv_build` in one PR, so CI never builds with one uv and another backend;
-  and the lock file. Daily and ungrouped, the first run opened six PRs, two of them duplicates, and each needs the
-  maintainer's merge, after which the PRs that touch the same workflow rebase. Security alerts come at once, off the
-  schedule. Not automerge: Renovate would need a way past main's code-owner approval.
+- **One weekly run, grouped by what moves together** (decided 2026-12-17). The VM tools in one PR, CI's actions in
+  one PR, majors included, so one action's minor and major aren't two PRs; uv in the workflows and `uv_build` in one
+  PR, so CI never builds with one uv and another backend; and the lock file. Daily and ungrouped, the first run opened
+  six PRs, two of them duplicates, and each needs the maintainer's merge, after which the PRs that touch the same
+  workflow rebase. Security alerts come at once, off the schedule. Not automerge: Renovate would need a way past
+  main's code-owner approval.
+  - **What changed:** from 2026-12-14 the VM tools and the sbx image were checked daily, so a new runner would reach a
+    PR the day it turned 14 days old. Weekly, it arrives at most a week later, about 21 days after its release,
+    which still leaves about 40 days of the 63 for the merge, a release and `runshed setup`. The daily run gained
+    those few days at the cost of a PR, and an email, on any day a tool had a release.
 - **The sha256s are `pin`'s:** Renovate changes a tool's version, but has no documented way to fetch the sha256 of one
   file in a release (the runner has three). So the tools the VMs get come in one PR labelled `needs-pin`; on its
   branch, `runshed pin --checksums` writes the sha256 GitHub publishes for each pinned version. CI checks each
