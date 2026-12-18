@@ -1,8 +1,8 @@
 # Design and decisions
 
-Why runshed works the way it does. The README says how to use it and AGENTS.md the rules for changing it; this
-says why, with the choices made and when. Change a decision here, in the same PR as the code that follows
-from it.
+Why runshed works the way it does. The README and the other pages in docs/ say how to use it, and AGENTS.md the
+rules for changing it; this says why, with the choices made and when. Change a decision here, in the same PR as the
+code that follows from it.
 
 ## The goal
 
@@ -33,7 +33,7 @@ Five rules follow (AGENTS.md has them as rules for changing the code):
   /repos/{owner}/{repo}/actions/runners/generate-jitconfig`), good for one runner and one job, so no reusable
   registration token is ever in a VM. A repo's other secrets stay off the machine: only environment secrets,
   on an environment only `main` can deploy to, used by jobs on GitHub's runners (decided 2026-12-14, #51; the
-  README's Security section has the rule). runshed doesn't check this: it would take another App permission, to
+  rule is in docs/workflows.md, Secrets). runshed doesn't check this: it would take another App permission, to
   read secret names and environments, for a rule the repo's owner sets once.
 - **Never a public repo.** Anyone can open a pull request there and run code on the runner; GitHub [advises
   against it](https://docs.github.com/en/actions/security-for-github-actions/security-guides/security-hardening-for-github-actions#hardening-for-self-hosted-runners).
@@ -348,7 +348,7 @@ single-use runners, a heartbeat per repo, through an App the organization owns.
   mistake in that list would run a stranger's pull requests on the user's machines.
 - **The page that creates an App stays on `127.0.0.1`,** also on a computer without a browser (runshed#85, decided
   2026-12-17): its form carries the state that ties GitHub's answer to this setup, so nobody else on the network may
-  open it. An SSH tunnel reaches it (`--port`), or the App is made by hand from a link in the README.
+  open it. An SSH tunnel reaches it (`--port`), or the App is made by hand from a link in docs/setup.md.
 - **Each App serves only its owner.** The service checks that an App's one installation is on the account that owns
   it (`GET /app`'s owner), and refuses it otherwise: an App made public by hand could be installed by anyone. A
   repo's calls go through the App of the repo's owner, and an App's list of repos is narrowed to its owner's.

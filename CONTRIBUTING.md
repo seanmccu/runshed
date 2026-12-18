@@ -49,7 +49,8 @@ src/runshed/payload/        what runs inside a VM: windows/bootstrap.ps1, linux/
                             publish.yml (a release to PyPI, started by hand on its tag)
 .github/CODEOWNERS          the maintainer owns every file, so main's ruleset counts only their approval
 renovate.json               Renovate's settings: which pins it updates, and how each PR says to apply it
-docs/                       design.md: why it works this way, and the decisions behind it
+docs/                       what the README links to, a page for each subject; design.md: why it works this
+                            way, and the decisions behind it
 examples/                   using-pick.yml and the probe workflow
 tests/                      pytest, with fakes for programs and HTTP; check_repo.py (the rules a script can check)
 .agents/skills/             steps for coding agents, one folder per task; .claude/skills/ points Claude Code to them

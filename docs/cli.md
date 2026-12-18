@@ -1,0 +1,99 @@
+# Commands
+
+`runshed --help` lists the commands, and `runshed <command> --help` describes one with its switches. The commands are
+the only public interface: the Python package behind them may change in any release.
+
+## Setting up
+
+```sh
+runshed init                    # setup, app, start and test, asking for the rights it needs
+runshed setup                   # what this computer needs for each system
+runshed app                     # create runshed's GitHub App in your browser, or store one you have
+```
+
+- **`init`** runs `setup`, `app`, `start` and `test`. Run it again after the reboot it asks for, or to pick up where it
+  stopped. `--join`: another computer, using the App one of yours made. `--port PORT`: the port of the page that
+  creates the App, for an SSH tunnel ([setup.md](setup.md#with-an-ssh-tunnel)); default: any free one.
+- **`setup`** gets what this computer needs: Windows Sandbox and the tools; the Linux template (on a Linux computer,
+  KVM, the `kvm` group and lingering first; in a container, it only checks that it can open `/dev/kvm`); Tart and the
+  macOS base VM. What it does on each system: [setup.md](setup.md#what-setup-does).
+- **`app`** creates runshed's GitHub App in your browser. One App serves one account: yours, or an organization's
+  ([setup.md](setup.md#repos-in-an-organization)). `--app-id ID --key PEM`: store an App you have, with this
+  computer's key. `--name NAME`: the new App's name (default `[github] app_name`). `--org ORGANIZATION`: create the
+  organization's App, for its repos. `--port PORT`: as for `init`.
+
+## The service
+
+```sh
+runshed start                   # start the service, and at every sign-in or boot
+runshed stop                    # stop it: heartbeat off, its VMs deleted
+runshed restart                 # stop, then start, after changing a setting
+runshed status                  # the service, its heartbeat, the repos it serves and its VMs
+runshed serve                   # the service itself, in the foreground
+```
+
+- **`start`** starts the service now and at every sign-in (a scheduled task on Windows, a LaunchAgent on a Mac) or boot
+  (a systemd user service on Linux). On Linux without systemd, as in a container, it fails: run `serve` instead.
+- **`stop`** stops it, or a `serve` that runs in the foreground. The heartbeat goes off, so jobs go to GitHub's
+  runners, and its VMs are deleted: a job running in one fails.
+- **`restart`** is `stop`, then `start`. A service that couldn't start again keeps running.
+- **`serve`** is what `start` runs in the background, and a container's command. It logs to standard output as well as
+  its file. It stops on SIGTERM, Ctrl+C or `runshed stop`, after it clears its heartbeat and deletes its VMs, which can
+  take a few minutes: give it time (`docker stop -t 180`).
+
+## Checking
+
+```sh
+runshed test                    # the settings, each App, the repos and this computer, then a fresh VM on each system
+runshed repo check OWNER/NAME   # what's missing for a repo; changes nothing
+runshed repo add OWNER/NAME     # repo check, then the changes to paste into each workflow; edits nothing
+runshed config                  # the settings it reads, checked, as config.toml names them
+```
+
+- **`test`** checks a fresh VM on each system against [isolation.md](isolation.md). `--no-probe` skips the VMs.
+  `--workflow` also runs the probe workflow and the languages workflow in `[github] probe_repo`, in a real job.
+- **`repo check`** checks the repo is private, served here and can call the pick workflow (its Actions policy too), that
+  its organization lets it have its own runners, and that each job's `runs-on` comes from the pick job. `--path CLONE`:
+  the repo's clone (default: this folder). `repo add` takes it too. More: [workflows.md](workflows.md).
+- **`config`** has `--json`: the same, with `files` (the defaults and your `config.toml`).
+
+## For scripts
+
+Every command takes these, before its name (`runshed --quiet test`):
+
+- `--config FILE` reads FILE instead of your `config.toml`: [configuration.md](configuration.md).
+- `--quiet` prints only the `!!` (warning) and `FAIL` lines.
+
+`runshed --version` prints the version.
+
+| Exit code | Meaning |
+|---|---|
+| 0 | everything passed |
+| 1 | something failed: a `FAIL` line says what |
+| 2 | a usage mistake |
+| 130 | stopped with Ctrl+C |
+
+`status` and `config` take `--json`. Read those in a script, not the text, which may change.
+
+**`status --json`** has:
+
+| Key | What |
+|---|---|
+| `running` | whether the service runs |
+| `phase` | while running: `starting` until its first pass over the repos ends, then `serving`; else `null` |
+| `task`, `service` | the state of the scheduled task, LaunchAgent or systemd service, and which of the three; both `null` where there is none, as in a container |
+| `heartbeat_seconds_ago` | how old its heartbeat is |
+| `stale_seconds` | older than this, jobs go to GitHub's runners |
+| `systems` | the systems it serves |
+| `repos` | the repos it serves now |
+| `repos_filter` | `[github] repos`; empty: all |
+| `fallback` | each system's setting |
+| `ready` | each system: `null`, or why it isn't |
+| `slots` | each VM: `name`, `phase`, `repo` |
+| `log` | where its log is |
+
+## Logs
+
+The service writes to `logs/serve.log` in the home folder, and its state (what `status` reads) to `state.json` beside
+it. `runshed serve` also writes its log to standard output (`docker logs` in a container), which the service drops. On
+a Mac, a crash's error goes to `launchd.log` there; on Linux, to systemd's journal (`journalctl --user -u runshed`).
