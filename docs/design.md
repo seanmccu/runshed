@@ -68,6 +68,11 @@ computers may serve one system (#44, "Several computers serving one system" belo
 (arm64 Linux, or x64 through Rosetta) are out of scope. On Linux the service is a systemd user service with
 lingering, so it runs from boot without anyone signed in (unlike Windows Sandbox and Tart, sbx needs no sign-in
 session). The computer is taken to be always on: runshed doesn't watch for sleep there.
+Decided 2026-12-17 (#93): that Linux computer may be a VM with nested virtualization, where sbx starts each job's
+microVM as on a computer. Only for Linux jobs: Windows Sandbox in a Windows VM is #97, and Apple's Virtualization
+framework has no nested virtualization for macOS guests. `runshed test` also tries the computer's default gateway,
+which in a VM on a NAT network is the computer under it, and warns when none of its ports answer, since sbx accepts
+every connection and then drops it.
 Each machine serves the systems its platform can (`[service] systems` overrides it), and a job picks its system by
 its labels, `[self-hosted, runshed-<system>]`.
 
