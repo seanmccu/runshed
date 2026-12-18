@@ -123,7 +123,12 @@ Every commit carries the author's GitHub noreply address (`git config user.email
 attribution anywhere: no `Co-Authored-By` trailer on a commit and no "Generated with" line in a pull request, in the
 branch's commits too, since a squash merge copies them. `.claude/settings.json` turns Claude Code's attribution off.
 
-A change a user would notice adds a line under Unreleased in `CHANGELOG.md`, in the same pull request. A change to the
+A change a user would notice adds a line under Unreleased in `CHANGELOG.md`, in the same pull request. The line goes
+in one of three groups, in this order: Features, Bugfixes, Dependency updates, and a group with nothing in it is left
+out. It is one short sub-bullet that ends with a link to the pull request:
+`([#N](https://github.com/seanmccu/runshed/pull/N))`. The pull request needs its number first, so the line goes in a
+commit after it's opened. What to run to apply a change goes in the pull request's description, not in the changelog.
+Tests, CI and refactors get no line. A change to the
 public interface (a command, a switch, `--json` output, a setting, or the pick workflow's inputs and outputs) is called
 out in its PR.
 
