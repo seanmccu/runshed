@@ -823,7 +823,8 @@ def test_the_probe_says_when_its_job_ran_on_another_computer(tmp_path: Path, pem
     other = "runshed-other-pc-abc123-windows-def456"
     passed = run_probe(tmp_path, pem, [{"name": "windows", "conclusion": "success", "runner_name": other}])
     assert passed.ok and not texts(passed, Level.OK)
-    [warning] = texts(passed, Level.WARN)
+    [warning, no_languages] = texts(passed, Level.WARN)
+    assert no_languages.startswith("me/probe has no runshed-languages.yml, so the languages aren't checked")
     assert warning.startswith(f"windows: the probe passed on {other}, not on this computer "
                               f"({runner_prefix(host_name(), computer_id(tmp_path))}...), so it checked another")
     failed = run_probe(tmp_path, pem, [{"name": "windows", "conclusion": "failure", "runner_name": other}])
@@ -1275,3 +1276,73 @@ def test_test_says_what_the_heartbeat_costs(tmp_path: Path, repos: int, every: s
     writes = round(3600 / int(every) * repos * 2)
     assert [t for t in texts(report, level) if t.startswith(f"the heartbeat: about {writes} writes an hour")]
     assert settings.stale_seconds == int(every) * 3
+
+
+def run_languages(tmp_path: Path, pem: str, jobs: list[dict[str, Any]], state: str = "completed"
+                  ) -> tuple[Report, FakeHttp]:
+    """runshed test --workflow's languages run on Linux, whose run (5) has these jobs."""
+    _github.store(tmp_path, 5, pem)
+    clock = Clock()
+    _service.write_state(tmp_path, {"running": True, "updated": clock.now, "last_heartbeat": clock.now})
+    settings = make_settings(RUNSHED_GITHUB_PROBE_REPO="me/probe", RUNSHED_SERVICE_SYSTEMS="linux",
+                             RUNSHED_SERVICE_LANGUAGES="python rust")
+    http = probe_http()
+    http.on("GET", r"/actions/workflows/runshed-languages\.yml$", reply(200, {"id": 9}))
+    http.on("POST", r"/workflows/runshed-languages\.yml/dispatches$",
+            reply(200, {"workflow_run_id": 5, "html_url": "langs"}))
+    http.on("GET", r"/actions/runs/5$", reply(200, {"status": state}))
+    http.on("GET", r"/actions/runs/5/jobs", reply(200, {"jobs": jobs}))
+    report = Report()
+    app = make(tmp_path, FakeRunner(), http, settings, clock=clock)
+    app._languages(report, app.github(), "me/probe", "main", mine(tmp_path), 1800)
+    return report, http
+
+
+def lang_job(name: str, runner: str, conclusion: str = "success") -> dict[str, Any]:
+    """A job that set its language up in 12 s (two Install steps) and took 40 s in all."""
+    return {"name": name, "conclusion": conclusion, "runner_name": runner,
+            "started_at": "2026-12-17T10:00:00Z", "completed_at": "2026-12-17T10:00:40Z",
+            "steps": [{"name": "Set up job", "started_at": "2026-12-17T10:00:00Z",
+                       "completed_at": "2026-12-17T10:00:03Z"},
+                      {"name": f"Install {name}", "started_at": "2026-12-17T10:00:03Z",
+                       "completed_at": "2026-12-17T10:00:13Z"},
+                      {"name": "Install its tools", "started_at": "2026-12-17T10:00:13Z",
+                       "completed_at": "2026-12-17T10:00:15Z"},
+                      {"name": "Build", "started_at": "2026-12-17T10:00:15Z", "completed_at": "2026-12-17T10:00:40Z"}]}
+
+
+def test_the_languages_workflow_runs_each_listed_language_and_says_how_long_it_took(tmp_path: Path, pem: str) -> None:
+    report, http = run_languages(tmp_path, pem, [lang_job("python", mine(tmp_path)), lang_job("rust", mine(tmp_path)),
+                                                 {"name": "go", "conclusion": "skipped"}])
+    assert report.ok, [line.render() for line in report.failures]
+    assert texts(report, Level.OK) == ["linux: python set up in 12 s, the job took 40 s",
+                                       "linux: rust set up in 12 s, the job took 40 s"]
+    [(_, _, body, _)] = http.calls("POST", r"runshed-languages\.yml/dispatches$")
+    assert body["inputs"] == {"system": "linux", "runner": "runshed", "languages": '["python", "rust"]'}
+
+
+def test_the_languages_workflow_fails_a_failed_language_and_warns_of_one_elsewhere(tmp_path: Path, pem: str) -> None:
+    other = "runshed-other-pc-abc123-linux-def456"
+    report, _ = run_languages(tmp_path, pem, [lang_job("python", mine(tmp_path), "failure"), lang_job("rust", other)])
+    assert texts(report, Level.FAIL) == [f"linux: python failure on {mine(tmp_path)} (langs)"]
+    [warning] = texts(report, Level.WARN)
+    assert warning.startswith(f"linux: rust passed on {other}, not on this computer")
+
+
+def test_the_languages_workflow_warns_of_a_listed_language_it_has_no_job_for(tmp_path: Path, pem: str) -> None:
+    report, _ = run_languages(tmp_path, pem, [lang_job("python", mine(tmp_path))])
+    assert report.ok
+    assert texts(report, Level.WARN) == [
+        "linux: runshed-languages.yml has no job for rust, so it isn't checked (langs)"]
+
+
+def test_the_languages_workflow_that_doesnt_finish_names_its_run(tmp_path: Path, pem: str) -> None:
+    report, _ = run_languages(tmp_path, pem, [], state="queued")
+    assert "linux: the languages workflow didn't finish within 30 minutes (langs)" in texts(report, Level.FAIL)
+
+
+def test_the_languages_workflow_is_only_warned_of_when_the_probe_repo_has_none(tmp_path: Path, pem: str) -> None:
+    report = run_probe(tmp_path, pem, [{"name": "windows", "conclusion": "success", "runner_name": mine(tmp_path)}])
+    assert report.ok
+    assert texts(report, Level.WARN) == ["me/probe has no runshed-languages.yml, so the languages aren't checked: copy "
+                                         "examples/runshed-languages.yml from runshed"]

@@ -1,0 +1,142 @@
+# The languages workflow: copy it to .github/workflows/runshed-languages.yml in the private repo [github] probe_repo
+# names, beside the probe workflow. runshed test --workflow starts it for each system this computer serves, after the
+# probe, with the languages in [service] languages, and reports each job and how long its setup (the steps named
+# Install) took. Each job is written as for GitHub's runners: it sets its language up with the usual action (rustup
+# for Rust) and builds something with one package from the language's registry, so on Linux it needs that language's
+# sites. Starting it by hand with runner: github runs the same jobs on GitHub's hosted runners, to compare (a private
+# repo pays for their minutes).
+name: runshed languages
+on:
+  workflow_dispatch:
+    inputs:
+      system:
+        description: "windows, linux or macos"
+        required: true
+        type: choice
+        options: [windows, linux, macos]
+      runner:
+        description: "runshed (this computer's runners) or github (GitHub's hosted runners, to compare)"
+        required: true
+        default: runshed
+        type: choice
+        options: [runshed, github]
+      languages:
+        description: "the languages to check, as a JSON list"
+        required: true
+        default: '["python", "node", "go", "java", "dotnet", "rust"]'
+        type: string
+permissions:
+  contents: read
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+  DOTNET_NOLOGO: "1"
+defaults:
+  run:
+    shell: bash   # Git Bash on Windows
+# Each job's runs-on: runshed's label for the system, or GitHub's hosted runner for it
+jobs:
+  python:
+    if: contains(fromJSON(inputs.languages), 'python')
+    runs-on: ${{ inputs.runner == 'github' && fromJSON('{"linux":"ubuntu-24.04","windows":"windows-2025","macos":"macos-15"}')[inputs.system] || fromJSON(format('["self-hosted","runshed-{0}"]', inputs.system)) }}
+    timeout-minutes: 20
+    steps:
+      - name: Install python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - name: Build
+        run: |
+          python -m venv app
+          if [ -d app/Scripts ]; then app=app/Scripts/python; else app=app/bin/python; fi   # Windows, or not
+          "$app" -m pip install --disable-pip-version-check six
+          "$app" -c "import six, sys; print(sys.version, six.__version__)"
+
+  node:
+    if: contains(fromJSON(inputs.languages), 'node')
+    runs-on: ${{ inputs.runner == 'github' && fromJSON('{"linux":"ubuntu-24.04","windows":"windows-2025","macos":"macos-15"}')[inputs.system] || fromJSON(format('["self-hosted","runshed-{0}"]', inputs.system)) }}
+    timeout-minutes: 20
+    steps:
+      - name: Install node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+      - name: Build
+        run: |
+          mkdir app && cd app
+          npm init -y > /dev/null
+          npm install --no-audit --no-fund is-number
+          node -e "console.log(require('is-number')(5))"
+
+  go:
+    if: contains(fromJSON(inputs.languages), 'go')
+    runs-on: ${{ inputs.runner == 'github' && fromJSON('{"linux":"ubuntu-24.04","windows":"windows-2025","macos":"macos-15"}')[inputs.system] || fromJSON(format('["self-hosted","runshed-{0}"]', inputs.system)) }}
+    timeout-minutes: 20
+    steps:
+      - name: Install go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.25"
+          cache: false
+      - name: Build
+        run: |
+          mkdir app && cd app
+          go mod init example.com/app
+          printf 'package main\n\nimport (\n\t"fmt"\n\n\t"github.com/google/uuid"\n)\n\nfunc main() { fmt.Println(uuid.NewString()) }\n' > main.go
+          go mod tidy
+          go run .
+
+  java:
+    if: contains(fromJSON(inputs.languages), 'java')
+    runs-on: ${{ inputs.runner == 'github' && fromJSON('{"linux":"ubuntu-24.04","windows":"windows-2025","macos":"macos-15"}')[inputs.system] || fromJSON(format('["self-hosted","runshed-{0}"]', inputs.system)) }}
+    timeout-minutes: 20
+    steps:
+      - name: Install java
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: Install gradle
+        uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        with:
+          gradle-version: "8.14.3"
+          cache-disabled: true
+      - name: Is Maven there
+        run: |
+          mvn --version || echo "no Maven: only a project with the Maven wrapper (mvnw) builds with it here"
+      - name: Build
+        run: |
+          mkdir app && cd app
+          gradle init --type java-application --dsl kotlin --test-framework junit-jupiter --project-name app \
+            --package app --no-split-project --java-version 21 --use-defaults --no-daemon
+          gradle build --no-daemon
+
+  dotnet:
+    if: contains(fromJSON(inputs.languages), 'dotnet')
+    runs-on: ${{ inputs.runner == 'github' && fromJSON('{"linux":"ubuntu-24.04","windows":"windows-2025","macos":"macos-15"}')[inputs.system] || fromJSON(format('["self-hosted","runshed-{0}"]', inputs.system)) }}
+    timeout-minutes: 20
+    steps:
+      - name: Install dotnet
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: "8.0.x"
+      - name: Build
+        run: |
+          dotnet new console -o app
+          cd app
+          dotnet add package Newtonsoft.Json
+          dotnet run
+
+  rust:
+    if: contains(fromJSON(inputs.languages), 'rust')
+    runs-on: ${{ inputs.runner == 'github' && fromJSON('{"linux":"ubuntu-24.04","windows":"windows-2025","macos":"macos-15"}')[inputs.system] || fromJSON(format('["self-hosted","runshed-{0}"]', inputs.system)) }}
+    timeout-minutes: 20
+    steps:
+      # As many Rust jobs do: rustup is there on GitHub's runners (and in runshed's Linux template)
+      - name: Install rust
+        run: rustup show active-toolchain || rustup toolchain install stable --profile minimal
+      - name: Build
+        run: |
+          cargo new app
+          cd app
+          cargo add itoa
+          cargo run

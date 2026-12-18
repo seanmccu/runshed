@@ -296,7 +296,7 @@ install and start again.
 | `runshed stop` | | Stops it: heartbeat off (jobs go to GitHub's runners), its VMs deleted |
 | `runshed restart` | | `stop`, then `start`, after changing a setting. A service that couldn't start again keeps running |
 | `runshed status` | `--json`: for scripts (below) | The service, its heartbeat, the repos it serves and its VMs |
-| `runshed test` | `--no-probe`: skip the VMs. `--workflow`: also run the probe workflow in `[github] probe_repo` | Checks the settings, each App, the repos and this computer, then a fresh VM on each system |
+| `runshed test` | `--no-probe`: skip the VMs. `--workflow`: also run the probe workflow and the languages workflow in `[github] probe_repo` | Checks the settings, each App, the repos and this computer, then a fresh VM on each system |
 | `runshed repo check OWNER/NAME` | `--path CLONE`: the repo's clone (default: this folder) | Checks the repo is private, served here and can call the pick workflow (its Actions policy too), that its organization lets it have its own runners, and that each job's `runs-on` comes from the pick job. Changes nothing |
 | `runshed repo add OWNER/NAME` | `--path CLONE` | `repo check`, then prints the changes to paste into each workflow. Edits nothing |
 | `runshed config` | `--json`: the same, with `files` (the defaults and your `config.toml`) | The settings it reads, checked, as `config.toml` names them |
@@ -340,7 +340,7 @@ stay in the defaults: your settings can't change them.
 | Setting | Default | What |
 |---|---|---|
 | `[github] repos` | empty: all | narrows the private repos the App is installed on to these, for a computer that should serve only some |
-| `[github] probe_repo` | empty | where the probe workflow is, for `test --workflow` |
+| `[github] probe_repo` | empty | where the probe workflow and the languages workflow are, for `test --workflow` |
 | `[github] app_name` | runshed | the name `app` offers for a new App |
 | `[service] systems` | empty: all it can | the systems this computer serves (`windows`, `linux` on Windows; `macos` on a Mac; `linux` on Linux) |
 | `[service] poll_seconds` | 15 | how often it looks for queued jobs |
@@ -390,6 +390,12 @@ A site is a public host name, or `*.` and a name for its subdomains. An address,
 (`.local`, `.lan`, `.internal`, `.ts.net`) is refused, and each sandbox's deny rule keeps private addresses out
 whatever a name leads to (see [Security](#security)). Adding a site loosens what Linux jobs reach only by that
 site, for jobs on this computer.
+
+To check them, copy `examples/runshed-languages.yml` to `.github/workflows/` in your probe repo (`[github]
+probe_repo`). It has a job per language that sets it up with the usual action and builds something with a package
+from its registry. `runshed test --workflow` runs it on each system served, with your languages, and says how long
+each one's setup took. Started by hand with `runner: github`, it runs the same jobs on GitHub's hosted runners, to
+compare.
 
 **Turning the fallback off.** `fallback = false` under a system's table makes its jobs wait for this machine
 instead of going to GitHub's runners (paid minutes) while it's off, so CI waits too. The service writes it to each

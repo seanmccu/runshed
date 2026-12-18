@@ -496,10 +496,20 @@ class GitHub:
             raise GitHubError(f"GitHub started {workflow} in {repo} but didn't say which run it started")
         return run_id, str(data.get("html_url", ""))
 
+    def has_workflow(self, repo: str, workflow: str) -> bool:
+        """Whether the repo has the workflow file (on its default branch)."""
+        return self.call("GET", f"/repos/{repo}/actions/workflows/{quote(workflow)}", ok_statuses=(404,)) is not None
+
     def run_jobs(self, repo: str, run_id: int) -> list[dict[str, Any]]:
         data = self.call("GET", f"/repos/{repo}/actions/runs/{run_id}/jobs?per_page=100")
         jobs = data.get("jobs", []) if isinstance(data, dict) else []
         return [j for j in jobs if isinstance(j, dict)]
+
+
+def seconds(job_or_step: dict[str, Any]) -> float:
+    """How long a run's job or step took, from GitHub's started_at and completed_at; 0 when it has no times."""
+    start, end = _timestamp(job_or_step.get("started_at")), _timestamp(job_or_step.get("completed_at"))
+    return end - start if start and end >= start else 0.0
 
 
 def _timestamp(text: object) -> float:

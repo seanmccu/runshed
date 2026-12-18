@@ -15,7 +15,7 @@ from typing import Any, TextIO
 
 from . import _config
 from . import _github as _github_store
-from ._app import APP_NAME, PROBE_WORKFLOW, Runshed, fallback_words, repos_from
+from ._app import APP_NAME, LANGUAGES_WORKFLOW, PROBE_WORKFLOW, Runshed, fallback_words, repos_from
 from ._errors import RunshedError, SettingsError
 from ._http import UrllibHttp
 from ._manifest_page import ManifestPage
@@ -89,7 +89,8 @@ def build_parser() -> argparse.ArgumentParser:
                     "system and check what a job in it can and can't reach")
     c.add_argument("--no-probe", action="store_true", help="skip the VMs: only the settings, the App and the repos")
     c.add_argument("--workflow", action="store_true",
-                   help=f"also run the probe workflow ({PROBE_WORKFLOW}) in [github] probe_repo, through GitHub")
+                   help=f"also run the probe workflow ({PROBE_WORKFLOW}) and the languages workflow "
+                        f"({LANGUAGES_WORKFLOW}) in [github] probe_repo, through GitHub")
     c = cmd("repo", "check a repo is set up to run its jobs here, or print what to change so it is")
     repo = c.add_subparsers(dest="repo_command", metavar="<repo command>", required=True)
     r = repo.add_parser("check", help="check a repo is private, served here and able to call the pick workflow, "

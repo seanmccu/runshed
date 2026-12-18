@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `runshed test --workflow` also runs `examples/runshed-languages.yml`, when the probe repo has a copy: a job per
+  language in `[service] languages` that sets it up as on GitHub's runners and builds something with a package from
+  its registry. It reports each language's job on each system, and how long its setup took. Started by hand with
+  `runner: github`, the workflow runs the same jobs on GitHub's hosted runners, to compare.
+
 - Linux jobs get rustup 1.29.3, as on GitHub's Linux runners: a Rust job that runs `rustup toolchain install` (or
   `rustup show active-toolchain`) works, where it failed with "rustup: command not found". The template has no
   toolchain: a job installs the one it needs from Rust's sites. rustup's own updates are off, so its pin decides.
