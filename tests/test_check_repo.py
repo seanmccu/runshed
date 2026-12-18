@@ -1,4 +1,5 @@
-"""tests/check_repo.py's check of the agent skills and their pointers: each way it can fail, and --fix."""
+"""tests/check_repo.py's checks of the agent skills and their pointers (each way they can fail, and --fix), and of
+the example container's pins."""
 
 from __future__ import annotations
 
@@ -8,6 +9,26 @@ import check_repo as check
 import pytest
 
 SKILL = "---\nname: {name}\ndescription: Do it. Use when asked.\n---\n\n# Steps\n\n1. Do it.\n"
+
+
+def test_the_example_containers_pins_pass_as_they_are() -> None:
+    assert check.container_problems(check.DOCKERFILE.read_text(encoding="utf-8"),
+                                    check.CI.read_text(encoding="utf-8")) == []
+
+
+def test_the_example_container_needs_digests_the_base_images_date_and_cis_uv() -> None:
+    dockerfile = check.DOCKERFILE.read_text(encoding="utf-8")
+    ci = check.CI.read_text(encoding="utf-8")
+    base = dockerfile.split("FROM ubuntu:", 1)[1].split("@", 1)[0]
+    # What Renovate's pull request for a newer base image changes: the tag (and its digest), not SNAPSHOT
+    newer = dockerfile.replace(f"FROM ubuntu:{base}@", "FROM ubuntu:noble-20991231@")
+    assert check.container_problems(newer, ci) == [
+        f"examples/container/Dockerfile: SNAPSHOT is {base[6:14]}, but the base image is from 20991231: set "
+        "SNAPSHOT=20991231T000000Z"]
+    unpinned = dockerfile.replace(f"FROM ubuntu:{base}@sha256:", "FROM ubuntu@nope:")
+    assert any("is not pinned by tag and digest" in p for p in check.container_problems(unpinned, ci))
+    other_uv = ci.replace("UV_VERSION: ", "UV_VERSION: 9.", 1)
+    assert [p for p in check.container_problems(dockerfile, other_uv) if "but CI uses 9." in p]
 
 
 def _skill(root: Path, name: str = "do-it", content: str = SKILL) -> Path:
