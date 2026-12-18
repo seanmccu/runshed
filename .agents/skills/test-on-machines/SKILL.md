@@ -25,7 +25,8 @@ When a change matches several rows, do the most thorough test. `runshed test` ne
 does, so a new runner version gets `--workflow` too.
 
 A check that changes in `payload/<system>/probe.*` changes in `examples/runshed-probe.yml` too. `--workflow` runs the copy
-in the probe repo (`[github] probe_repo`), so that copy has to be updated first: ask the maintainer.
+in the probe repo (`[github] probe_repo`), so that copy has to be updated first: ask the maintainer. The same goes for
+`examples/runshed-languages.yml`, which `--workflow` runs after the probe.
 
 You can test only on the computer you run on. For the other systems, say in the pull request that they aren't tested, and
 which commands the maintainer has to run there.

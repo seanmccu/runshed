@@ -134,7 +134,8 @@ jobs:
           curl -fsSL -o "$tarball" "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/${tarball}"
           echo "${ACTIONLINT_SHA256}  ${tarball}" | sha256sum --check
           tar -xzf "$tarball" actionlint
-          ./actionlint -color
+          # the workflows, and the languages workflow a probe repo copies
+          ./actionlint -color .github/workflows/*.yml examples/runshed-languages.yml
 
   linux-template:
     # payload/linux/build.sh, run the way runshed setup runs it: as root (sudo bash -s) in the pinned base image
