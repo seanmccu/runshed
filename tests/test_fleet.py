@@ -301,6 +301,8 @@ def test_a_repo_whose_runner_cant_be_made_leaves_the_vm_to_the_next_job() -> Non
     h.fleet.tick()
     assert [repo for repo, _ in h.github.made] == ["me/two"]
     assert [t for _, t in h.logs].count("me/one: no runner") == 1   # once a pass, not once a job
+    # The refused runner left no slot behind, to pass for a warm VM that never starts: me/two's VM boots
+    assert [s.repo for s in h.fleet.slots] == ["me/two"] and len(h.pending) == 1
 
 
 def test_a_runner_that_started_its_job_stops_covering_it() -> None:

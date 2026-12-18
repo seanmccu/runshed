@@ -5,6 +5,9 @@
 - When a system's VMs are all in use, the next free one goes to the oldest queued job, whichever repo it's in. Before,
   it went to the first repo in the list with a queued job, so a busy repo could keep the jobs of repos after it
   waiting for as long as it had any. Apply with `runshed restart`.
+- Fixed: when GitHub refused to make a runner for a job, the service kept a VM slot that never started, and gave the
+  next job to it. That job never ran, and the slot held one of the system's VMs until the service restarted: with
+  Windows' one VM, no Windows job ran there until then. Apply with `runshed restart`.
 - Linux jobs can't reach a private address or this computer's public address even through a name sbx allows: sbx's
   proxy connects an allowed name to wherever it resolves, the host's own localhost included. Each job's sandbox now
   gets a deny rule for those addresses, scoped to it, and `runshed test` checks it. Linux jobs now need the public

@@ -505,17 +505,22 @@ class Fleet:
     def _assign(self, repo: str, system: System, now: float) -> None:
         warm = next((s for s in self.slots if s.system is system and s.repo is None and s.phase in ("booting", "warm")),
                     None)
-        slot = warm or self._new_slot(system, now, start=False)
+        # The runner first: a slot made before it, when GitHub refuses one, would never start, yet pass for warm
+        name = warm.name if warm else self._slot_name(system)
         # A JIT runner gets only the labels it's given: without self-hosted, runs-on: [self-hosted, ...] never matches
-        jit = self._github.jit_runner(repo, slot.name, ["self-hosted", system.label])
+        jit = self._github.jit_runner(repo, name, ["self-hosted", system.label])
+        slot = warm or self._new_slot(system, now, start=False, name=name)
         slot.repo, slot.runner_id, slot.assigned_at = repo, jit.runner_id, now
         slot.jit.put(jit.config)
         self._log("info", f"{repo}: {system} runner {slot.name} for a queued job")
         if warm is None:
             self._start(slot)
 
-    def _new_slot(self, system: System, now: float, *, start: bool) -> Slot:
-        slot = Slot(f"{self.prefix}{system.value}-{secrets.token_hex(3)}", system, now)
+    def _slot_name(self, system: System) -> str:
+        return f"{self.prefix}{system.value}-{secrets.token_hex(3)}"
+
+    def _new_slot(self, system: System, now: float, *, start: bool, name: str | None = None) -> Slot:
+        slot = Slot(name or self._slot_name(system), system, now)
         with self._lock:
             self.slots.append(slot)
         if start:
