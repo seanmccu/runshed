@@ -263,6 +263,16 @@ while another serves. There's no lock or leader between them; each one's service
 - **Which computer takes a job** is whichever looks first. A preference between computers would need a setting, and
   isn't needed yet.
 
+## Which job gets a free VM
+
+Decided 2026-12-17: when a system is at its limit of VMs, the oldest queued job gets the next free one, whichever
+repo it's in. The service used to start runners as it went through the repos, so a busy repo early in the list took
+every VM that came free, and a later repo's jobs waited as long as it had any queued: six Windows jobs once waited
+over 25 minutes while an earlier repo got the one sandbox every 2 minutes. Now a tick first goes through every repo
+to find the jobs no runner covers, then starts runners for them oldest first, by when GitHub says each was queued.
+Runners aren't tied to jobs, so in a repo with some jobs covered, the newest count as the ones still waiting. A
+rotating start repo was weighed: it would take turns between repos, but not by how long a job has waited.
+
 ## Keeping the pins current
 
 Decided 2026-12-12: Renovate. GitHub stops
