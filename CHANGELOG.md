@@ -18,6 +18,7 @@
   - `runshed config --json` shows the sbx package's sha256, and `runshed pin` updates it ([#113](https://github.com/seanmccu/runshed/pull/113))
   - `runshed serve` runs the service in the foreground, with its log on standard output ([#113](https://github.com/seanmccu/runshed/pull/113))
 - Bugfixes
+  - The macOS base VM keeps SSH and screen sharing off: its build VM shuts down before it's kept ([#125](https://github.com/seanmccu/runshed/pull/125))
   - Linux jobs can't reach private addresses, even through a name sbx allows ([#107](https://github.com/seanmccu/runshed/pull/107))
   - A job that GitHub refused a runner for no longer holds a VM slot until a restart ([#115](https://github.com/seanmccu/runshed/pull/115))
   - `runshed app --app-id --key` checks the key with GitHub before storing it ([#95](https://github.com/seanmccu/runshed/pull/95))
