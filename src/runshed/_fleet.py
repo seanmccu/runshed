@@ -48,11 +48,13 @@ class Backend(Protocol):
         starting it failed (the job's own result is on GitHub)."""
         ...
 
-    def probe(self, handle: str, timeout: float, port: int, public: Sequence[str] = ()) -> list[Check]:
+    def probe(self, handle: str, timeout: float, port: int, public: Sequence[str] = (),
+              gateway: Sequence[str] = ()) -> list[Check]:
         """runshed test's checks in the VM, as a job's user would run them: what it can and can't reach. port:
         runshed test's listener on this computer (_listener), which the VM tries and mustn't reach. public: this
         computer's public address's ports that answered from here (address:port, _public), which it mustn't reach
-        either."""
+        either. gateway: this computer's default gateway's ports that answered from here (address:port, _gateway),
+        which a Linux VM tries too; the others check their own way."""
         ...
 
     def destroy(self, handle: str) -> None:
@@ -100,6 +102,15 @@ class Slot:
     def view(self) -> dict[str, Any]:
         return {"name": self.name, "system": self.system.value, "phase": self.phase, "repo": self.repo,
                 "created": self.created, "error": self.error}
+
+
+@dataclass(frozen=True)
+class Want:
+    """A queued job no runner covers yet: it needs a VM of its system."""
+
+    queued_at: float   # when it was queued; when GitHub didn't say, the tick that saw it
+    repo: str
+    system: System
 
 
 def runner_prefix(host: str, ident: str) -> str:
@@ -165,13 +176,15 @@ class Fleet:
         self._write_repo_settings()
         if now - self.last_heartbeat >= self._settings.heartbeat_seconds:
             self._heartbeat(now)
+        wants: list[Want] = []
         for repo in self._each():
             try:
                 jobs = self._github.active_jobs(repo)
-                self._fill(repo, jobs, now)
+                wants += self._fill(repo, jobs, now)
                 self._move_stranded(repo, jobs.queued, now)
             except RunshedError as e:
                 self._log("error", f"{repo}: {e}")
+        self._hand_out(wants, now)
         self._rerun_cancelled(now)
         self._expire(now)
         self._keep_warm(now)
@@ -299,8 +312,8 @@ class Fleet:
                     self._log("error", f"{repo}: heartbeat: {e}")
         self.last_heartbeat = now
 
-    def _fill(self, repo: str, jobs: ActiveJobs, now: float) -> None:
-        """Gives each of the repo's queued jobs for a system served here a runner, within each system's limit. What
+    def _fill(self, repo: str, jobs: ActiveJobs, now: float) -> list[Want]:
+        """The repo's queued jobs for a system served here that no runner covers yet, for _hand_out. What
         already covers a job: this computer's VMs whose runner hasn't started one, other computers' idle runners
         (_others), as GitHub gives a queued job to any idle runner with its labels, and any computer's busy runner
         that runs none of the jobs in progress: GitHub marks a runner busy when it hands it a job, and lists the job
@@ -308,7 +321,7 @@ class Fleet:
         up = self._systems_up()
         mine = [s for s in self.slots if s.repo == repo]
         if not mine and not any(system.label in j.labels for j in jobs.queued for system in up):
-            return
+            return []
         listed = self._github.runners(repo)
         by_id = {r.runner_id: r for r in listed}
         for slot in mine:
@@ -327,14 +340,34 @@ class Fleet:
         if any(n > 0 for n in missing.values()):
             # A runner may have taken a job between the two lists: busy in the runners while the job was still
             # queued in the jobs. Jobs listed after the runners say which jobs are in progress now.
-            missing = short(self._github.active_jobs(repo))
+            jobs = self._github.active_jobs(repo)
+            missing = short(jobs)
+        wants: list[Want] = []
         for system in up:
-            for _ in range(max(0, missing[system])):
-                if not self._room(system):
-                    self._once(f"full-{repo}-{system}-{int(now) // 300}", "info",
-                               f"{repo}: a {system} job waits for a free VM ({self._settings.max(system)} at once)")
-                    break
-                self._assign(repo, system, now)
+            if missing[system] <= 0:
+                continue
+            # What covers a job isn't tied to it: count the oldest as covered, and the newest as the ones short
+            queued = sorted(j.queued_at or now for j in jobs.queued if system.label in j.labels)
+            wants += [Want(at, repo, system) for at in queued[-missing[system]:]]
+        return wants
+
+    def _hand_out(self, wants: list[Want], now: float) -> None:
+        """Gives the jobs short of a runner, from every repo, a VM each while their system has room: oldest queued
+        first, so a busy repo early in the list can't keep a later one's jobs waiting."""
+        failed: set[str] = set()
+        for want in sorted(wants, key=lambda w: w.queued_at):
+            if want.repo in failed:
+                continue
+            if not self._room(want.system):
+                self._once(f"full-{want.repo}-{want.system}-{int(now) // 300}", "info",
+                           f"{want.repo}: a {want.system} job waits for a free VM "
+                           f"({self._settings.max(want.system)} at once)")
+                continue
+            try:
+                self._assign(want.repo, want.system, now)
+            except RunshedError as e:
+                failed.add(want.repo)
+                self._log("error", f"{want.repo}: {e}")
 
     def _others(self, repo: str, listed: Sequence[RunnerInfo], now: float) -> list[RunnerInfo]:
         """Other computers' runshed runners in the repo that will take a queued job: idle, and online, or offline
@@ -472,17 +505,22 @@ class Fleet:
     def _assign(self, repo: str, system: System, now: float) -> None:
         warm = next((s for s in self.slots if s.system is system and s.repo is None and s.phase in ("booting", "warm")),
                     None)
-        slot = warm or self._new_slot(system, now, start=False)
+        # The runner first: a slot made before it, when GitHub refuses one, would never start, yet pass for warm
+        name = warm.name if warm else self._slot_name(system)
         # A JIT runner gets only the labels it's given: without self-hosted, runs-on: [self-hosted, ...] never matches
-        jit = self._github.jit_runner(repo, slot.name, ["self-hosted", system.label])
+        jit = self._github.jit_runner(repo, name, ["self-hosted", system.label])
+        slot = warm or self._new_slot(system, now, start=False, name=name)
         slot.repo, slot.runner_id, slot.assigned_at = repo, jit.runner_id, now
         slot.jit.put(jit.config)
         self._log("info", f"{repo}: {system} runner {slot.name} for a queued job")
         if warm is None:
             self._start(slot)
 
-    def _new_slot(self, system: System, now: float, *, start: bool) -> Slot:
-        slot = Slot(f"{self.prefix}{system.value}-{secrets.token_hex(3)}", system, now)
+    def _slot_name(self, system: System) -> str:
+        return f"{self.prefix}{system.value}-{secrets.token_hex(3)}"
+
+    def _new_slot(self, system: System, now: float, *, start: bool, name: str | None = None) -> Slot:
+        slot = Slot(name or self._slot_name(system), system, now)
         with self._lock:
             self.slots.append(slot)
         if start:

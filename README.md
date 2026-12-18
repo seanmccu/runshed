@@ -40,9 +40,10 @@ them), and jobs that need secrets, which should stay on GitHub's runners ([Secur
 **You need:**
 
 - **For Windows jobs:** a PC with Windows 11 Pro.
-- **For Linux jobs:** that PC, or an x64 Linux computer with virtualization on (KVM), on Ubuntu 24.04 or later. Either
-  way, Docker Sandboxes (sbx), signed in to a Docker account (`sbx login`), with its network policy set up
-  (`sbx policy init balanced`).
+- **For Linux jobs:** that PC, or an x64 Linux computer with virtualization on (KVM), on Ubuntu 24.04 or later, or a
+  Linux VM like that ([In a VM](#in-a-vm)), or a container on either ([In a container](#in-a-container)). Either
+  way, Docker Sandboxes (sbx), signed in to a Docker account
+  (`sbx login`), with its network policy set up (`sbx policy init balanced`).
 - **For macOS jobs:** a Mac with Apple silicon, on macOS 26 or newer, with about 80 GB free.
 - [uv](https://docs.astral.sh/uv/), and a real terminal (not one inside an app that keeps its own copy of your
   profile).
@@ -151,6 +152,95 @@ organization's App.
 **When another computer already made the App,** don't use `init --join`, which waits for a browser's download. Do steps
 2 to 4 with the App you have, so the server gets a key of its own, then run `runshed init`.
 
+### In a VM
+
+runshed can run in a Linux VM instead of straight on a computer, say on a home server whose services already run in
+VMs. Nothing changes for the jobs: each one still gets its own sandbox, which sbx starts inside the VM. This works for
+Linux jobs only. Windows Sandbox in a Windows VM isn't tested yet
+([#97](https://github.com/seanmccu/runshed/issues/97)), and a macOS VM can't run VMs of its own.
+
+The VM needs:
+
+- **x64 Ubuntu 24.04 or later, with nested virtualization,** so that `/dev/kvm` is there inside it. `setup` checks.
+  - **Hyper-V:** with the VM off, in an elevated PowerShell on the computer:
+    `Set-VMProcessor -VMName <VM> -ExposeVirtualizationExtensions $true`.
+  - **Other hypervisors** (KVM, Proxmox, VMware) aren't tested. The VM has to get the CPU's virtualization
+    extensions, such as Proxmox's CPU type `host`.
+- **Room for the sandboxes:** each Linux job may use up to `[linux] cpus` and `memory_mb` (4 and 8 GB), and
+  `[linux] max` of them run at once (2). The tested VM had 4 CPUs and 12 GB.
+
+Then set it up as a [headless machine](#a-headless-machine): sbx signed in with an access token, and the App created
+through a tunnel or given to it by hand. The service starts when the VM boots, with nobody signed in.
+
+`runshed test` checks that a job can't reach the VM's default gateway, which is the computer under it on a NAT
+network, such as Hyper-V's Default Switch. On a bridged network the gateway is your router, and the computer under
+the VM is one more address on your network: jobs can't reach it either, as with every private address, but the test
+doesn't try it.
+
+**Tested** on Ubuntu 24.04 in Hyper-V on Windows 11, on an AMD Ryzen 9 5900X: `runshed init` with no browser on the
+VM, `runshed test --workflow`, and a reboot with nobody signed in. A job's sandbox started and computed as fast as
+one on the computer itself; running many small programs (200 git commits) took 15 to 20% longer. sbx has a
+[report of TLS failures](https://github.com/docker/sbx-releases/issues/991) in nested VMs on one AMD cloud server,
+for connections that go around its proxy; on this computer, 20 downloads each way all worked.
+
+### In a container
+
+runshed can also run in a container on a Linux computer or VM, serving Linux jobs. Each job still gets its own
+sandbox, which sbx starts from inside the container. `examples/container` has a Dockerfile and a Compose file that
+build an image from your clone of runshed: Ubuntu 24.04, sbx and runshed, each at the version the clone pins. Windows
+and macOS jobs can't run in a container, and neither can Docker Desktop's: on Windows and macOS its containers run in
+a VM of its own, with no KVM.
+
+The container gets `/dev/kvm` and the computer's `kvm` group, which is what sbx needs, and nothing else: no
+`--privileged`, no capabilities, no folder or socket of the computer's. It runs as a normal user (uid 1000) with no
+`sudo`, and Docker's own seccomp and AppArmor profiles stay on. Its home folder is a volume: runshed's settings and
+the App's key, sbx's sign-in and the template stay there when the container is recreated.
+
+The computer needs:
+
+- **x64 Linux with `/dev/kvm`,** as for runshed itself: a computer, or a VM with nested virtualization
+  ([In a VM](#in-a-vm)). Its user needs no `kvm` group or lingering: the container has them.
+- **Docker Engine with Compose and buildx.** On Ubuntu, Docker's own packages
+  (`curl -fsSL https://get.docker.com | sudo sh`), or Ubuntu's: `sudo apt install docker.io docker-compose-v2
+  docker-buildx`.
+
+Then, in a clone of runshed, checked out at the release you want (`git checkout v<version>`). Use `sudo docker`
+if your user isn't in the `docker` group:
+
+1. **Build the image:**
+
+   ```sh
+   cd examples/container
+   echo "KVM_GID=$(getent group kvm | cut -d: -f3)" > .env
+   docker compose build
+   ```
+2. **Sign sbx in, in a shell in the container:** `docker compose run --rm runshed bash`. There, sign in with an
+   access token, as on a [headless machine](#a-headless-machine) (`read -rs DOCKER_PAT`, then `sbx login` and
+   `unset DOCKER_PAT`), then run `sbx policy init balanced` and `exit`.
+3. **Give it the GitHub App,** made by hand as on a [headless machine](#a-headless-machine) (Without a tunnel),
+   or one you already have. With the key file in this folder:
+
+   ```sh
+   docker compose run --rm -T runshed sh -c 'cat > /tmp/app.pem && runshed app --app-id <ID> --key /tmp/app.pem' < <file>.pem
+   ```
+
+   It checks the key with GitHub and keeps a copy in the volume. Delete the file.
+4. **Start it:** `docker compose up -d`. Each start runs `runshed setup` (it builds the template the first time, a
+   minute or two), then `runshed serve`. The container starts again when the computer does.
+5. **Check it:** `docker compose exec runshed runshed test`. Then install the App on your repos and point their
+   workflows at the pick job, as in [Getting started](#getting-started) (steps 3 and 4).
+
+`docker compose logs -f` shows the service's log, and `docker compose exec runshed runshed status` its state. Runner
+names carry the container's host name, `runshed` unless `.env` sets `RUNSHED_HOSTNAME`. A setting goes in the
+volume's `config.toml` (`docker compose exec runshed sh -c 'cat >> ~/.runshed/config.toml'`), or in the Compose
+file as a `RUNSHED_<TABLE>_<KEY>` variable under `environment:`.
+
+**Updating:** check out the new release, then `docker compose build` and `docker compose up -d`. The old container
+gets three minutes to delete its VMs, and the new one builds a new template if the pins changed.
+
+**Tested** on Ubuntu 24.04 in a Hyper-V VM, with Ubuntu's Docker 29: the steps above, `runshed test --workflow`, and
+`docker compose up -d` again after a rebuild, which kept sbx's sign-in and the App.
+
 ### What `setup` does
 
 `init` runs `setup`, `app`, `start` and `test`; you can run them one at a time instead (Commands). A system it can't
@@ -163,8 +253,9 @@ you fix it and run `init` again. Every download is checked against its pinned sh
   Sandbox runs one sandbox at a time, so Windows jobs run one after another, and you can't open it yourself while
   one runs: `runshed stop` first.
 - **Linux jobs:** builds the template each job's sandbox is made from (a minute or two): sbx's shell image, with
-  Docker inside, plus the Actions runner and shellcheck. runshed never sets sbx's network rules itself: `balanced`,
-  sbx's recommended policy, lets sandboxes reach GitHub, package registries and AI services and nothing else. Without
+  Docker inside, plus the Actions runner and shellcheck. runshed never sets sbx's global network rules: `balanced`,
+  sbx's recommended policy, lets sandboxes reach GitHub, package registries and AI services and nothing else. Its own
+  rules apply to its jobs' sandboxes only (see [Security](#security)). Without
   sbx on Windows, serve Windows only: `[service] systems = ["windows"]`.
 
   sbx needs a Docker account. It keeps its sign-in fresh while it's used, but Docker can still end it. Linux jobs then
@@ -173,8 +264,8 @@ you fix it and run `init` again. Every download is checked against its pinned sh
 - **A Linux computer:** first checks the CPU is x64 and `/dev/kvm` is there, then adds you to the `kvm` group (sbx
   needs it) and turns on lingering (so the service, a systemd user service, runs from boot without anyone signed
   in): `init` runs the two `sudo` commands, and `setup` alone prints them. A new group takes a reboot to reach
-  your sessions, so `init` asks for one and picks up after it. runshed is tested on Ubuntu 24.04 in WSL 2; a
-  separate Linux computer isn't tested yet. To install sbx on Ubuntu:
+  your sessions, so `init` asks for one and picks up after it. runshed is tested on Ubuntu 24.04 in WSL 2 and in a
+  Hyper-V VM ([In a VM](#in-a-vm)); a separate Linux computer isn't tested yet. To install sbx on Ubuntu:
 
   ```sh
   curl -fsSL https://get.docker.com | sudo REPO_ONLY=1 sh
@@ -185,10 +276,11 @@ you fix it and run `init` again. Every download is checked against its pinned sh
 
   `sbx login` signs in through a browser. On a headless machine, you can sign in with a Docker
   [personal access token](https://docs.docker.com/security/access-tokens/) instead, read without showing it or
-  keeping it in your shell's history:
+  keeping it in your shell's history. Make the token in Docker's account settings, under Personal access tokens.
+  Then run `read -rs DOCKER_PAT` alone: it waits on an empty line without showing what you type, so paste the token
+  there and press Enter. Then:
 
   ```sh
-  read -rs DOCKER_PAT   # paste the token, then press Enter
   echo "$DOCKER_PAT" | sbx login --username <your Docker username> --password-stdin
   unset DOCKER_PAT
   ```
@@ -256,12 +348,13 @@ install and start again.
 | Command | Flags | What it does |
 |---|---|---|
 | `runshed init` | `--join`: another computer, using the App one of yours made. `--port PORT`: the port of the page that creates the App, for an SSH tunnel ([A headless machine](#a-headless-machine)); default: any free one | `setup`, `app`, `start` and `test`, asking for the rights it needs. Run again after the reboot, or to pick up where it stopped |
-| `runshed setup` | | What this computer needs: Windows Sandbox and the tools; the Linux template (on a Linux computer, KVM, the `kvm` group and lingering first); Tart and the macOS base VM |
+| `runshed setup` | | What this computer needs: Windows Sandbox and the tools; the Linux template (on a Linux computer, KVM, the `kvm` group and lingering first; in a container, it only checks that it can open `/dev/kvm`); Tart and the macOS base VM |
 | `runshed app` | `--app-id ID --key PEM`: store an App you have, with this computer's key. `--name NAME`: the new App's name (default `[github] app_name`). `--org ORGANIZATION`: create the organization's App, for its repos. `--port PORT`: as for `init` | Creates runshed's GitHub App in your browser. One App serves one account: yours, or an organization's ([Repos in an organization](#repos-in-an-organization)) |
-| `runshed start` | | Starts the service, and at every sign-in (a scheduled task on Windows, a LaunchAgent on a Mac) or boot (a systemd user service on Linux) |
-| `runshed stop` | | Stops it: heartbeat off (jobs go to GitHub's runners), its VMs deleted |
+| `runshed start` | | Starts the service, and at every sign-in (a scheduled task on Windows, a LaunchAgent on a Mac) or boot (a systemd user service on Linux). On Linux without systemd, as in a container, it fails: run `serve` instead |
+| `runshed stop` | | Stops it, or a `serve` that runs in the foreground: heartbeat off (jobs go to GitHub's runners), its VMs deleted |
 | `runshed restart` | | `stop`, then `start`, after changing a setting. A service that couldn't start again keeps running |
 | `runshed status` | `--json`: for scripts (below) | The service, its heartbeat, the repos it serves and its VMs |
+| `runshed serve` | | The service itself, in the foreground: what `start` runs in the background, and a container's command. Logs to standard output as well as its file. Stops on SIGTERM, Ctrl+C or `runshed stop`, after it clears its heartbeat and deletes its VMs, which can take a few minutes: give it time (`docker stop -t 180`) |
 | `runshed test` | `--no-probe`: skip the VMs. `--workflow`: also run the probe workflow in `[github] probe_repo` | Checks the settings, each App, the repos and this computer, then a fresh VM on each system |
 | `runshed repo check OWNER/NAME` | `--path CLONE`: the repo's clone (default: this folder) | Checks the repo is private, served here and can call the pick workflow (its Actions policy too), that its organization lets it have its own runners, and that each job's `runs-on` comes from the pick job. Changes nothing |
 | `runshed repo add OWNER/NAME` | `--path CLONE` | `repo check`, then prints the changes to paste into each workflow. Edits nothing |
@@ -275,13 +368,14 @@ and `FAIL` lines); `runshed --version` prints the version.
 
 **`status --json`** has `running`; `phase` (while running: `starting` until its first pass over the repos ends, then
 `serving`; else `null`); `task` (the state of the scheduled task, LaunchAgent or systemd service) and `service`
-(which of the three); `heartbeat_seconds_ago`; `stale_seconds` (older than this, jobs go to GitHub's runners);
+(which of the three; both `null` where there is none, as in a container); `heartbeat_seconds_ago`; `stale_seconds` (older than this, jobs go to GitHub's runners);
 `systems`; `repos` (served now); `repos_filter` (`[github] repos`; empty: all); `fallback` (each system's setting);
 `ready` (each system: `null`, or why it isn't); `slots` (each VM: `name`, `phase`, `repo`); and `log`.
 
 **Logs:** the service writes to `logs/serve.log` in the home folder, and its state (what `status` reads) to
-`state.json` beside it. On a Mac, what launchd itself sees (a crash) goes to `launchd.log` there; on Linux, what
-systemd sees is in its journal (`journalctl --user -u runshed`).
+`state.json` beside it. `runshed serve` also writes its log to standard output (`docker logs` in a container), which
+the service drops. On a Mac, a crash's error goes to `launchd.log` there; on Linux, to systemd's journal
+(`journalctl --user -u runshed`).
 
 ## Settings
 
@@ -358,6 +452,11 @@ CI runs whatever code a push or pull request brings, some of it written by agent
   - reach only what sbx's network policy allows (GitHub, package and container registries, OS packages): never
     the host, your home network, a tailnet or any other site. The policy is enforced outside the VM, by sbx's
     proxy, so the job may have `sudo`, as on GitHub's runners;
+  - can't reach private addresses (`10/8`, `172.16/12`, `192.168/16`, `100.64/10`, `169.254/16`, `127/8`, `0/8`,
+    `192.0.0/24`, `198.18/15`, multicast, `::1`, `fc00::/7`, `fe80::/10`) or your public address (see below), even
+    through a name sbx allows: its proxy connects an allowed name to wherever the name resolves, the host's own
+    localhost included. So each job's sandbox gets a deny rule for those addresses, scoped to it, which wins over
+    any allow. sbx deletes it with the sandbox;
   - get nothing from the host but its DNS settings: no folder;
   - get no sbx secret: the service runs no Linux job while sbx has a secret for every sandbox (one scoped to a
     sandbox, like an agent's GitHub token, stays there).
@@ -382,8 +481,9 @@ CI runs whatever code a push or pull request brings, some of it written by agent
   password. So before each Windows or macOS job, runshed looks up this computer's public IPv4 address (from
   `1.1.1.1/cdn-cgi/trace` and `checkip.amazonaws.com`, blocking every address either gives) and blocks it in the
   VM: in the sandbox's firewall, or in softnet's list. If neither answers, no job starts, and a warm macOS VM is
-  replaced when the address changed since it started. Linux jobs reach only names in sbx's policy, so a bare
-  address doesn't pass; the probe checks that too.
+  replaced when the address changed since it started. Linux jobs get it in their sandbox's deny rule, looked up
+  the same way before each job, and no job starts without it; a bare address doesn't pass sbx's policy either, and
+  the probe checks that too.
 - **A service on the host** that listens on localhost only is out of every VM's reach.
 - **Never a public repo.** The service skips one, and `test` fails on it.
 - **No secrets in a job here** but its `GITHUB_TOKEN`. runshed doesn't check this, so it's up to the repos you
@@ -403,7 +503,9 @@ CI runs whatever code a push or pull request brings, some of it written by agent
   - Windows Sandbox has no network allowlist, only on or off: a Windows job reaches the whole internet. So does a
     macOS job: softnet filters by address, not by site name.
   - Linux jobs share sbx's global rules with every other sandbox on the computer (an agent's too): a global allow
-    you add for one reaches CI jobs as well.
+    you add for one reaches CI jobs as well, except a private address or your public address, which each job's
+    sandbox denies. sbx's proxy still opens a connection to such an address when a name it allows leads there, then
+    refuses it and sends nothing: so a job can tell whether that port is open, but nothing gets through.
   - A job's writes outside the VM are what its `GITHUB_TOKEN` allows.
 - **The GitHub App** has Administration, Actions and Variables (write), and is installed only on the repos you pick.
   Its key stays in the home folder (`~/.runshed`), one per machine, never in a VM or a repo. One App serves one
@@ -416,7 +518,9 @@ CI runs whatever code a push or pull request brings, some of it written by agent
 To show a VM can't reach the host, `runshed test` tries ports that are sure to answer there:
 - **Linux and macOS jobs:** a port runshed opens on the host for the length of the test, which fails the test if
   anything connects to it. On Windows it listens on localhost only, which Linux jobs reach as
-  `host.docker.internal`, so Windows Firewall doesn't ask about it. On a Mac whose firewall is on, macOS may ask
+  `host.docker.internal`, so Windows Firewall doesn't ask about it. For Linux, runshed opens a second port and
+  allows `localhost` on it in the test's sandbox only, which sbx's proxy would connect to the host: the sandbox's deny
+  rule must still refuse it, and nothing may get through to that port. On a Mac whose firewall is on, macOS may ask
   whether Python may accept incoming connections: allow it, or the check proves less.
 - **Windows jobs:** the sandbox first notes which of the host's usual Windows ports (135, 139, 445, 3389, 5985)
   answer, before its network rules are set, then checks a job can't reach them. If none answered, it says so.
@@ -424,5 +528,10 @@ To show a VM can't reach the host, `runshed test` tries ports that are sure to a
 For the public address, `runshed test` tries the usual ports of a router's admin page and of port forwards (22,
 80, 443, 445, 3389, 5000, 5001, 8080, 8123, 8443 and 32400) on it from the host, then checks that no VM reaches those
 that answered. If none answered (your router has no NAT loopback, or nothing listens there), it says so.
+
+For Linux jobs, it does the same with the computer's default gateway: the router, or the computer under a VM when
+runshed runs in one. It finds the gateway in the route table, tries the same ports and 53, 135, 139 and 5985 on it
+from the host, then checks that no Linux VM reaches those that answered. If none answered, it warns that the check
+proves nothing.
 
 The probe workflow runs without runshed, so it tries only the usual addresses, where nothing may be listening.

@@ -49,6 +49,8 @@ class FakeGitHub:
         return self.runner_list.get(repo, [])
 
     def jit_runner(self, repo: str, name: str, labels: list[str]) -> Jit:
+        if repo in self.fail_jit:
+            raise GitHubError("no runner")
         self.next_id += 1
         self.made.append((repo, name))
         self.labels = labels
@@ -57,6 +59,7 @@ class FakeGitHub:
         return Jit(self.next_id, f"jit{self.next_id}")
 
     labels: list[str] = []
+    fail_jit: set[str] = set()
 
     def delete_runner(self, repo: str, runner_id: int) -> None:
         self.deleted.append((repo, runner_id))
@@ -125,8 +128,8 @@ class FakeBackend:
         self.destroyed.append(handle)
 
 
-def job(repo: str = "me/one", label: str = "runshed-windows", n: int = 1) -> QueuedJob:
-    return QueuedJob(repo, n, n, "test", ("self-hosted", label))
+def job(repo: str = "me/one", label: str = "runshed-windows", n: int = 1, at: float = 0.0) -> QueuedJob:
+    return QueuedJob(repo, n, n, "test", ("self-hosted", label), at)
 
 
 class Harness:
@@ -275,6 +278,31 @@ def test_the_limit_holds_and_the_rest_wait() -> None:
     h.fleet.tick()
     assert len(h.github.made) == 1 and h.said("waits for a free VM")
     assert h.github.labels == ["self-hosted", "runshed-windows"]  # what runs-on asks for
+
+
+def test_a_free_vm_goes_to_the_oldest_queued_job_whichever_repo_it_is_in() -> None:
+    h = Harness()
+    h.github.jobs["me/one"] = [job(n=1, at=9_000.0)]
+    h.github.jobs["me/two"] = [job("me/two", n=2, at=8_000.0), job("me/two", n=3, at=9_500.0)]
+    h.fleet.tick()   # room for one Windows VM: me/two's job is older, though me/one comes first in the list
+    assert [repo for repo, _ in h.github.made] == ["me/two"] and h.said("me/one: a windows job waits for a free VM")
+    h.run_threads()
+    h.github.jobs["me/two"] = [job("me/two", n=3, at=9_500.0)]
+    h.fleet.tick()   # the VM is free again: me/one's job has now waited longest
+    assert [repo for repo, _ in h.github.made] == ["me/two", "me/one"]
+
+
+def test_a_repo_whose_runner_cant_be_made_leaves_the_vm_to_the_next_job() -> None:
+    settings = make_settings()
+    h = Harness(replace(settings, windows=replace(settings.windows, max=2)))
+    h.github.fail_jit = {"me/one"}
+    h.github.jobs["me/one"] = [job(n=1, at=8_000.0), job(n=2, at=8_100.0)]
+    h.github.jobs["me/two"] = [job("me/two", n=3, at=9_000.0)]
+    h.fleet.tick()
+    assert [repo for repo, _ in h.github.made] == ["me/two"]
+    assert [t for _, t in h.logs].count("me/one: no runner") == 1   # once a pass, not once a job
+    # The refused runner left no slot behind, to pass for a warm VM that never starts: me/two's VM boots
+    assert [s.repo for s in h.fleet.slots] == ["me/two"] and len(h.pending) == 1
 
 
 def test_a_runner_that_started_its_job_stops_covering_it() -> None:

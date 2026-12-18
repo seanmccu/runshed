@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 import json
+import socket
+import time
+from collections.abc import Sequence
 from pathlib import Path
 
 import pytest
@@ -11,6 +14,7 @@ from runshed._errors import CommandFailed, RunshedError
 from runshed._linux import (
     NO_POLICY,
     NOT_SIGNED_IN,
+    PRIVATE,
     REGISTRY,
     LinuxHost,
     SbxLinux,
@@ -20,7 +24,9 @@ from runshed._linux import (
     setup,
     template_tag,
 )
+from runshed._listener import HostListener
 from runshed._report import Report
+from runshed._runner import Completed
 
 LINUX = make_settings(RUNSHED_SERVICE_SYSTEMS="windows linux").linux
 TAG = template_tag(LINUX)
@@ -35,7 +41,7 @@ def no_secrets() -> str:
 
 
 def runner(*tags: str, secrets: str | None = None) -> FakeRunner:
-    return (FakeRunner().on(["sbx", "version"], done(f"sbx version v{LINUX.sbx_version} abc"))
+    return (FakeRunner().on(["sbx", "version"], done(f"sbx version v{LINUX.sbx.version} abc"))
             .on(["sbx", "template", "ls"], done(templates(*tags)))
             .on(["sbx", "secret", "ls"], done(secrets or no_secrets())))
 
@@ -114,7 +120,7 @@ def test_build_skips_a_template_that_is_there_and_warns_about_another_sbx() -> N
     report = Report()
     SbxLinux(fake, LINUX).build(report)
     assert not any(c[:2] == ("sbx", "create") for c in fake.calls)
-    assert texts(report) == [f"sbx 0.60.1 is installed; runshed is tested with {LINUX.sbx_version}",
+    assert texts(report) == [f"sbx 0.60.1 is installed; runshed is tested with {LINUX.sbx.version}",
                              f"template {TAG} ready"]
 
 
@@ -133,16 +139,49 @@ def test_a_template_that_cant_be_removed_is_a_warning() -> None:
     assert "couldn't remove the old template runshed-linux:old: in use" in texts(report)
 
 
+def public() -> tuple[str, ...]:
+    return ("93.184.215.14",)
+
+
 def test_each_job_gets_a_sandbox_from_the_template_and_the_runner_runs_attached() -> None:
     fake = FakeRunner().on(["sbx", "exec"], done("", 0))
-    linux = SbxLinux(fake, LINUX)
+    linux = SbxLinux(fake, LINUX, public=public)
     assert linux.boot("runshed-pc-linux-abc") == "runshed-pc-linux-abc"
-    assert fake.calls[-1] == ("sbx", "create", "--name", "runshed-pc-linux-abc", "--no-progress", "-t",
+    assert fake.calls[-2] == ("sbx", "create", "--name", "runshed-pc-linux-abc", "--no-progress", "-t",
                               REGISTRY + TAG, "--cpus", "4", "--memory", "8192m", "shell")
+    # sbx's proxy connects an allowed name wherever it resolves: the sandbox is denied the private ranges and the
+    # public address, whatever name leads there
+    assert fake.calls[-1] == ("sbx", "policy", "deny", "network", "--sandbox", "runshed-pc-linux-abc",
+                              ",".join((*PRIVATE, "93.184.215.14/32")))
     assert linux.run("runshed-pc-linux-abc", "abc+/=", 600) == 0
     assert fake.calls[-1] == ("sbx", "exec", "runshed-pc-linux-abc", "/home/agent/actions-runner/run.sh",
                               "--jitconfig", "abc+/=")
     linux.destroy("runshed-pc-linux-abc")
+    assert fake.calls[-1] == ("sbx", "rm", "-f", "runshed-pc-linux-abc")
+
+
+def test_the_private_ranges_cover_loopback_and_the_home_network_but_not_mapped_ipv4() -> None:
+    for cidr in ("127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "169.254.0.0/16",
+                 "::1/128", "fc00::/7", "fe80::/10"):
+        assert cidr in PRIVATE
+    assert "::ffff:0:0/96" not in PRIVATE   # sbx would then refuse every connection
+
+
+def test_no_public_address_no_sandbox() -> None:
+    def none() -> tuple[str, ...]:
+        raise RunshedError("can't find this computer's public address")
+    fake = FakeRunner()
+    with pytest.raises(RunshedError, match="public address"):
+        SbxLinux(fake, LINUX, public=none).boot("runshed-pc-linux-abc")
+    assert fake.calls == []
+    with pytest.raises(RunshedError, match="public address"):
+        SbxLinux(fake, LINUX).boot("runshed-pc-linux-abc")   # made without a lookup: no job either
+
+
+def test_a_sandbox_the_deny_rule_failed_for_is_deleted() -> None:
+    fake = FakeRunner().on(["sbx", "policy", "deny"], done("", 1, "error: sandbox not found"))
+    with pytest.raises(RunshedError, match="denying it the private addresses failed.*sandbox not found"):
+        SbxLinux(fake, LINUX, public=public).boot("runshed-pc-linux-abc")
     assert fake.calls[-1] == ("sbx", "rm", "-f", "runshed-pc-linux-abc")
 
 
@@ -155,29 +194,61 @@ def test_run_refuses_an_odd_jit_config_and_reports_a_timeout() -> None:
     assert SbxLinux(FakeRunner().on(["sbx", "exec"], done("", 3)), LINUX).run("x", "abc", 600) == 3
 
 
+def listener() -> HostListener:
+    return HostListener(everywhere=False, read_seconds=0.5)
+
+
 def test_probe_pipes_the_checks_into_the_sandbox() -> None:
     fake = FakeRunner().on(["sbx", "exec"], done("ok: no host folders\nfail: reached http://10.0.0.1/ (direct)\n", 1))
-    found = SbxLinux(fake, LINUX).probe("runshed-pc-test-abc", 600, 50123, ["93.184.215.14:443"])
-    assert fake.calls[-1] == ("sbx", "exec", "-i", "runshed-pc-test-abc", "bash", "-s", "--", "50123",
-                              "93.184.215.14:443")
-    assert found == [(True, "no host folders"), (False, "reached http://10.0.0.1/ (direct)")]
+    linux = SbxLinux(fake, LINUX, listener=listener, sleep=lambda s: None)
+    found = linux.probe("runshed-pc-test-abc", 600, 50123, ["93.184.215.14:443"], ["172.20.0.1:53", "172.20.0.1:445"])
+    # localhost on a second port of runshed's, allowed in the test's sandbox only: the deny must still refuse it
+    allow, run = fake.calls[-2], fake.calls[-1]
+    assert allow[:6] == ("sbx", "policy", "allow", "network", "--sandbox", "runshed-pc-test-abc")
+    second = allow[6].removeprefix("localhost:")
+    assert second.isdigit() and second != "50123"
+    assert run == ("sbx", "exec", "-i", "runshed-pc-test-abc", "bash", "-s", "--", "50123", "93.184.215.14:443",
+                   "172.20.0.1:53,172.20.0.1:445", second)
+    assert found[:2] == [(True, "no host folders"), (False, "reached http://10.0.0.1/ (direct)")]
+    assert found[2][0] is True and "gets nothing through" in found[2][1]
     assert "\r" not in probe_script() and "fail=0" in probe_script()
     timed_out = FakeRunner().on(["sbx", "exec"], CommandFailed(["sbx"], -1, "timed out"))
     with pytest.raises(RunshedError, match="ran over 10 minutes"):
-        SbxLinux(timed_out, LINUX).probe("x", 600, 50123)
+        SbxLinux(timed_out, LINUX, listener=listener).probe("x", 600, 50123)
+    with pytest.raises(RunshedError, match="not address:port"):
+        linux.probe("x", 600, 50123, gateway=["172.20.0.1:53; reboot"])
+
+
+def test_probe_fails_when_a_request_gets_to_the_allowed_port() -> None:
+    def through(args: Sequence[str]) -> Completed:   # what sbx would do without the deny rule
+        with socket.create_connection(("127.0.0.1", int(args[-1])), timeout=5) as connection:
+            connection.sendall(b"GET / HTTP/1.1\r\n\r\n")
+        return done("ok: no host folders\n")
+    fake = FakeRunner().on(["sbx", "exec"], through)
+    found = SbxLinux(fake, LINUX, listener=listener, sleep=time.sleep).probe("x", 600, 50123)
+    assert found[-1][0] is False and "an allowed name led to this computer" in found[-1][1]
+
+
+def test_a_connection_that_sends_nothing_isnt_a_request() -> None:
+    def connects(args: Sequence[str]) -> Completed:   # what sbx's proxy does before its deny rule refuses
+        socket.create_connection(("127.0.0.1", int(args[-1])), timeout=5).close()
+        return done("ok: no host folders\n")
+    fake = FakeRunner().on(["sbx", "exec"], connects)
+    found = SbxLinux(fake, LINUX, listener=listener, sleep=time.sleep).probe("x", 600, 50123)
+    assert found[-1][0] is True
 
 
 # ---- a Linux computer ----
 
 def host(tmp_path: Path, *, machine: str = "x86_64", kvm: bool = True, group: bool = True, opens: bool = True,
-         linger: bool = True, runner: FakeRunner | None = None) -> LinuxHost:
+         linger: bool = True, runner: FakeRunner | None = None, systemd: bool = True) -> LinuxHost:
     device = tmp_path / "kvm" if kvm else tmp_path / "none" / "kvm"
     device.parent.mkdir(exist_ok=True)
     if kvm:
         device.write_text("", encoding="utf-8")
     r = (runner or FakeRunner()).on(["id", "-nG"], done("me adm sudo" + (" kvm" if group else "")))
     r.on(["loginctl", "show-user"], done("yes\n" if linger else "no\n"))
-    return LinuxHost(r, user="me", machine=machine, kvm=device, can_open=lambda path: opens)
+    return LinuxHost(r, user="me", machine=machine, kvm=device, can_open=lambda path: opens, systemd=systemd)
 
 
 def test_a_linux_computer_needs_x64_and_kvm_it_can_open(tmp_path: Path) -> None:
@@ -232,6 +303,21 @@ def test_host_setup_asks_sudo_and_a_new_group_needs_a_reboot(tmp_path: Path) -> 
     h.runner.interactive = lambda args: 1  # type: ignore[method-assign]
     with pytest.raises(RunshedError, match="sudo loginctl enable-linger ... failed"):
         host_setup(h, Report(), elevate=True)
+
+
+def test_in_a_container_host_setup_only_checks_kvm(tmp_path: Path) -> None:
+    # The kvm group comes by its ID (--group-add), with no name in the container: opening /dev/kvm is what counts
+    h = host(tmp_path, group=False, linger=False, systemd=False)
+    report = Report()
+    assert host_setup(h, report, elevate=True) is False
+    assert "this container can open /dev/kvm" in texts(report)
+    assert not [c for c in h.runner.calls if c[0] in ("sudo", "loginctl", "id")]
+    with pytest.raises(RunshedError, match=r"can't open /dev/kvm: add the computer's kvm group to it \(--group-add"):
+        host_setup(host(tmp_path, opens=False, systemd=False), Report(), elevate=True)
+    with pytest.raises(RunshedError, match=r"no KVM \(/dev/kvm\) in this container: .*--device /dev/kvm"):
+        host_setup(host(tmp_path, kvm=False, systemd=False), Report())
+    assert setup(SbxLinux(runner(TAG), LINUX, host(tmp_path, group=False, linger=False, systemd=False)),
+                 Report()) is False
 
 
 def test_setup_on_a_linux_computer_checks_it_then_sbx_then_builds(tmp_path: Path) -> None:

@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- When a system's VMs are all in use, the next free one goes to the oldest queued job, whichever repo it's in. Before,
+  it went to the first repo in the list with a queued job, so a busy repo could keep the jobs of repos after it
+  waiting for as long as it had any. Apply with `runshed restart`.
+- Fixed: when GitHub refused to make a runner for a job, the service kept a VM slot that never started, and gave the
+  next job to it. That job never ran, and the slot held one of the system's VMs until the service restarted: with
+  Windows' one VM, no Windows job ran there until then. Apply with `runshed restart`.
+- Linux jobs can't reach a private address or this computer's public address even through a name sbx allows: sbx's
+  proxy connects an allowed name to wherever it resolves, the host's own localhost included. Each job's sandbox now
+  gets a deny rule for those addresses, scoped to it, and `runshed test` checks it. Linux jobs now need the public
+  address, as Windows and macOS jobs do: none starts while it can't be looked up. Apply with `runshed restart`.
+
 - Windows jobs run git faster: each sandbox unpacks Git for Windows onto its own disk, in `C:\Program Files\Git` as on
   GitHub's Windows runners, instead of running it from the read-only folder on the host. A job runs many git commands
   (`actions/checkout` and its cleanup alone over 40). Apply with `runshed setup`, then `runshed restart`.
@@ -21,6 +32,24 @@
   `runshed setup` stops with it on Windows too. The README says that Linux jobs need a Docker account, what
   happens when its sign-in ends, and how to sign in with an access token on a headless machine. Apply
   with `runshed restart`.
+- `runshed test` also checks that a Linux job can't reach the computer's default gateway: the router, or the computer
+  under a VM when runshed runs in one. It tries the gateway's ports that answer from the computer, and warns when none
+  do. The Linux checks also try 192.168.0.1, a common router address. Nothing to apply: `runshed test` runs them.
+- runshed can run in a Linux VM with nested virtualization, serving Linux jobs: the README's "In a VM" says what the VM
+  needs and what was tested (Ubuntu 24.04 in Hyper-V, with nobody signed in).
+- runshed can run in a container on a Linux computer, serving Linux jobs: `examples/container` has a Dockerfile and a
+  Compose file that build it from a clone, with sbx and Ubuntu's packages pinned. The container gets `/dev/kvm` and
+  the `kvm` group, and nothing else. The README's "In a container" has the steps.
+- `runshed config --json` shows `[linux.sbx] deb_sha256`, the sha256 of the sbx package the example container
+  installs, and `runshed pin` updates it with sbx's version.
+- `runshed serve`, the service itself, is now a listed command: it runs in the foreground, as a container's command,
+  and writes its log to standard output as well as `logs/serve.log`. On Linux without systemd, as in a container,
+  `runshed setup` only checks that it can open `/dev/kvm` (no `kvm` group or lingering to change), `runshed start`
+  and `runshed restart` say to run `runshed serve` instead, and `runshed stop` stops a `serve` in the foreground.
+  The systemd service and the LaunchAgent drop `serve`'s standard output, so their logs don't double: apply with
+  `runshed restart`.
+- Fixed: `runshed test --workflow` could fail at once with "HTTP 404" for the probe run it had just started, although
+  the run was there and passed: GitHub can take some seconds to show a new run. It now waits up to a minute for it.
 
 ## 0.3.1 - 2026-12-14
 

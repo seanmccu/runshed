@@ -126,8 +126,8 @@ jobs:
           tar -xJf "$tarball" -C "$RUNNER_TEMP"
           mv "$RUNNER_TEMP/shellcheck-v${version}/shellcheck" "$RUNNER_TEMP/bin/"
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
-      - name: shellcheck the payload (.shellcheckrc has its settings)
-        run: shellcheck --version && shellcheck src/runshed/payload/linux/*.sh src/runshed/payload/macos/*.sh
+      - name: shellcheck the payload and the example container's script (.shellcheckrc has its settings)
+        run: shellcheck --version && shellcheck src/runshed/payload/linux/*.sh src/runshed/payload/macos/*.sh examples/container/*.sh
       - name: actionlint the workflows, with shellcheck on each run step
         run: |
           tarball="actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
@@ -170,6 +170,34 @@ jobs:
           docker exec build shellcheck --version
           docker exec build bash -c '! compgen -G "/usr/lib/python3*/EXTERNALLY-MANAGED"'   # pip install --user works
 
+  container:
+    # examples/container, built the way its README section says (docker compose build), with sbx from the pins in
+    # the defaults and Ubuntu's packages from the snapshot of the base image's date. Nothing is started: a runner
+    # needs KVM, sbx's sign-in and the GitHub App, none of which CI has.
+    name: Example container build (examples/container)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      KVM_GID: "0"   # compose.yaml needs one; nothing runs with it here
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: docker compose config and build
+        working-directory: examples/container
+        run: docker compose config --quiet && docker compose build --progress plain
+      - name: runshed, sbx and the user it runs as
+        run: |
+          read -r runshed_version sbx_version < <(python3 -c '
+          import tomllib
+          p = tomllib.load(open("pyproject.toml", "rb"))["project"]
+          d = tomllib.load(open("src/runshed/defaults/config.toml", "rb"))
+          print(p["version"], d["linux"]["sbx"]["version"])')
+          docker run --rm runshed:local runshed --version | tee versions.log
+          docker run --rm runshed:local sbx version | tee -a versions.log
+          grep -qx "runshed $runshed_version" versions.log
+          grep -q "^sbx version v$sbx_version " versions.log
+          [ "$(docker run --rm runshed:local id -u)" = 1000 ]
+          docker run --rm runshed:local sh -c '! command -v sudo'
+
   secrets:
     name: Secret scan
     runs-on: ubuntu-latest
@@ -189,7 +217,7 @@ jobs:
   # job here needs no change to the ruleset.
   all:
     name: "runshed: all checks"
-    needs: [python, scripts, linux-template, pick, pick-check, secrets]
+    needs: [python, scripts, linux-template, container, pick, pick-check, secrets]
     if: always()
     runs-on: ubuntu-latest
     steps:

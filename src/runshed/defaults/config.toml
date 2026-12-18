@@ -74,9 +74,13 @@ cpus = 4
 # renovate: datasource=docker tag=20261203-c279c9da843e51b135a5be3750ffcdf8078485b4
 image = "docker.io/sbx/shell-docker-image@sha256:327fe312f898c1895624025a3f8a3131c35a8d7f840e4bf40e88af13af42bd7b"
 
-# The sbx version this is tested with: setup and test warn when another one is installed.
+# The sbx version this is tested with: setup and test warn when another one is installed. The example container
+# (examples/container) installs it, its Ubuntu 24.04 package checked against deb_sha256. Apply by installing that
+# version (or docker compose build for the container), then runshed setup and runshed restart.
 [linux.sbx]
+# renovate: datasource=github-releases depName=docker/sbx-releases
 version = "0.55.0"
+deb_sha256 = "d732a888d4e5b2c9480fd2706960f3c7ee65d754da9c16232177d07aa1a4dde8"
 
 # shellcheck (GitHub's Linux runners have it; the base image doesn't), checked against its sha256 while setup builds
 # the template.

@@ -4,8 +4,9 @@ On Windows it is a scheduled task (runshed) that starts at your sign-in and runs
 shows. wsb needs a signed-in session, so jobs run while you are signed in. On a Mac it is a LaunchAgent (runshed,
 in ~/Library/LaunchAgents) in your sign-in session, where Tart's VMs run. On Linux it is a systemd user service
 (runshed.service, in ~/.config/systemd/user) that starts at boot, with lingering, so no one needs to be signed in.
+On Linux without systemd, as in a container, there is none: serve runs in the foreground, as the container's command.
 serve writes state.json in the home folder on every tick, which status reads; stop asks it to stop through a file,
-so it can clear its heartbeat first.
+so it can clear its heartbeat first. serve logs to its file and to standard output; the services drop the latter.
 """
 
 from __future__ import annotations
@@ -19,7 +20,7 @@ import plistlib
 import re
 import sys
 from pathlib import Path
-from typing import IO, Any, Protocol
+from typing import IO, Any, Protocol, TextIO
 
 from ._errors import CommandFailed, RunshedError
 from ._runner import Runner
@@ -30,6 +31,7 @@ UNIT = "runshed.service"   # the systemd user service's
 STATE = "state.json"
 STOP = "stop-requested"
 LOG = "serve.log"
+SYSTEMD = Path("/run/systemd/system")   # there while systemd runs the computer (sd_booted); not in a container
 
 
 def state_file(data_dir: Path) -> Path:
@@ -60,21 +62,31 @@ def write_state(data_dir: Path, state: dict[str, Any]) -> None:
     os.replace(tmp, path)
 
 
-def logger(data_dir: Path) -> logging.Logger:
-    """serve's log: logs/serve.log in the home folder, at most 4 files of 1 MB."""
+def logger(data_dir: Path, echo: TextIO | None = None) -> logging.Logger:
+    """serve's log: logs/serve.log in the home folder, at most 4 files of 1 MB, and each line to echo too (standard
+    output: docker logs, a terminal; None under pythonw, which has none)."""
     path = log_file(data_dir)
     path.parent.mkdir(parents=True, exist_ok=True)
     log = logging.getLogger("runshed")
-    for old in list(log.handlers):  # another home folder's (tests)
-        if getattr(old, "baseFilename", None) != str(path.resolve()):
-            old.close()
-            log.removeHandler(old)
-    if not log.handlers:
-        handler = logging.handlers.RotatingFileHandler(path, maxBytes=1_000_000, backupCount=3, encoding="utf-8")
-        handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
+    for old in list(log.handlers):  # an earlier serve's (tests)
+        old.close()
+        log.removeHandler(old)
+    form = logging.Formatter("%(asctime)s %(levelname)s %(message)s")
+    handlers: list[logging.Handler] = [
+        logging.handlers.RotatingFileHandler(path, maxBytes=1_000_000, backupCount=3, encoding="utf-8")]
+    if echo is not None:
+        handlers.append(logging.StreamHandler(echo))
+    for handler in handlers:
+        handler.setFormatter(form)
         log.addHandler(handler)
-        log.setLevel(logging.INFO)
+    log.setLevel(logging.INFO)
+    log.propagate = False
     return log
+
+
+def systemd_running() -> bool:
+    """Whether systemd runs this Linux computer, as its own sd_booted() checks: not in a container."""
+    return SYSTEMD.is_dir()
 
 
 class SingleInstance:
@@ -145,9 +157,10 @@ class Service(Protocol):
 
 
 def service_for(platform: str, runner: Runner, data_dir: Path, home: Path | None = None,
-                uid: int | None = None, path: str | None = None) -> Service | None:
-    """The kind of service this system has: None where runshed has no service. path: the PATH the systemd service
-    gets (the one runshed runs with now, so it finds sbx where you do)."""
+                uid: int | None = None, path: str | None = None, systemd: bool | None = None) -> Service | None:
+    """The kind of service this system has: None where runshed has no service, as on Linux without systemd (a
+    container), where serve runs in the foreground. path: the PATH the systemd service gets (the one runshed runs
+    with now, so it finds sbx where you do). systemd: whether systemd runs this computer (default: systemd_running)."""
     if platform == "win32":
         return WindowsTask(runner)
     if platform == "darwin":
@@ -155,6 +168,8 @@ def service_for(platform: str, runner: Runner, data_dir: Path, home: Path | None
             uid = os.getuid()
         return LaunchAgent(runner, data_dir, home or Path.home(), uid or 0)
     if platform.startswith("linux"):
+        if not (systemd_running() if systemd is None else systemd):
+            return None
         return SystemdUser(runner, home or Path.home(), os.environ.get("PATH", "") if path is None else path)
     return None
 
@@ -213,7 +228,7 @@ class LaunchAgent:
     def __init__(self, runner: Runner, data_dir: Path, home: Path, uid: int) -> None:
         self._runner = runner
         self.plist = home / "Library" / "LaunchAgents" / f"{LABEL}.plist"
-        self._output = log_file(data_dir).with_name("launchd.log")   # what serve prints, if it crashes
+        self._output = log_file(data_dir).with_name("launchd.log")   # serve's errors, if it crashes
         self._domain = f"gui/{uid}"
 
     @property
@@ -235,7 +250,7 @@ class LaunchAgent:
             "ThrottleInterval": 60,
             "ExitTimeOut": 180,                       # time to clear the heartbeat and delete the VMs
             "LimitLoadToSessionType": "Aqua",         # your sign-in session, where Tart's VMs run
-            "StandardOutPath": str(self._output),
+            "StandardOutPath": "/dev/null",           # the log, which serve writes to its file too
             "StandardErrorPath": str(self._output),
         }
         tmp = self.plist.with_name(self.plist.name + ".tmp")
@@ -308,6 +323,7 @@ class SystemdUser:
             # stop signals serve alone, which deletes its sandboxes itself. Not the rest of its processes: sbx's daemon,
             # when serve's first sbx command started it, runs here too, and your own sandboxes need it
             "KillMode=process",
+            "StandardOutput=null",       # the log, which serve writes to its file too (errors still go to the journal)
             "",
             "[Install]",
             "WantedBy=default.target",   # your services, which lingering starts at boot

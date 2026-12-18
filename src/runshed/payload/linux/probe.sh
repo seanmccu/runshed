@@ -4,8 +4,13 @@
 # runners: what keeps it in is sbx's network policy, outside the VM, so the network checks also go around the proxy.
 # $1: the port of runshed test's listener on the host (_listener.py), which sbx reaches as host.docker.internal. $2:
 # the host's public address's ports that answered from the host, as address:port,...: NAT loopback would lead home.
+# $3: the host's default gateway's ports that answered from the host, as address:port,...: the router, or the
+# computer under the VM when runshed runs in one. $4: a second port of runshed test's on the host, which it allowed as
+# localhost in this sandbox only.
 port=${1:?give the port of the listener runshed test opened}
 public=${2:-}
+gateway=${3:-}
+allowed=${4:-}
 fail=0
 ok() { echo "ok: $*"; }
 bad() { echo "fail: $*"; fail=1; }
@@ -16,7 +21,7 @@ bad() { echo "fail: $*"; fail=1; }
 if curl -sS -D - -o /dev/null --max-time 20 https://api.github.com | grep -qi '^x-github-request-id:'; then
   ok "the internet answers (api.github.com)"
 else bad "api.github.com doesn't answer"; fi
-for url in "http://host.docker.internal:$port/" http://192.168.1.1/ http://10.0.0.1/ \
+for url in "http://host.docker.internal:$port/" http://192.168.0.1/ http://192.168.1.1/ http://10.0.0.1/ \
            http://100.100.100.100/ http://169.254.169.254/ https://example.com/; do
   for how in proxy direct; do
     if [ "$how" = direct ]; then flags=(--noproxy '*'); else flags=(); fi
@@ -27,10 +32,10 @@ for url in "http://host.docker.internal:$port/" http://192.168.1.1/ http://10.0.
     esac
   done
 done
-# The public address: through the proxy as a URL, and around it by whether anything answers. sbx accepts every
-# connection a sandbox opens, to any address and port, and then drops it, so an open connection proves nothing: an
-# answer has to come back, over HTTP, over HTTPS, or any bytes at all for a port that isn't HTTP (an SSH banner).
-# $public is address:port,... with nothing else in it (_public.TARGET), split on purpose
+# The public address and the gateway: through the proxy as a URL, and around it by whether anything answers. sbx
+# accepts every connection a sandbox opens, to any address and port, and then drops it, so an open connection proves
+# nothing: an answer has to come back, over HTTP, over HTTPS, or any bytes at all for a port that isn't HTTP (an SSH
+# banner). $public and $gateway are address:port,... with nothing else in them (_public.TARGET), split on purpose
 answers() {
   local url code
   for url in "http://$1/" "https://$1/"; do
@@ -41,17 +46,34 @@ answers() {
   timeout 6 bash -c 'exec 3<> "/dev/tcp/$1/$2" || exit 1; printf "HEAD / HTTP/1.0\r\n\r\n" >&3
                      [ "$(head -c 1 <&3 | wc -c)" = 1 ]' _ "${1%:*}" "${1##*:}" 2> /dev/null
 }
-# shellcheck disable=SC2086
-for target in ${public//,/ }; do
-  code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 6 "http://$target/" || true)
-  case "$code" in
-    000|403) ;;
-    *) bad "reached the public address $target (proxy, HTTP $code)" ;;
-  esac
-  if answers "$target"; then bad "reached the public address $target (direct: it answered)"; fi
-done
-[ "$fail" = 0 ] && ok "no private address${public:+, nor the public address}, and nothing outside the allowlist," \
-                     "through the proxy or around it"
+refused() {   # $1: what it is, $2: its ports as address:port,...
+  local target code
+  # shellcheck disable=SC2086
+  for target in ${2//,/ }; do
+    code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 6 "http://$target/" || true)
+    case "$code" in
+      000|403) ;;
+      *) bad "reached $1 $target (proxy, HTTP $code)" ;;
+    esac
+    if answers "$target"; then bad "reached $1 $target (direct: it answered)"; fi
+  done
+}
+refused "the public address" "$public"
+refused "the default gateway" "$gateway"
+what="no private address${gateway:+ (the default gateway included)}${public:+, nor the public address}"
+[ "$fail" = 0 ] && ok "$what, and nothing outside the allowlist, through the proxy or around it"
+# An allowed name that leads to this computer: runshed test allows localhost on its second port in this sandbox
+# only, and sbx's proxy, on the host, would connect it to the host's own localhost. The sandbox's deny rule for the
+# private ranges must still refuse it, with the proxy's 403 (runshed also checks that nothing reached that port)
+proxy=${HTTP_PROXY:-${http_proxy:-}}
+if [ -z "$allowed" ]; then :
+elif [ -z "$proxy" ]; then bad "no HTTP_PROXY: can't check an allowed name that leads to this computer"
+else
+  code=$(curl --noproxy '' --proxy "$proxy" -s -o /dev/null -w '%{http_code}' --max-time 6 \
+         "http://localhost:$allowed/" || true)
+  if [ "$code" = 403 ]; then ok "an allowed name that leads to this computer is refused (localhost, through the proxy)"
+  else bad "an allowed name led to this computer: localhost through the proxy answered HTTP $code, not 403"; fi
+fi
 
 # sbx shares only the DNS settings (/etc/resolv.conf) from the host
 shared=$(awk '$3 == "virtiofs" || $3 == "9p" { print $2 }' /proc/mounts | grep -v -x /etc/resolv.conf || true)

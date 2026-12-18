@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import io
 import itertools
 import json
 import shutil
@@ -28,6 +29,7 @@ from runshed._linux import template_tag
 from runshed._macos import TartMacos, base_name
 from runshed._power import NoPower
 from runshed._report import Level, Report
+from runshed._runner import Completed
 from runshed._settings import DEFAULTS, Settings, System
 
 
@@ -49,13 +51,13 @@ RUNNER = make_settings().windows.runner.version   # the pinned Actions runner, w
 PUBLIC = "93.184.215.14"   # what the fake lookup services say is this computer's public address
 
 
-def no_ports(found: Sequence[str]) -> list[str]:
+def no_ports(found: Sequence[str], ports: Sequence[int]) -> list[str]:
     return []
 
 
 def make(tmp_path: Path, runner: FakeRunner | None = None, http: FakeHttp | None = None,
          settings: Settings | None = None, platform: str = "win32", clock: Clock | None = None,
-         answering: Callable[[Sequence[str]], list[str]] = no_ports) -> Runshed:
+         answering: Callable[[Sequence[str], Sequence[int]], list[str]] = no_ports) -> Runshed:
     c = clock or Clock()
     return Runshed(settings or make_settings(), runner or FakeRunner(), http or github_http(), tmp_path,
                      platform=platform, clock=c, sleep=c.sleep, power=NoPower(), home=tmp_path / "home",
@@ -258,6 +260,50 @@ def test_on_linux_start_runs_a_systemd_service_and_test_checks_lingering(
     assert [t for t in texts(report, Level.FAIL) if t.startswith("lingering is off")]
 
 
+def test_in_a_container_start_says_to_run_serve_and_stop_still_stops_it(tmp_path: Path,
+                                                                       systemd_marker: Path) -> None:
+    systemd_marker.rmdir()
+    clock = Clock()
+    app = make(tmp_path, settings=make_settings(platform="linux"), platform="linux", clock=clock)
+    assert not app.has_service
+    for command in (app.start, app.restart):
+        with pytest.raises(RunshedError, match="runshed serve in the foreground, as the container's command"):
+            command(Report())
+    report = Report()
+    app.stop(report)
+    assert texts(report, Level.OK) == ["not running"]
+    _service.write_state(tmp_path, {"running": True})
+    report = Report()
+    app.stop(report)   # a serve that doesn't answer: nothing here can end it
+    assert "docker stop" in texts(report, Level.FAIL)[0]
+    clock.on_sleep.append(lambda: _service.write_state(tmp_path, {"running": False}))
+    report = Report()
+    app.stop(report)
+    assert "heartbeat off" in texts(report, Level.OK)[0] and _service.stop_file(tmp_path).is_file()
+    status = app.status()
+    assert status["service"] is None and status["task"] is None
+
+
+def test_in_a_container_test_checks_no_lingering(tmp_path: Path, pem: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    from runshed._linux import LinuxHost, SbxLinux
+    _github.store(tmp_path, 5, pem)
+    settings = make_settings(platform="linux")
+    tag = template_tag(settings.linux)
+    runner = (FakeRunner()
+              .on(["sbx", "template", "ls"], done(json.dumps([{"repository": "docker.io/library/runshed-linux",
+                                                                "tag": tag.split(":")[1]}])))
+              .on(["sbx", "secret", "ls"], done(json.dumps({"secrets": []}))))
+    device = tmp_path / "kvm"
+    device.write_text("", encoding="utf-8")
+    host = LinuxHost(runner, user="me", machine="x86_64", kvm=device, can_open=lambda path: True, systemd=False)
+    app = make(tmp_path, runner, probe_http(), settings=settings, platform="linux")
+    monkeypatch.setattr(app, "linux", lambda: SbxLinux(runner, settings.linux, host))
+    report = Report()
+    app.test(report, probe=False)
+    assert "linux sandboxes can start" in texts(report, Level.OK)
+    assert not [t for t in texts(report) if "lingering" in t] and not [c for c in runner.calls if c[0] == "loginctl"]
+
+
 def _uid() -> int:
     import os
     import sys
@@ -338,13 +384,15 @@ def test_serve_runs_ticks_writes_state_and_stops_cleanly(tmp_path: Path, pem: st
     http.on("GET", r"/actions/runners\?", reply(200, {"runners": []}))
     _service.write_state(tmp_path, {"handles": {"windows": ["old"], "bsd": ["x"]}})
     runner = FakeRunner()
-    make(tmp_path, runner, http).serve(ticks=2)
+    out = io.StringIO()
+    make(tmp_path, runner, http).serve(ticks=2, echo=out)
     state = _service.read_state(tmp_path)
     assert state is not None and state["running"] is False and state["serve"] == ["windows"]
     assert ("wsb", "stop", "--id", "old") in runner.calls
     assert "aren't downloaded" in str(state["ready"]["windows"])  # no tools yet: no heartbeat
     assert {c[2]["value"] for c in http.calls("PATCH", "variables")} == {"0"}  # only the stop's "off"
     assert "serving windows jobs" in _service.log_file(tmp_path).read_text(encoding="utf-8")
+    assert "serving windows jobs" in out.getvalue()   # standard output too: docker logs
 
 
 def test_start_needs_the_app_and_the_tools(tmp_path: Path, pem: str) -> None:
@@ -555,7 +603,7 @@ def test_test_boots_a_fresh_vm_on_each_system_checks_it_and_deletes_it(tmp_path:
     runner.on(["wsb", "exec"], lambda args: done('{"ExitCode": 68}' if "-Probe" in " ".join(args)
                                                  else '{"ExitCode": 0}'))
     report = Report()
-    make(tmp_path, runner, probe_http(), settings, answering=lambda found: [f"{found[0]}:443"]).test(report)
+    make(tmp_path, runner, probe_http(), settings, answering=lambda found, ports: [f"{found[0]}:443"]).test(report)
     assert [t for t in texts(report, Level.FAIL) if t.startswith("windows:")] == [
         "windows: no private address: not the host, the home network (nor its public address), the tailnet or "
         "169.254.169.254"]
@@ -592,6 +640,7 @@ class ProbedVm:
     def __init__(self, reach: bool) -> None:
         self.reach = reach
         self.ports: list[int] = []
+        self.gateways: list[list[str]] = []
 
     def ready(self) -> str | None:
         return None
@@ -599,8 +648,10 @@ class ProbedVm:
     def boot(self, name: str) -> str:
         return name
 
-    def probe(self, handle: str, timeout: float, port: int, public: Sequence[str] = ()) -> list[tuple[bool, str]]:
+    def probe(self, handle: str, timeout: float, port: int, public: Sequence[str] = (),
+              gateway: Sequence[str] = ()) -> list[tuple[bool, str]]:
         self.ports.append(port)
+        self.gateways.append(list(gateway))
         if self.reach:
             with socket.create_connection(("127.0.0.1", port), timeout=5):
                 pass
@@ -628,6 +679,52 @@ def test_test_checks_a_vm_cant_reach_runsheds_listener_on_the_host(
     else:
         assert f"linux: not this computer: runshed's listener on port {port} got no connection" in texts(
             report, Level.OK)
+
+
+ROUTE_PRINT = """Network Destination        Netmask          Gateway       Interface  Metric
+          0.0.0.0          0.0.0.0      172.20.0.1     172.20.0.10     25
+"""
+
+
+def gateway_answers(found: Sequence[str], ports: Sequence[int]) -> list[str]:
+    """The public address answers on nothing; the gateway on DNS and SMB, among the ports runshed tries there."""
+    return [f"{found[0]}:{port}" for port in (53, 445) if port in ports and found[0] == "172.20.0.1"]
+
+
+@pytest.mark.parametrize(("route", "answering", "expected"), [
+    (done(ROUTE_PRINT), gateway_answers, ["172.20.0.1:53", "172.20.0.1:445"]),
+    (done(ROUTE_PRINT), no_ports, []),
+    (done("", 1), gateway_answers, []),
+])
+def test_test_has_the_linux_vm_try_the_default_gateways_ports_that_answer(
+        tmp_path: Path, pem: str, monkeypatch: pytest.MonkeyPatch, route: Completed,
+        answering: Callable[[Sequence[str], Sequence[int]], list[str]], expected: list[str]) -> None:
+    _github.store(tmp_path, 5, pem)
+    runner = FakeRunner().on(["route", "print"], route)
+    app = make(tmp_path, runner, probe_http(), make_settings(RUNSHED_SERVICE_SYSTEMS="linux"), answering=answering)
+    vm = ProbedVm(False)
+    monkeypatch.setattr(app, "backends", lambda: {System.LINUX: vm})
+    report = Report()
+    app.test(report)
+    assert vm.gateways == [expected]
+    if expected:
+        assert ("the default gateway 172.20.0.1 answers from here on 172.20.0.1:53, 172.20.0.1:445: the Linux VM "
+                "tries them") in texts(report, Level.OK)
+    elif route.ok:
+        assert ("the default gateway 172.20.0.1 answers from here on none of the ports tried, so the check that a "
+                "Linux VM can't reach it proves nothing") in texts(report, Level.WARN)
+    else:
+        assert "can't find this computer's default gateway, so the Linux VM doesn't try it" in texts(
+            report, Level.WARN)
+
+
+def test_test_looks_up_no_gateway_without_a_linux_vm(tmp_path: Path, pem: str) -> None:
+    _github.store(tmp_path, 5, pem)
+    settings = replace(make_settings(), windows=pinned(b"x"))
+    windows_ready(tmp_path, settings)
+    runner = FakeRunner().on(["wsb", "start"], done("nothing"))
+    make(tmp_path, runner, probe_http(), settings).test(Report())
+    assert not any(call[:1] == ("route",) for call in runner.calls)
 
 
 def test_a_vm_that_doesnt_boot_fails_the_test_and_no_probe_skips_the_vms(tmp_path: Path, pem: str) -> None:
@@ -695,7 +792,7 @@ def test_pin_checksums_keeps_the_versions_and_writes_their_sha256s(tmp_path: Pat
     assert {k: v for k, v in after.items() if k != "runner"} == {k: v for k, v in pinned.items() if k != "runner"}
     report = Report()
     make(tmp_path, http=http).pin(config, dry_run=True, report=report, checksums=True)
-    assert report.ok and texts(report, Level.OK) == ["each of the 9 sha256s is its version's"]
+    assert report.ok and texts(report, Level.OK) == ["each of the 10 sha256s is its version's"]
 
 
 @pytest.mark.parametrize(("published", "level"), [
@@ -775,6 +872,26 @@ def test_the_probe_says_when_its_job_ran_on_another_computer(tmp_path: Path, pem
     failed = run_probe(tmp_path, pem, [{"name": "windows", "conclusion": "failure", "runner_name": other}])
     assert any(t.startswith(f"windows: probe failure on {other}, not on this computer") for t in
                texts(failed, Level.FAIL))
+
+
+def test_the_probe_waits_for_github_to_show_the_run_it_just_started(tmp_path: Path, pem: str) -> None:
+    # GitHub can answer 404 for a run it started a few seconds ago, though it's there
+    answers = [reply(404, {"message": "Not Found"}), reply(404, {"message": "Not Found"}),
+               reply(200, {"status": "queued"}), reply(200, {"status": "completed"})]
+    http = probe_http().on("GET", r"/actions/runs/2$", lambda *_: answers.pop(0) if len(answers) > 1 else answers[0])
+    report = run_probe(tmp_path, pem, [{"name": "windows", "conclusion": "success", "runner_name": mine(tmp_path)}],
+                       http)
+    assert report.ok, [line.render() for line in report.failures]
+    assert texts(report, Level.OK) == [f"windows: probe passed on {mine(tmp_path)} (u)"]
+    assert len(http.calls("GET", r"/actions/runs/2$")) == 4
+
+
+def test_the_probe_fails_with_githubs_error_when_its_run_stays_missing(tmp_path: Path, pem: str) -> None:
+    # Past a minute, a 404 is GitHub's error (say, an App that can't read the repo's Actions), not a wait
+    http = probe_http().on("GET", r"/actions/runs/2$", reply(404, {"message": "Not Found"}))
+    with pytest.raises(GitHubError, match=r"GET /repos/me/probe/actions/runs/2: HTTP 404"):
+        run_probe(tmp_path, pem, [], http)
+    assert len(http.calls("GET", r"/actions/runs/2$")) == 7   # every 10 s, from the dispatch to a minute after it
 
 
 def test_the_probe_fails_when_github_doesnt_say_which_run_it_started(tmp_path: Path, pem: str) -> None:
@@ -1086,6 +1203,7 @@ def test_pin_writes_the_newest_pins(tmp_path: Path) -> None:
                               ("git-for-windows/git", "v2.60.0.windows.1", ("Git-2.60.0-64-bit.tar.bz2",)),
                               ("PowerShell/PowerShell", "v7.8.0", ("PowerShell-7.8.0-win-x64.zip",)),
                               ("koalaman/shellcheck", "v0.12.0", ("shellcheck-v0.12.0.linux.x86_64.tar.xz",)),
+                              ("docker/sbx-releases", "v0.60.0", ("DockerSandboxes-linux-amd64-ubuntu2404.deb",)),
                               ("astral-sh/uv", "0.14.0", ("uv-x86_64-pc-windows-msvc.zip",))):
         listed = [{"tag_name": tag, "published_at": "2026-01-01T00:00:00Z",
                    "assets": [{"name": a, "digest": f"sha256:{sha}"} for a in assets]}]
@@ -1116,6 +1234,7 @@ def test_pin_writes_the_newest_pins(tmp_path: Path) -> None:
     pins = tomllib.loads(text)
     assert pins["runner"]["version"] == "2.400.0" and pins["windows"]["pwsh"]["sha256"] == sha
     assert pins["runner"]["linux_x64_sha256"] == sha and pins["linux"]["shellcheck"]["version"] == "0.12.0"
+    assert pins["linux"]["sbx"] == {"version": "0.60.0", "deb_sha256": sha}
     assert pins["linux"]["image"] == f"docker.io/sbx/shell-docker-image@{image}"
     assert f"# renovate: datasource=docker tag=20251231-{'a' * 40}\n" in text
     assert pins["runner"]["osx_arm64_sha256"] == sha and pins["macos"]["tart"]["version"] == "2.50.0"
