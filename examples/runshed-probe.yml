@@ -137,6 +137,7 @@ jobs:
           python3 --version
           node --version
           uv --version
+          rustup --version
   macos:
     if: inputs.system == 'macos'
     runs-on: [self-hosted, runshed-macos]

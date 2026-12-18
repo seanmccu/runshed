@@ -728,6 +728,10 @@ def test_pin_checksums_keeps_the_versions_and_writes_their_sha256s(tmp_path: Pat
         http.on("GET", rf"repos/{tool.repo}/releases", reply(200, [{
             "tag_name": tag, "published_at": "2026-12-01T00:00:00Z",
             "assets": [{"name": tool.asset(version), "digest": f"sha256:{keys[tool.sha_key]}"}]}]))
+    rustup = str(keys[_pin.RUSTUP.version_key])   # a tag, and the sha256 file Rust publishes beside rustup-init
+    http.on("GET", rf"rust-lang/rustup/git/ref/tags/{rustup}$", reply(200, {"object": {"type": "tag", "sha": "t"}}))
+    http.on("GET", r"rust-lang/rustup/git/tags/t$", reply(200, {"tagger": {"date": "2026-11-03T00:00:00Z"}}))
+    http.on("GET", rf"rustup/archive/{rustup}/", reply(200, f"{keys[_pin.RUSTUP.sha_key]} *./rustup-init".encode()))
     # the runner's three files come from one release
     http.on("GET", r"repos/actions/runner/releases", reply(200, [{
         "tag_name": "v2.339.0", "published_at": "2026-12-01T00:00:00Z",
@@ -745,7 +749,7 @@ def test_pin_checksums_keeps_the_versions_and_writes_their_sha256s(tmp_path: Pat
     assert {k: v for k, v in after.items() if k != "runner"} == {k: v for k, v in pinned.items() if k != "runner"}
     report = Report()
     make(tmp_path, http=http).pin(config, dry_run=True, report=report, checksums=True)
-    assert report.ok and texts(report, Level.OK) == ["each of the 9 sha256s is its version's"]
+    assert report.ok and texts(report, Level.OK) == ["each of the 10 sha256s is its version's"]
 
 
 @pytest.mark.parametrize(("published", "level"), [
@@ -1160,6 +1164,10 @@ def test_pin_writes_the_newest_pins(tmp_path: Path) -> None:
         listed = [{"tag_name": tag, "published_at": "2026-01-01T00:00:00Z",
                    "assets": [{"name": a, "digest": f"sha256:{sha}"} for a in assets]}]
         http.on("GET", rf"repos/{repo}/releases", reply(200, listed))
+    http.on("GET", r"rust-lang/rustup/tags\?", reply(200, [{"name": "1.30.0"}]))   # a tag, not a release
+    http.on("GET", r"rust-lang/rustup/git/ref/tags/1\.30\.0$", reply(200, {"object": {"type": "commit", "sha": "c"}}))
+    http.on("GET", r"rust-lang/rustup/git/commits/c$", reply(200, {"committer": {"date": "2026-01-01T00:00:00Z"}}))
+    http.on("GET", r"static\.rust-lang\.org/rustup/archive/1\.30\.0/", reply(200, f"{sha} *./rustup-init".encode()))
     image = "sha256:" + "d" * 64
     http.on("GET", r"hub\.docker\.com/v2/namespaces/sbx/repositories/shell-docker-image/tags", reply(200, {"results": [
         {"name": "latest", "digest": "sha256:" + "e" * 64, "tag_last_pushed": "2026-01-01T00:00:00Z"},
@@ -1186,6 +1194,8 @@ def test_pin_writes_the_newest_pins(tmp_path: Path) -> None:
     pins = tomllib.loads(text)
     assert pins["runner"]["version"] == "2.400.0" and pins["windows"]["pwsh"]["sha256"] == sha
     assert pins["runner"]["linux_x64_sha256"] == sha and pins["linux"]["shellcheck"]["version"] == "0.12.0"
+    assert pins["linux"]["rustup"] == {"version": "1.30.0", "sha256": sha}
+    assert all("Authorization" not in c[3] for c in http.requests if "rust-lang.org" in c[1])
     assert pins["linux"]["image"] == f"docker.io/sbx/shell-docker-image@{image}"
     assert f"# renovate: datasource=docker tag=20251231-{'a' * 40}\n" in text
     assert pins["runner"]["osx_arm64_sha256"] == sha and pins["macos"]["tart"]["version"] == "2.50.0"

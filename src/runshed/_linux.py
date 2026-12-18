@@ -76,7 +76,7 @@ def template_tag(linux: LinuxSettings) -> str:
     """The template for these pins and this build script: a new pin or script means a new template."""
     digest = hashlib.sha256()
     for part in (linux.base_image, linux.runner.version, linux.runner.sha256, linux.shellcheck.version,
-                 linux.shellcheck.sha256, build_script()):
+                 linux.shellcheck.sha256, linux.rustup.version, linux.rustup.sha256, build_script()):
         digest.update(part.encode("utf-8") + b"\0")
     return f"{TEMPLATE_REPO}:{digest.hexdigest()[:12]}"
 
@@ -231,9 +231,11 @@ class SbxLinux:
         self._sbx("create", "--name", name, "--no-progress", "-t", self._linux.base_image, "shell",
                   timeout=BUILD_SECONDS)
         try:
-            r, s = self._linux.runner, self._linux.shellcheck
+            r, s, u = self._linux.runner, self._linux.shellcheck, self._linux.rustup
+            # The PATH sbx exec gives, which the runner starts with: build.sh puts rustup's folder before it
+            path = self._sbx("exec", name, "printenv", "PATH", timeout=300).stdout.strip()
             done = self._sbx("exec", "-i", name, "sudo", "bash", "-s", "--", r.version, r.sha256, s.version, s.sha256,
-                             input=build_script(), check=False, timeout=BUILD_SECONDS)
+                             u.version, u.sha256, path, input=build_script(), check=False, timeout=BUILD_SECONDS)
             if not done.ok or "template ready" not in done.stdout:
                 tail = (done.stderr.strip() or done.stdout.strip())[-600:]
                 raise RunshedError(f"building the Linux template failed ({done.returncode}): {tail}")

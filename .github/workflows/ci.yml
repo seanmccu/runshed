@@ -138,8 +138,8 @@ jobs:
 
   linux-template:
     # payload/linux/build.sh, run the way runshed setup runs it: as root (sudo bash -s) in the pinned base image
-    # ([linux] image, here a container rather than an sbx sandbox), with the pinned runner and shellcheck and their
-    # sha256s, all from the defaults. A broken download, sha256 or script fails here, before a machine builds a
+    # ([linux] image, here a container rather than an sbx sandbox), with the pinned runner, shellcheck and rustup and
+    # their sha256s, all from the defaults, and the container's PATH as the job's (setup passes sbx exec's). A broken download, sha256 or script fails here, before a machine builds a
     # template from it, and so does a Renovate pull request that changes one of those pins. The probes don't run
     # here (GitHub's runners reach private addresses), nor the Windows and macOS payload (Windows Sandbox, Tart).
     name: Linux template build (payload/linux/build.sh)
@@ -150,15 +150,19 @@ jobs:
       - name: build.sh as root in the base image, with the pins from the defaults
         run: |
           set -o pipefail
-          read -r image runner_version runner_sha256 shellcheck_version shellcheck_sha256 < <(python3 -c '
+          read -r image runner_version runner_sha256 shellcheck_version shellcheck_sha256 rustup_version \
+            rustup_sha256 < <(python3 -c '
           import tomllib
           d = tomllib.load(open("src/runshed/defaults/config.toml", "rb"))
-          r, s = d["runner"], d["linux"]["shellcheck"]
-          print(d["linux"]["image"], r["version"], r["linux_x64_sha256"], s["version"], s["sha256"])')
-          echo "image $image, runner $runner_version, shellcheck $shellcheck_version"
+          r, s, u = d["runner"], d["linux"]["shellcheck"], d["linux"]["rustup"]
+          print(d["linux"]["image"], r["version"], r["linux_x64_sha256"], s["version"], s["sha256"], u["version"],
+                u["sha256"])')
+          echo "image $image, runner $runner_version, shellcheck $shellcheck_version, rustup $rustup_version"
           docker run -d --name build "$image" sleep infinity
+          job_path=$(docker exec -u agent build printenv PATH)
           docker exec -i build sudo bash -s -- "$runner_version" "$runner_sha256" "$shellcheck_version" \
-            "$shellcheck_sha256" < src/runshed/payload/linux/build.sh | tee build.log
+            "$shellcheck_sha256" "$rustup_version" "$rustup_sha256" "$job_path" \
+            < src/runshed/payload/linux/build.sh | tee build.log
           grep -qx "template ready" build.log   # what setup looks for
       - name: What a job gets, as the user it runs as (agent)
         run: |
@@ -168,6 +172,14 @@ jobs:
           root_owned=$(docker exec build find /home/agent/actions-runner ! -user agent)
           [ -z "$root_owned" ] || { echo "owned by another user: $root_owned"; exit 1; }
           docker exec build shellcheck --version
+          # rustup, on the PATH the runner sets from its .env, without a toolchain, and not updating itself
+          job_path=$(docker exec build sed -n 's/^PATH=//p' /home/agent/actions-runner/.env)
+          [[ $job_path == /home/agent/.cargo/bin:* ]] || { echo "the runner's PATH: $job_path"; exit 1; }
+          docker exec -u agent -e PATH="$job_path" build rustup --version
+          docker exec build grep -qx 'auto_self_update = "disable"' /home/agent/.rustup/settings.toml
+          if docker exec -u agent -e PATH="$job_path" build rustup show active-toolchain; then
+            echo "the template has a toolchain: a job should install its own"; exit 1
+          fi
           docker exec build bash -c '! compgen -G "/usr/lib/python3*/EXTERNALLY-MANAGED"'   # pip install --user works
 
   secrets:

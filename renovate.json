@@ -55,9 +55,9 @@
       "versioning": "regex:^(?<major>\\d+)\\.(?<minor>\\d+)\\.(?<patch>\\d+)\\.windows\\.(?<build>\\d+)$"
     },
     {
-      "description": "The tools the VMs get (the Actions runner, Git, PowerShell, uv, shellcheck, Tart, softnet): one PR, checked daily, since the Actions runner's deadline can't wait for the weekly batch. Renovate changes their versions only; runshed pin --checksums writes the sha256s, and CI fails until it has.",
+      "description": "The tools the VMs get (the Actions runner, Git, PowerShell, uv, shellcheck, rustup, Tart, softnet): one PR, checked daily, since the Actions runner's deadline can't wait for the weekly batch. Renovate changes their versions only; runshed pin --checksums writes the sha256s, and CI fails until it has. rustup has git tags, not GitHub releases.",
       "matchFileNames": ["src/runshed/defaults/config.toml"],
-      "matchDatasources": ["github-releases"],
+      "matchDatasources": ["github-releases", "github-tags"],
       "groupName": "VM tools",
       "schedule": ["* 0-3 * * *"],
       "addLabels": ["needs-pin"],
