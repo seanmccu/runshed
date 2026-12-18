@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Linux jobs can't reach a private address or this computer's public address even through a name sbx allows: sbx's
+  proxy connects an allowed name to wherever it resolves, the host's own localhost included. Each job's sandbox now
+  gets a deny rule for those addresses, scoped to it, and `runshed test` checks it. Linux jobs now need the public
+  address, as Windows and macOS jobs do: none starts while it can't be looked up. Apply with `runshed restart`.
+
 - Windows jobs run git faster: each sandbox unpacks Git for Windows onto its own disk, in `C:\Program Files\Git` as on
   GitHub's Windows runners, instead of running it from the read-only folder on the host. A job runs many git commands
   (`actions/checkout` and its cleanup alone over 40). Apply with `runshed setup`, then `runshed restart`.
@@ -37,6 +42,8 @@
   and `runshed restart` say to run `runshed serve` instead, and `runshed stop` stops a `serve` in the foreground.
   The systemd service and the LaunchAgent drop `serve`'s standard output, so their logs don't double: apply with
   `runshed restart`.
+- Fixed: `runshed test --workflow` could fail at once with "HTTP 404" for the probe run it had just started, although
+  the run was there and passed: GitHub can take some seconds to show a new run. It now waits up to a minute for it.
 
 ## 0.3.1 - 2026-12-14
 

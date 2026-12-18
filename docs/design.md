@@ -27,8 +27,8 @@ Five rules follow (AGENTS.md has them as rules for changing the code):
 - **One job per VM, and one runner per job.** See the next section.
 - **No private networks.** A job reaches the internet, never the host, the home network or the tailnet. Nor the
   home's own public address (decided 2026-12-14): a router with NAT loopback sends a connection to it back in, to
-  the router itself or to a port forward that may trust it as a client on the home network. Windows and macOS VMs
-  get it blocked, looked up before each job, and no job runs when it can't be found.
+  the router itself or to a port forward that may trust it as a client on the home network. Every VM gets it
+  blocked, looked up before each job, and no job runs when it can't be found (Linux's since 2026-12-17, #105).
 - **No secrets** but the job's own `GITHUB_TOKEN`. Each runner gets a just-in-time config (`POST
   /repos/{owner}/{repo}/actions/runners/generate-jitconfig`), good for one runner and one job, so no reusable
   registration token is ever in a VM. A repo's other secrets stay off the machine: only environment secrets,
@@ -126,6 +126,16 @@ enforced outside it, as agent sandboxes in sbx have, and doesn't touch WSL.
   jobs get sbx's global policy (GitHub, package and container registries), because runshed must never add a rule
   that reaches every sandbox, an agent's included. Since the policy is enforced outside the VM, the job keeps
   `sudo`, as on GitHub's runners. The cost: a global allow added for an agent reaches CI jobs too.
+- **Private addresses, by deny rule** (checked 2026-12-17, #105): sbx's proxy connects an allowed name to wherever
+  it resolves. A name that led to 127.0.0.1 or the host's LAN address reached a web server on the host. So each
+  job's sandbox gets a deny rule scoped to it, for the private ranges and the host's public address (looked up
+  before each job, as for Windows and macOS): a sandbox's deny wins over any allow, Docker inside the sandbox still
+  works, and sbx deletes the rule with the sandbox. Not IPv4-mapped addresses (`::ffff:0:0/96`): with them sbx
+  refuses every connection. When an allowed name leads to a denied address, the proxy still opens the connection,
+  then refuses it with a 403 and sends nothing: a job can learn that the port is open, nothing more. Without an
+  allow for the name, it opens none. `runshed test` allows `localhost` on a second port of its own in its sandbox,
+  which the proxy would connect to the host, and checks that the deny refuses it and nothing gets through; its
+  first port stays strict about any connection.
 - **Secrets:** a secret sbx sets for every sandbox would reach jobs, so no Linux job runs while one exists.
 - **Attached:** sbx stops a sandbox once nothing is attached to it, so the runner runs attached (`sbx exec`) for
   the whole job.
