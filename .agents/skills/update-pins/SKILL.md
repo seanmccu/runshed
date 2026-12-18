@@ -5,7 +5,7 @@ description: Update a pinned version, digest or checksum, or finish a Renovate p
 
 # Update a pin
 
-The facts are in [Pins and Renovate](../../../CONTRIBUTING.md#pins-and-renovate), and the reasons in
+The facts are in [Updating the pins](../../../docs/releasing.md#updating-the-pins), and the reasons in
 [Keeping the pins current](../../../docs/design.md#keeping-the-pins-current). Run every command from the top of the repo.
 
 1. **Find the pin** in the table below. For a Renovate pull request, read its description and diff (`gh pr view`,
@@ -46,7 +46,7 @@ updates it: keep the two together.
 | The Linux template's image | Renovate | Its tag (in the comment) and its digest change together |
 | The macOS base VM's image | Renovate, monthly | Only the digest. It has no release date, so the 14 days can't be checked |
 | Node.js and the NuGet provider, for Windows jobs | Nobody: change them by hand | Version and sha256. The comment above each says where the sha256 comes from. Node.js stays on the LTS line that comment names |
-| `[linux.sbx]` version | Nobody: change it by hand | It's the sbx version runshed was tested with, so change it only after `runshed test` passed with that version installed |
+| `[linux.sbx]` version | Renovate, with the tools the VMs get | `deb_sha256`, which `runshed pin --checksums` writes. It's the sbx version runshed was tested with, so merge it only after `runshed test` passed with that version installed |
 | CI's actions, and uv in the workflows with `uv_build` in `pyproject.toml` | Renovate, weekly | Nothing |
 | gitleaks and actionlint, in `.github/workflows/ci.yml` | Nobody: change them by hand | Version and sha256, from the release's own checksums file |
 | Python dependencies, in `pyproject.toml` and `uv.lock` | Renovate, weekly | By hand: `uv lock --upgrade-package <name>`, which keeps to the 14 days |

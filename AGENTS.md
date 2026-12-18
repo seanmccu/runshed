@@ -27,7 +27,7 @@ least as isolated as an agent's sandbox, or it undoes it:
 - **Never a public repo.** Anyone can open a pull request there. The service skips public repos, and `test` fails on
   one.
 
-Loosening any of these needs the maintainer's OK, said in the commit and the README.
+Loosening any of these needs the maintainer's OK, said in the commit and in `docs/isolation.md`.
 
 ## Keep it reproducible
 
@@ -43,10 +43,33 @@ Loosening any of these needs the maintainer's OK, said in the commit and the REA
   Actions runner's can't wait: GitHub stops sending jobs to a runner 63 days after the release that follows it.
 - `setup` and `start` are idempotent: safe to run again after a failure.
 
+## Keep the docs current
+
+The README is for someone new: what it is and why, what it needs, how to start, how it works, and a short section on
+each subject that links to its page. It stays about 200 lines. Everything else is in `docs/`, a page for each
+subject. PyPI shows the README too, and relative links are broken there, so its links are full GitHub addresses
+(`tests/check_repo.py` checks the links). Write for a stranger: no one person's computers, repos or prices.
+
+Update them when a change makes them wrong or incomplete, in the same change. Check at least:
+
+- `docs/cli.md`, and the README, for any command or switch you touched (and its `--help`)
+- `docs/configuration.md` and the comments in the defaults, for a setting; `docs/languages.md` for the languages
+- `docs/setup.md`, when `setup` or `init` does something else, or for a new system or way to run, and
+  `docs/troubleshooting.md` when a command can stop on something new
+- `docs/workflows.md`, for the pick workflow and what a served repo needs
+- `docs/isolation.md`, and `docs/design.md`, when the change affects what a job can reach
+- `docs/project-structure.md` for new or moved files, `docs/testing.md` for CI and the tests, `docs/releasing.md` for
+  pins and releases, and `CONTRIBUTING.md` for what a contributor does
+- `CHANGELOG.md`: a line under Unreleased for a change a user would notice, with what to run to apply it
+
+Then search them and the commands' `--help` for the old name or value before calling it done. Users' pages say
+`runshed`; only `CONTRIBUTING.md`, `docs/testing.md` and `docs/releasing.md` say `uv run runshed`.
+
 ## Code
 
 - Python 3.12+, typed (mypy strict), standard library plus `cryptography`. The commands are the public interface; the
-  Python API is internal. A change to a command, a switch or `--json` output is called out in the PR and the README.
+  Python API is internal. A change to a command, a switch or `--json` output is called out in the PR and in
+  `docs/cli.md`.
 - Only `cli.py` prints, reads the terminal or exits. Programs and HTTP go through the `Runner` and `Http` a class is
   given, so tests pass fakes. Tests never reach GitHub or start a VM.
 - Each system is a `Backend` (`src/runshed/_fleet.py`): ready, boot, run, probe, destroy. Its module

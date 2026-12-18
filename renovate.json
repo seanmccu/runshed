@@ -61,7 +61,7 @@
       "groupName": "VM tools",
       "addLabels": ["needs-pin"],
       "prBodyNotes": [
-        "**Before merging:** this PR changes versions only. On this branch run `uv run runshed pin --checksums`, then commit `src/runshed/defaults/config.toml` and push: CI's checksum step fails until then. **Apply,** once released (README, Updating): on each machine `runshed setup` (it downloads the new tools and builds a new Linux template and macOS base VM), `runshed restart` and `runshed test`. A new sbx version: install it on each Linux computer first; in the example container, `docker compose build` and `docker compose up -d` do it all. GitHub stops sending jobs to an Actions runner 63 days after a newer release, and the service stops taking them after 61. **Rollback:** revert this PR's commit, release, and apply again."
+        "**Before merging:** this PR changes versions only. On this branch run `uv run runshed pin --checksums`, then commit `src/runshed/defaults/config.toml` and push: CI's checksum step fails until then. **Apply,** once released (docs/setup.md, Updating): on each machine `runshed setup` (it downloads the new tools and builds a new Linux template and macOS base VM), `runshed restart` and `runshed test`. A new sbx version: install it on each Linux computer first; in the example container, `docker compose build` and `docker compose up -d` do it all. GitHub stops sending jobs to an Actions runner 63 days after a newer release, and the service stops taking them after 61. **Rollback:** revert this PR's commit, release, and apply again."
       ]
     },
     {
@@ -70,7 +70,7 @@
       "matchPackageNames": ["docker.io/sbx/shell-docker-image"],
       "versioning": "regex:^(?<major>\\d{8})-[0-9a-f]{40}$",
       "prBodyNotes": [
-        "**Apply,** once released (README, Updating): on the PC `runshed setup` (it builds a new Linux template), `runshed restart` and `runshed test`. **Rollback:** revert this PR's commit, release, and apply again."
+        "**Apply,** once released (docs/setup.md, Updating): on the PC `runshed setup` (it builds a new Linux template), `runshed restart` and `runshed test`. **Rollback:** revert this PR's commit, release, and apply again."
       ]
     },
     {
@@ -85,7 +85,7 @@
       "description": "The macOS base VM's image (about 27 GB)",
       "matchPackageNames": ["ghcr.io/cirruslabs/macos-tahoe-base"],
       "prBodyNotes": [
-        "**Apply,** once released (README, Updating): on the Mac `runshed setup` (it downloads the image and builds a new base VM; about 80 GB free), `runshed restart` and `runshed test`. **Rollback:** revert this PR's commit, release, and apply again."
+        "**Apply,** once released (docs/setup.md, Updating): on the Mac `runshed setup` (it downloads the image and builds a new base VM; about 80 GB free), `runshed restart` and `runshed test`. **Rollback:** revert this PR's commit, release, and apply again."
       ]
     },
     {
@@ -102,7 +102,7 @@
       "description": "The package's own dependencies and tools (pyproject.toml, uv.lock). The 14-day minimum also holds in uv itself (exclude-newer).",
       "matchManagers": ["pep621"],
       "prBodyNotes": [
-        "**Apply:** CI on this PR is the test. A runtime dependency (cryptography) reaches the machines with the next release (README, Updating)."
+        "**Apply:** CI on this PR is the test. A runtime dependency (cryptography) reaches the machines with the next release (docs/setup.md, Updating)."
       ]
     },
     {

@@ -5,7 +5,10 @@
 - git's index stores text files with the line endings .gitattributes gives them
 - what runs in Windows PowerShell 5.1 (the payload's .ps1) is ASCII
 - no key files are tracked
-- the paths the README, CONTRIBUTING.md, AGENTS.md and the agent skills name exist
+- the paths the docs (README.md, CONTRIBUTING.md, AGENTS.md, SECURITY.md, docs/ and the agent skills) name exist,
+  and their links work: to a file that exists, and to a heading it has
+- the README, which PyPI shows too, links to this repo's files by their full address; it or CONTRIBUTING.md links to
+  every page in docs/
 - each '# renovate:' comment is matched by one of renovate.json's custom managers, so no pin goes unwatched
 - the example container (examples/container/Dockerfile) pins each image by tag and digest, takes Ubuntu's packages
   from the base image's date, and gets the uv CI uses
@@ -30,6 +33,11 @@ DOCKERFILE = ROOT / "examples" / "container" / "Dockerfile"
 CI = ROOT / ".github" / "workflows" / "ci.yml"
 RENOVATE_COMMENT = re.compile(r"^[ \t]*# renovate:", re.MULTILINE)
 DOC_PATH = re.compile(r"`((?:src|tests|examples|\.github)/[A-Za-z0-9_./-]+)`")
+# A Markdown link to a file here, a heading, or both
+LINK = re.compile(r"\]\((?!https?:|mailto:)([^)#\s]*)(?:#([^)\s]+))?\)")
+# The same by its address on GitHub, as the README links, since PyPI shows it too
+GITHUB = "https://github.com/seanmccu/runshed/blob/main/"
+GITHUB_LINK = re.compile(r"\]\(" + re.escape(GITHUB) + r"([^)#\s]+)(?:#([^)\s]+))?\)")
 SKILLS = ".agents/skills"      # the real skills, which most coding agents read
 POINTERS = ".claude/skills"    # Claude Code reads only this folder
 POINTER_TEXT = """Read `{skill}` from the top of the repo and follow it.
@@ -88,12 +96,59 @@ def check_no_keys(files: list[str]) -> None:
             fail(f"{path}: a key file is tracked")
 
 
-def check_doc_paths() -> None:
-    skills = [f"{SKILLS}/{name}/SKILL.md" for name in skill_names(ROOT, SKILLS)]
-    for doc in ("README.md", "CONTRIBUTING.md", "AGENTS.md", *(s for s in skills if (ROOT / s).is_file())):
-        for found in DOC_PATH.findall((ROOT / doc).read_text(encoding="utf-8")):
-            if not (ROOT / found.rstrip("/")).exists():
-                fail(f"{doc} names {found}, which doesn't exist")
+def docs(root: Path) -> list[str]:
+    """The Markdown files people and agents read: the top folder's, docs/ and the agent skills."""
+    skills = [f"{SKILLS}/{name}/SKILL.md" for name in skill_names(root, SKILLS)]
+    pages = sorted(f"docs/{path.name}" for path in (root / "docs").glob("*.md"))
+    return [doc for doc in ("README.md", "CONTRIBUTING.md", "AGENTS.md", "SECURITY.md", *pages, *skills)
+            if (root / doc).is_file()]
+
+
+def headings(content: str) -> set[str]:
+    """A Markdown file's headings as GitHub names them in links: "What `setup` does" is #what-setup-does."""
+    prose = re.sub(r"(?ms)^```.*?^```", "", content)
+    return {re.sub(r"[^\w\- ]", "", found.lower()).strip().replace(" ", "-")
+            for found in re.findall(r"(?m)^#+ (.+?)\s*$", prose)}
+
+
+def link_problems(root: Path, name: str, content: str) -> list[str]:
+    """Links between the docs: the file is there, and the heading is in it. The README's go by their full address."""
+    problems = []
+    for number, line in enumerate(content.splitlines(), 1):
+        for found in (*LINK.finditer(line), *GITHUB_LINK.finditer(line)):
+            if found.re is GITHUB_LINK:
+                path = root / found.group(1)
+            else:
+                path = (root / name).parent / found.group(1) if found.group(1) else root / name
+                if name == "README.md" and found.group(1):
+                    problems.append(f"{name}:{number}: links to {found.group(1)}, which is broken on PyPI: use "
+                                    f"{GITHUB}{found.group(1)}")
+            if not path.exists():
+                problems.append(f"{name}:{number}: links to {found.group(1)}, which doesn't exist")
+            elif (found.group(2) and path.suffix == ".md"
+                  and found.group(2) not in headings(path.read_text(encoding="utf-8"))):
+                problems.append(f"{name}:{number}: links to #{found.group(2)}, which {path.name} has no heading for")
+    return problems
+
+
+def unlinked_pages(root: Path) -> list[str]:
+    """Pages in docs/ that neither the README nor CONTRIBUTING.md links to: nobody would find them."""
+    texts = [(root / name).read_text(encoding="utf-8") for name in ("README.md", "CONTRIBUTING.md")
+             if (root / name).is_file()]
+    linked = {found.group(1) for content in texts for pattern in (LINK, GITHUB_LINK)
+              for found in pattern.finditer(content)}
+    return [f"docs/{path.name}: neither README.md nor CONTRIBUTING.md links to it"
+            for path in sorted((root / "docs").glob("*.md")) if f"docs/{path.name}" not in linked]
+
+
+def doc_problems(root: Path) -> list[str]:
+    problems: list[str] = []
+    for doc in docs(root):
+        content = (root / doc).read_text(encoding="utf-8")
+        problems += [f"{doc} names {found}, which doesn't exist"
+                     for found in DOC_PATH.findall(content) if not (root / found.rstrip("/")).exists()]
+        problems += link_problems(root, doc, content)
+    return problems + unlinked_pages(root)
 
 
 def _python_regex(pattern: str) -> re.Pattern[str]:
@@ -233,7 +288,7 @@ def main() -> int:
     check_line_endings()
     check_ascii_powershell(files)
     check_no_keys(files)
-    check_doc_paths()
+    failures.extend(doc_problems(ROOT))
     check_renovate(files)
     failures.extend(container_problems(DOCKERFILE.read_text(encoding="utf-8"), CI.read_text(encoding="utf-8")))
     failures.extend(skill_problems(ROOT))

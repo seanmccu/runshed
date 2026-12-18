@@ -184,7 +184,7 @@ jobs:
           docker exec build bash -c '! compgen -G "/usr/lib/python3*/EXTERNALLY-MANAGED"'   # pip install --user works
 
   container:
-    # examples/container, built the way its README section says (docker compose build), with sbx from the pins in
+    # examples/container, built the way docs/setup.md says (docker compose build), with sbx from the pins in
     # the defaults and Ubuntu's packages from the snapshot of the base image's date. Nothing is started: a runner
     # needs KVM, sbx's sign-in and the GitHub App, none of which CI has.
     name: Example container build (examples/container)

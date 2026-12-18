@@ -1,7 +1,8 @@
 # Security
 
-runshed runs your private repos' GitHub Actions jobs on your own machines, each in a fresh VM. The README's Security
-section says what each system isolates and what it doesn't, and `docs/design.md` says why.
+runshed runs your private repos' GitHub Actions jobs on your own machines, each in a fresh VM.
+[docs/isolation.md](docs/isolation.md) says what each system isolates and what it doesn't, and
+[docs/design.md](docs/design.md) says why.
 
 ## Reporting a vulnerability
 
@@ -16,7 +17,8 @@ Worth reporting, for example:
 - A public repo's jobs running on runshed.
 - A download that isn't checked against its pinned sha256.
 
-Limits the README already lists, such as a job reaching the whole internet, aren't vulnerabilities on their own.
+Limits that docs/isolation.md already lists, such as a job reaching the whole internet, aren't vulnerabilities on
+their own.
 
 ## Supported versions
 
