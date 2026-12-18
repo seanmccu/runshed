@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.0 - 2026-12-17
 
 - Features
   - The docs have a page for each subject, and a troubleshooting page ([#123](https://github.com/seanmccu/runshed/pull/123))

@@ -3,7 +3,7 @@
 # Work on it: uv sync, then uv run pytest, uv run ruff check, uv run mypy (CONTRIBUTING.md).
 [project]
 name = "runshed"
-version = "0.3.1"
+version = "0.4.0"
 description = "Single-use, isolated self-hosted GitHub Actions runners for private repos"
 readme = "README.md"
 license = "MIT"
