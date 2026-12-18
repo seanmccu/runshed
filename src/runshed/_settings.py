@@ -121,6 +121,7 @@ class LinuxSettings:
     sbx_version: str    # the sbx it's tested with: setup and test warn when another one is installed
     runner: Tool
     shellcheck: Tool
+    rustup: Tool        # rustup-init, built into the template without a toolchain
     sites: tuple[str, ...] = ()   # what each job's sandbox is allowed besides sbx's policy: its languages' sites
 
 
@@ -196,7 +197,8 @@ def tables(s: Settings) -> dict[str, Any]:
         "runner": {"version": w.runner.version, "win_x64_sha256": w.runner.sha256,
                    "linux_x64_sha256": lx.runner.sha256, "osx_arm64_sha256": m.runner.sha256},
         "linux": {"max": lx.max, "fallback": lx.fallback, "warm": lx.warm, "memory_mb": lx.memory_mb, "cpus": lx.cpus,
-                  "image": lx.base_image, "sbx": {"version": lx.sbx_version}, "shellcheck": tool(lx.shellcheck)},
+                  "image": lx.base_image, "sbx": {"version": lx.sbx_version}, "shellcheck": tool(lx.shellcheck),
+                  "rustup": tool(lx.rustup)},
         "macos": {"max": m.max, "fallback": m.fallback, "warm": m.warm, "memory_mb": m.memory_mb, "cpus": m.cpus,
                   "dns": list(m.dns), "image": m.base_image, "tart": tool(m.tart), "softnet": tool(m.softnet)},
         "windows": {"fallback": w.fallback, "warm": w.warm, "memory_mb": w.memory_mb, "dns": list(w.dns),
@@ -314,6 +316,7 @@ def settings_from_values(values: Mapping[Key, object], defaults: Path = DEFAULTS
         sbx_version=v.match("linux.sbx.version", _VERSION, "a version"),
         runner=_runner(v, "linux_x64_sha256"),
         shellcheck=_tool(v, "shellcheck", "linux.shellcheck"),
+        rustup=_tool(v, "rustup", "linux.rustup"),
         sites=sites,
     )
     macos = MacosSettings(

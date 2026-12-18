@@ -55,6 +55,8 @@ def test_the_template_tag_follows_the_pins_and_the_script() -> None:
     newer = LINUX.shellcheck.version + ".1"
     other = make_settings(RUNSHED_SERVICE_SYSTEMS="linux", RUNSHED_LINUX_SHELLCHECK_VERSION=newer).linux
     assert template_tag(other) != TAG
+    rustup = make_settings(RUNSHED_SERVICE_SYSTEMS="linux", RUNSHED_LINUX_RUSTUP_SHA256="0" * 64).linux
+    assert template_tag(rustup) != TAG
     assert "\r" not in build_script() and build_script().startswith("#!/usr/bin/env bash\n")
 
 
@@ -94,19 +96,22 @@ def test_odd_output_from_sbx_is_an_error() -> None:
 
 def test_build_makes_the_template_in_a_throwaway_sandbox_and_removes_old_ones() -> None:
     made: list[str] = []
+    build = f"runshed-build-{TAG.split(':')[1]}"
     fake = (runner("runshed-linux:old", "other:1")
             .on(["sbx", "exec"], done("... template ready\n"))
+            .on(["sbx", "exec", build, "printenv", "PATH"], done("/home/agent/.local/bin:/usr/bin:/bin\n"))
             .on(["sbx", "--no-input", "template", "save"], lambda args: made.append(args[-1]) or done())
             .on(["sbx", "template", "ls"], lambda _: done(templates("runshed-linux:old", "other:1",
                                                                      *(t.removeprefix(REGISTRY) for t in made)))))
     report = Report()
     SbxLinux(fake, LINUX).build(report)
-    build = f"runshed-build-{TAG.split(':')[1]}"
     creates = [c for c in fake.calls if c[:2] == ("sbx", "create")]
     assert creates == [("sbx", "create", "--name", build, "--no-progress", "-t", LINUX.base_image, "shell")]
-    script = next(c for c in fake.calls if c[:2] == ("sbx", "exec"))
+    script = next(c for c in fake.calls if c[:3] == ("sbx", "exec", "-i"))
     assert script[:8] == ("sbx", "exec", "-i", build, "sudo", "bash", "-s", "--")
-    assert script[8:] == (LINUX.runner.version, LINUX.runner.sha256, LINUX.shellcheck.version, LINUX.shellcheck.sha256)
+    # the pins, and the PATH sbx exec gives (the runner starts with it): build.sh puts rustup's folder first
+    assert script[8:] == (LINUX.runner.version, LINUX.runner.sha256, LINUX.shellcheck.version, LINUX.shellcheck.sha256,
+                          LINUX.rustup.version, LINUX.rustup.sha256, "/home/agent/.local/bin:/usr/bin:/bin")
     assert made == [REGISTRY + TAG]
     assert ("sbx", "rm", "-f", build) == [c for c in fake.calls if c[:2] == ("sbx", "rm")][-1]
     assert ("sbx", "template", "rm", "--force", REGISTRY + "runshed-linux:old") in fake.calls

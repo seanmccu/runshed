@@ -83,7 +83,12 @@ code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 -H "Authorization: B
 if [ "$code" = 401 ]; then ok "sbx injects no GitHub credential"
 else bad "api.github.com/user answered $code: a credential was injected"; fi
 
+# A job's PATH: the runner sets it from its .env (build.sh puts rustup's folder first), and sbx exec doesn't
+job_path=$(sed -n 's/^PATH=//p' "$HOME/actions-runner/.env" 2> /dev/null || true)
+if [ -z "$job_path" ]; then bad "the runner has no PATH in its .env"; job_path=$PATH; fi
 missing=""
-for tool in docker git python3 node uv shellcheck; do command -v "$tool" > /dev/null || missing="$missing $tool"; done
+for tool in docker git python3 node uv shellcheck rustup; do
+  PATH=$job_path command -v "$tool" > /dev/null || missing="$missing $tool"
+done
 if [ -n "$missing" ]; then bad "tools missing:$missing"; else ok "the tools are there"; fi
 exit "$fail"

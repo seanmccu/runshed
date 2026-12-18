@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Linux jobs get rustup 1.29.3, as on GitHub's Linux runners: a Rust job that runs `rustup toolchain install` (or
+  `rustup show active-toolchain`) works, where it failed with "rustup: command not found". The template has no
+  toolchain: a job installs the one it needs from Rust's sites. rustup's own updates are off, so its pin decides.
+  Apply with `runshed setup` (it builds a new Linux template), then `runshed restart`.
+
 - Linux jobs can set up .NET, Java and the other languages GitHub's runners can: a new setting, `[service]
   languages` (Python, Node, Go, Java, .NET and Rust by default), allows each listed language's download sites and
   package registry in each Linux job's own sandbox, and in no other. A language runshed doesn't know takes its sites

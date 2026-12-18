@@ -281,7 +281,9 @@ so a new runner leaves 49 days to update. Nothing updated the pins but someone r
   schedule. Not automerge: Renovate would need a way past main's code-owner approval.
 - **The sha256s are `pin`'s:** Renovate changes a tool's version, but has no documented way to fetch the sha256 of one
   file in a release (the runner has three). So the tools the VMs get come in one PR labelled `needs-pin`; on its
-  branch, `runshed pin --checksums` writes the sha256 GitHub publishes for each pinned version. CI checks each
+  branch, `runshed pin --checksums` writes the sha256 GitHub publishes for each pinned version. rustup has git tags,
+  not GitHub releases: Renovate follows its tags, and `pin` takes its sha256 from the file Rust publishes beside
+  `rustup-init`. CI checks each
   sha256 against its version, so the PR can't pass without it.
 - **Images:** sbx's daily builds have dated tags, so Renovate follows the tag (in the comment above the image) and
   the 14 days hold. The macOS image has only `latest`; a digest has no release date, so Renovate offers it monthly

@@ -194,7 +194,8 @@ you fix it and run `init` again. Every download is checked against its pinned sh
   Sandbox runs one sandbox at a time, so Windows jobs run one after another, and you can't open it yourself while
   one runs: `runshed stop` first.
 - **Linux jobs:** builds the template each job's sandbox is made from (a minute or two): sbx's shell image, with
-  Docker inside, plus the Actions runner and shellcheck. runshed never sets sbx's global network rules: `balanced`,
+  Docker inside, plus the Actions runner, shellcheck and rustup (without a toolchain, as on GitHub's runners: a
+  job installs the one it needs). runshed never sets sbx's global network rules: `balanced`,
   sbx's recommended policy, lets sandboxes reach GitHub, package registries and AI services and nothing else. Its own
   rules apply to its jobs' sandboxes only (see [Security](#security)). Without
   sbx on Windows, serve Windows only: `[service] systems = ["windows"]`.
