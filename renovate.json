@@ -119,8 +119,8 @@
       "separateMajorMinor": false
     },
     {
-      "description": "uv in the workflows, the build backend (uv_build) and the example container's uv image move together, so CI and publish.yml never build with one uv and another backend, and tests/check_repo.py's check that the container gets CI's uv holds. The VM tools' uv stays in its group: it needs runshed pin --checksums.",
-      "matchPackageNames": ["astral-sh/uv", "uv_build", "ghcr.io/astral-sh/uv"],
+      "description": "uv in the workflows, the build backend (uv_build, which Renovate matches as uv-build) and the example container's uv image move together, so CI and publish.yml never build with one uv and another backend, and tests/check_repo.py's check that the container gets CI's uv holds. The VM tools' uv stays in its group: it needs runshed pin --checksums.",
+      "matchPackageNames": ["astral-sh/uv", "uv-build", "ghcr.io/astral-sh/uv"],
       "matchFileNames": [".github/workflows/**", "pyproject.toml", "examples/container/Dockerfile"],
       "groupName": "uv",
       "separateMajorMinor": false
