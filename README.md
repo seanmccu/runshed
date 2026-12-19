@@ -37,27 +37,74 @@ them), and jobs that need secrets, which should stay on GitHub's runners ([Secur
 
 ## Getting started
 
-**You need:**
+Set the computer up, then your repos. Use a real terminal (not one inside an app that keeps its own copy of your
+profile).
 
-- **For Windows jobs:** a PC with Windows 11 Pro.
-- **For Linux jobs:** that PC, or an x64 Linux computer with virtualization on (KVM), on Ubuntu 24.04 or later, or a
-  Linux VM like that, or a container on either ([setup.md](https://github.com/seanmccu/runshed/blob/main/docs/setup.md#in-a-vm)). Either way, Docker Sandboxes
-  (sbx), signed in to a Docker account (`sbx login`), with its network policy set up (`sbx policy init balanced`).
-- **For macOS jobs:** a Mac with Apple silicon, on macOS 26 or newer, with about 80 GB free.
-- [uv](https://docs.astral.sh/uv/), and a real terminal (not one inside an app that keeps its own copy of your
-  profile).
+### On Windows
 
-**Then:**
+A PC with Windows 11 Pro serves Windows and Linux jobs. Linux jobs run in Docker Sandboxes (sbx), which needs a Docker
+account.
 
-1. **Install runshed:** `uv tool install runshed`.
-2. **Run `runshed init`.** It sets this computer up, makes runshed's GitHub App in your browser, starts the service
-   and checks a fresh VM on each system. On Windows it asks to turn on Windows Sandbox, then for a reboot: run
-   `init` again after it, and it picks up where it stopped. On a server you reach over SSH, see
+1. **Turn on Windows Sandbox and the Windows Hypervisor Platform,** in PowerShell opened with Run as administrator.
+   Then restart:
+
+   ```powershell
+   Enable-WindowsOptionalFeature -Online -All -FeatureName Containers-DisposableClientVM, HypervisorPlatform
+   ```
+2. **Install [uv](https://docs.astral.sh/uv/),** in a normal terminal:
+
+   ```powershell
+   winget install -e --id astral-sh.uv
+   ```
+3. **Install runshed and sbx,** in a new terminal, so that it finds `uv`:
+
+   ```powershell
+   uv tool install runshed
+   uv tool update-shell
+   winget install -h Docker.sbx
+   ```
+4. **Set sbx up,** in a new terminal again, so that it finds `sbx` and `runshed`:
+
+   ```powershell
+   sbx login
+   sbx policy init balanced
+   ```
+5. **Run `runshed init`.** It runs `runshed setup`, `app`, `start` and `test`: it downloads the jobs' tools, makes
+   runshed's GitHub App in your browser, starts the service, and checks a fresh VM on each system. If it stops, run it
+   again: it picks up where it stopped. A warning that runshed is tested with another version of sbx is expected, since
+   `winget` installs the newest.
+
+More, and Windows jobs without sbx: [setup.md](https://github.com/seanmccu/runshed/blob/main/docs/setup.md#windows).
+
+### On Linux
+
+An x64 computer with virtualization on (KVM), on Ubuntu 24.04 or later, serves Linux jobs. So does a
+[VM](https://github.com/seanmccu/runshed/blob/main/docs/setup.md#in-a-vm) like that, or a [container](https://github.com/seanmccu/runshed/blob/main/docs/setup.md#in-a-container) on either.
+
+1. **Install sbx,** sign in to Docker and set its network policy: the commands are in
+   [setup.md](https://github.com/seanmccu/runshed/blob/main/docs/setup.md#a-linux-computer).
+2. **Install [uv](https://docs.astral.sh/uv/getting-started/installation/), then runshed:** `uv tool install runshed`, then
+   `uv tool update-shell`, and open a new terminal.
+3. **Run `runshed init`.** On a server you reach over SSH, see
    [A headless machine](https://github.com/seanmccu/runshed/blob/main/docs/setup.md#a-headless-machine) first.
-3. **Install the App on your private repos,** from the link `init` prints. Not on a repo whose jobs would bring
+
+### On a Mac
+
+A Mac with Apple silicon, on macOS 26 or newer, with about 80 GB free, serves macOS jobs.
+
+1. **Install [uv](https://docs.astral.sh/uv/getting-started/installation/), then runshed:** `uv tool install runshed`, then
+   `uv tool update-shell`, and open a new terminal.
+2. **Run `runshed init`.** What it downloads and asks for: [setup.md](https://github.com/seanmccu/runshed/blob/main/docs/setup.md#macos).
+
+**On each computer after the first,** run `runshed init --join` instead. It uses the same App with a key of that
+computer's own: GitHub makes the key in your browser, and `init` picks up the download and asks for the App's ID.
+
+### Your repos
+
+1. **Install the App on your private repos,** from the link `init` prints. Not on a repo whose jobs would bring
    secrets onto your machine ([Secrets](https://github.com/seanmccu/runshed/blob/main/docs/workflows.md#secrets)). The service picks a repo up within 5 minutes.
    An organization's repos need an App of the organization's: [setup.md](https://github.com/seanmccu/runshed/blob/main/docs/setup.md#repos-in-an-organization).
-4. **Point each repo's workflows at the pick job,** the small job that sends the others to your machine, or to GitHub's
+2. **Point each repo's workflows at the pick job,** the small job that sends the others to your machine, or to GitHub's
    runners while it's off ([How it works](#how-it-works)). In a clone of the repo, run
    `runshed repo add <owner/name>`. It checks the repo and prints the changes to paste into each workflow, pinned to a
    commit; it edits nothing. For example:
@@ -76,9 +123,6 @@ them), and jobs that need secrets, which should stay on GitHub's runners ([Secur
    ```
 
    The pick job's inputs and outputs: [workflows.md](https://github.com/seanmccu/runshed/blob/main/docs/workflows.md#the-pick-job).
-5. **On another computer** (a Mac for macOS jobs, or a Linux computer for Linux jobs), run `runshed init --join`. It
-   uses the same App with a key of that computer's own: GitHub makes the key in your browser, and `init` picks up
-   the download and asks for the App's ID.
 
 **Check it's working:** `runshed status` shows the service, its heartbeat and the repos it serves, and the next run
 of a workflow you changed shows a `runshed-<computer>-...` runner in its jobs' logs. `runshed repo check

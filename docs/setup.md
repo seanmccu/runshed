@@ -13,10 +13,35 @@ what is missing, so you can run it again at any time.
 
 ### Windows
 
-Turns on Windows Sandbox (elevated, once; then a reboot), then downloads the jobs' tools: the Actions runner, Git for
-Windows (with Git Bash), PowerShell 7, uv, Node.js 22, the NuGet provider and rustup. Each sandbox installs rustup
-without a toolchain, with the GNU toolchain as its default: the MSVC one, which GitHub's Windows runners use, needs
-Visual Studio's linker, which a sandbox hasn't.
+Two Windows features have to be on, and turning one on takes a restart:
+
+- **Windows Sandbox** (`Containers-DisposableClientVM`), for Windows jobs. `setup` turns it on if it's off (elevated,
+  once; then a reboot).
+- **Windows Hypervisor Platform** (`HypervisorPlatform`), which sbx needs for Linux jobs. `setup` doesn't turn it on.
+
+The [README](../README.md#on-windows)'s first command turns on both, so there is one restart, before `init`. To serve
+Windows jobs only, leave `HypervisorPlatform` out of it, skip sbx, and set `[service] systems = ["windows"]`.
+
+For Linux jobs, install sbx in a normal terminal. It installs for your user only and adds itself to your `PATH`, so
+open a new terminal after it:
+
+```powershell
+winget install -h Docker.sbx
+```
+
+Then sign in to Docker, through a browser, and set sbx's network policy:
+
+```powershell
+sbx login
+sbx policy init balanced
+```
+
+`winget` installs the newest sbx. runshed is tested with one version, and `setup` and `test` warn when yours is
+another: that is expected, and it may well work.
+
+`setup` then downloads the jobs' tools: the Actions runner, Git for Windows (with Git Bash), PowerShell 7, uv,
+Node.js 22, the NuGet provider and rustup. Each sandbox installs rustup without a toolchain, with the GNU toolchain as
+its default: the MSVC one, which GitHub's Windows runners use, needs Visual Studio's linker, which a sandbox hasn't.
 
 If it says Windows Sandbox lacks the `wsb` command, open Windows Sandbox once from the Start menu to update it.
 Windows Sandbox runs one sandbox at a time, so Windows jobs run one after another, and you can't open it yourself
@@ -28,8 +53,8 @@ Builds the template each job's sandbox is made from (a minute or two): sbx's she
 the Actions runner, shellcheck and rustup (without a toolchain, as on GitHub's runners: a job installs the one it
 needs). runshed never sets sbx's global network rules: `balanced`, sbx's recommended policy, lets sandboxes reach
 GitHub, package registries and AI services and nothing else. Its own rules apply to its jobs' sandboxes only
-([isolation.md](isolation.md#linux-jobs)). Without sbx on Windows, serve Windows only:
-`[service] systems = ["windows"]`.
+([isolation.md](isolation.md#linux-jobs)). How to install sbx: on [Windows](#windows), on
+[Ubuntu](#a-linux-computer).
 
 sbx needs a Docker account. It keeps its sign-in fresh while it's used, but Docker can still end it. Linux jobs then
 stop on this computer: they go to GitHub's runners, or wait with `fallback = false`, until you run `sbx login`
@@ -216,7 +241,7 @@ if your user isn't in the `docker` group:
 4. **Start it:** `docker compose up -d`. Each start runs `runshed setup` (it builds the template the first time, a
    minute or two), then `runshed serve`. The container starts again when the computer does.
 5. **Check it:** `docker compose exec runshed runshed test`. Then install the App on your repos and point their
-   workflows at the pick job, as in the [README](../README.md#getting-started) (steps 3 and 4).
+   workflows at the pick job, as in the [README](../README.md#your-repos).
 
 `docker compose logs -f` shows the service's log, and `docker compose exec runshed runshed status` its state. Runner
 names carry the container's host name, `runshed` unless `.env` sets `RUNSHED_HOSTNAME`. A setting goes in the
