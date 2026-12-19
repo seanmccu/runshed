@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Features
+  - The README has setup steps to paste for Windows, Linux and macOS ([#130](https://github.com/seanmccu/runshed/pull/130))
+
 ## 0.4.0 - 2026-12-17
 
 - Features
