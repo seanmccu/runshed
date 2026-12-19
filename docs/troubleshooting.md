@@ -44,9 +44,17 @@ it updates itself from the Microsoft Store in a minute or two. Close it, then ru
 
 ## Setup for Linux jobs
 
-**"sbx isn't installed".** Install Docker Sandboxes ([setup.md](setup.md#a-linux-computer)), sign in with
-`sbx login`, and run `sbx policy init balanced`. On Windows, to serve Windows jobs only, set
-`[service] systems = ["windows"]`.
+**"sbx isn't installed".** Install Docker Sandboxes (on [Windows](setup.md#windows), on
+[Ubuntu](setup.md#a-linux-computer)), sign in with `sbx login`, and run `sbx policy init balanced`. If you just
+installed it, open a new terminal. On Windows, to serve Windows jobs only, set `[service] systems = ["windows"]`.
+
+**"the Windows Hypervisor Platform is unavailable".** sbx says this on Windows when that feature is off. In PowerShell
+opened with Run as administrator, run the command below, restart, then run `runshed init` again. If the feature is on,
+Windows itself runs in a VM without nested virtualization, where sbx can't start a sandbox.
+
+```powershell
+Enable-WindowsOptionalFeature -Online -All -FeatureName HypervisorPlatform
+```
 
 **"sbx isn't signed in to Docker".** Run `sbx login`. Docker can end a sign-in, and then Linux jobs go to GitHub's
 runners until you sign in again. On a headless machine, sign in with an access token
