@@ -3,6 +3,8 @@
 ## Unreleased
 
 - Features
+  - **Breaking:** the fallback to GitHub's runners is off by default: while a machine is off, its jobs wait for it, and a repo needs no pick job ([#137](https://github.com/seanmccu/runshed/pull/137))
+  - `runshed repo add` prints a plain `runs-on` for a system whose fallback is off, and `repo check` takes it as right ([#137](https://github.com/seanmccu/runshed/pull/137))
   - The README has setup steps to paste for Windows, Linux and macOS ([#130](https://github.com/seanmccu/runshed/pull/130))
 
 ## 0.4.0 - 2026-12-17
