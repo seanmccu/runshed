@@ -80,8 +80,8 @@ def build_parser() -> argparse.ArgumentParser:
                    help="create the App of this organization, for its repos (you need to be one of its owners)")
     cmd("start", "start the service (and run it at your sign-in, or at boot on Linux): it gives queued jobs "
                "single-use runners; in a container, run serve instead")
-    cmd("stop", "stop the service, or a serve that runs in the foreground: jobs go to GitHub's runners, and its "
-              "VMs are deleted")
+    cmd("stop", "stop the service, or a serve that runs in the foreground: its VMs are deleted, and jobs wait "
+              "(or go to GitHub's runners, with the fallback on)")
     cmd("restart", "stop, then start the service (after changing a setting); checks first, so a service that "
                    "couldn't start again keeps running")
     c = cmd("status", "the service, its heartbeat and its VMs")
@@ -196,7 +196,7 @@ def _print_status(status: dict[str, Any], out: TextIO) -> None:
     print(f"service       {running} ({service})", file=out)
     beat = status["heartbeat_seconds_ago"]
     print(f"heartbeat     {f'{beat} s ago' if beat is not None else 'none'} "
-          f"(older than {status['stale_seconds']} s: jobs go to GitHub's runners)", file=out)
+          f"(older than {status['stale_seconds']} s counts as off)", file=out)
     print(f"serves        {', '.join(status['systems'])} jobs of {repos_from(status['repos_filter'])}", file=out)
     print(f"repos         {', '.join(status['repos']) or 'none now'}", file=out)
     print(f"fallback      {fallback_words(status['fallback'])}", file=out)

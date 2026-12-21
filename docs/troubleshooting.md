@@ -149,8 +149,8 @@ fall back, or turn that system's `fallback` off.
 
 ## The service
 
-**"not serving ... jobs, which go to GitHub's runners: ...".** That system isn't ready; the reason follows, and one of
-the sections above covers it. The other systems are served.
+**"not serving ... jobs, which wait: ...", or "which go to GitHub's runners".** That system isn't ready; the reason
+follows, and one of the sections above covers it. The other systems are served.
 
 **"the service didn't start within 30 seconds".** Its log says why: `logs/serve.log` in the home folder, and on a Mac
 also `logs/launchd.log`.
@@ -173,12 +173,13 @@ newer release, and the service stops taking them after 61. Update runshed, then 
 
 ## Jobs
 
-**Jobs go to GitHub's runners while the computer is on.** `runshed status` says whether the service runs and how old
-its heartbeat is. Its log says why it skipped a system or a repo. A system whose VMs kept failing gets no new VM for a
-while (`no new VM for ... s after ... failed in a row`), and has no heartbeat meanwhile.
+**Jobs go to GitHub's runners while the computer is on** (with the fallback on). `runshed status` says whether the
+service runs and how old its heartbeat is. Its log says why it skipped a system or a repo. A system whose VMs kept
+failing gets no new VM for a while (`no new VM for ... s after ... failed in a row`), and has no heartbeat meanwhile.
 
-**Jobs wait and never start.** A system with `fallback = false` waits for its computer while that is off. GitHub
-cancels a job that has waited 24 hours ([workflows.md](workflows.md#turning-the-fallback-off)).
+**Jobs wait and never start.** A system's jobs wait for its computer while that is off, unless its `fallback` is on.
+GitHub cancels a job that has waited 24 hours ([workflows.md](workflows.md#when-your-machine-is-off)). A job for a
+system that no computer serving the repo has waits too: `runshed status` on each says which systems it serves.
 
 **"can't find this computer's public address".** No job starts until runshed knows the address to block
 ([isolation.md](isolation.md#your-public-address)): `1.1.1.1` and `checkip.amazonaws.com` didn't answer. Check this

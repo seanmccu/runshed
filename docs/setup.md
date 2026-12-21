@@ -7,8 +7,8 @@ browser, a VM, a container, several computers, and updating.
 ## What `setup` does
 
 `init` runs `setup`, `app`, `start` and `test`; you can run them one at a time instead ([cli.md](cli.md)). A system
-it can't set up yet (sbx not signed in, say) is reported, and the others are served: its jobs go to GitHub's runners
-until you fix it and run `init` again. Every download is checked against its pinned sha256. `setup` only changes
+it can't set up yet (sbx not signed in, say) is reported, and the others are served: its jobs wait (or go to
+GitHub's runners, with the fallback on) until you fix it and run `init` again. Every download is checked against its pinned sha256. `setup` only changes
 what is missing, so you can run it again at any time.
 
 ### Windows
@@ -57,7 +57,7 @@ GitHub, package registries and AI services and nothing else. Its own rules apply
 [Ubuntu](#a-linux-computer).
 
 sbx needs a Docker account. It keeps its sign-in fresh while it's used, but Docker can still end it. Linux jobs then
-stop on this computer: they go to GitHub's runners, or wait with `fallback = false`, until you run `sbx login`
+stop on this computer: they wait, or go to GitHub's runners with `fallback = true`, until you run `sbx login`
 again. `runshed status` and the service's log say "sbx isn't signed in to Docker". Other systems' jobs go on.
 
 ### A Linux computer
@@ -108,8 +108,8 @@ runshed refuses an App installed on any other account. An organization's repos n
 3. **`runshed repo check <organization>/<name>`** for each repo. Besides what it checks for any repo, it says
    whether the organization lets repos have their own self-hosted runners (Settings, Actions, Runners), which
    runshed's single-use runners are: GitHub tells the App only when the App can read that setting, so otherwise
-   check it there. And it says whether the repo's Actions policy lets it call the pick workflow: one that allows
-   only its own organization's actions, or only selected ones, needs
+   check it there. And where the repo uses the pick job, it says whether the repo's Actions policy lets it call the
+   pick workflow: one that allows only its own organization's actions, or only selected ones, needs
    `seanmccu/runshed/.github/workflows/pick.yml@*` allowed.
 
 The service serves each account's repos through that account's App. Each App has its own limit of calls an hour, so
@@ -241,7 +241,7 @@ if your user isn't in the `docker` group:
 4. **Start it:** `docker compose up -d`. Each start runs `runshed setup` (it builds the template the first time, a
    minute or two), then `runshed serve`. The container starts again when the computer does.
 5. **Check it:** `docker compose exec runshed runshed test`. Then install the App on your repos and point their
-   workflows at the pick job, as in the [README](../README.md#your-repos).
+   jobs at your machines, as in the [README](../README.md#your-repos).
 
 `docker compose logs -f` shows the service's log, and `docker compose exec runshed runshed status` its state. Runner
 names carry the container's host name, `runshed` unless `.env` sets `RUNSHED_HOSTNAME`. A setting goes in the
@@ -284,4 +284,4 @@ runs), stop the service by hand with `New-Item "$HOME\.runshed\stop-requested" -
 install and start again.
 
 To stop using runshed on a computer for good, first make sure no system waits for it:
-[Turning the fallback off](workflows.md#turning-the-fallback-off).
+[Stopping for good](workflows.md#stopping-for-good).

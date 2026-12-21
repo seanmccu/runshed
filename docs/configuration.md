@@ -43,7 +43,7 @@ setting that says what it does and what to run after a change.
 | `[service] idle_minutes` | 10 | a runner without a job for this long is deleted |
 | `[service] languages` | python, node, go, java, dotnet, rust | the languages jobs set up; Linux jobs get their sites allowed ([languages.md](languages.md)) |
 | `[languages.<name>] sites` | each language's (the defaults) | where a language's setup action and packages come from |
-| `[windows]`, `[linux]`, `[macos] fallback` | true | while this computer is off, the system's jobs go to GitHub's runners; `false`: they wait for it ([workflows.md](workflows.md#turning-the-fallback-off)) |
+| `[windows]`, `[linux]`, `[macos] fallback` | false | while this computer is off, the system's jobs wait for it; `true`: they go to GitHub's runners, through the pick job ([workflows.md](workflows.md#the-fallback-to-githubs-runners)) |
 | `[windows] warm` | 0 | 1 keeps the sandbox started before a job comes (a few seconds faster; holds its memory) |
 | `[windows] memory_mb` | 4096 | memory per sandbox |
 | `[windows] dns` | 1.1.1.1, 8.8.8.8 | the DNS servers jobs use |
@@ -59,9 +59,9 @@ setting that says what it does and what to run after a change.
 
 Each heartbeat is a call per repo and system, and the App's limit of 5,000 calls an hour (each App's, for an
 organization's repos) is shared by all your machines: at 60 seconds, 4 repos and 2 systems take about 480 an hour;
-20 repos, 2,400. A heartbeat 3 times as old counts as off, so after a crash or a lost network, jobs go to GitHub's
-runners within 3 heartbeats. A slower heartbeat makes fewer calls and notices a crash later: at 120 seconds, the limit
-fits about 50 repos.
+20 repos, 2,400. The pick job reads it: a heartbeat 3 times as old counts as off, so after a crash or a lost
+network, the jobs of a system whose fallback is on go to GitHub's runners within 3 heartbeats. A slower heartbeat makes
+fewer calls and notices a crash later: at 120 seconds, the limit fits about 50 repos.
 
 Your workflows don't change: the service writes the stale limit to each repo as `RUNSHED_<SYSTEM>_STALE_SECONDS`.
 `runshed test` says how many calls the heartbeat takes, and warns past half the limit.

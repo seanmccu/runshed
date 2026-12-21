@@ -29,8 +29,9 @@ systems = []
 # Seconds between looks for queued jobs. Apply with runshed restart.
 poll_seconds = 15
 # Seconds between heartbeats: each is a write to every served repo, for each system, which the App's limit of 5,000
-# calls an hour counts (about 25 repos at 60). A heartbeat 3 times this old counts as off, so after a crash jobs go
-# to GitHub's runners within 3 heartbeats; runshed stop and a Mac going to sleep say so at once whatever this is.
+# calls an hour counts (about 25 repos at 60). The pick job reads it: a heartbeat 3 times this old counts as off, so
+# after a crash a system's jobs go to GitHub's runners within 3 heartbeats when its fallback is on; runshed stop and
+# a Mac going to sleep say so at once whatever this is.
 # runshed writes RUNSHED_<SYSTEM>_STALE_SECONDS to each repo it serves when this isn't 60. Apply with runshed restart.
 heartbeat_seconds = 60
 # A job still running after this many minutes has its VM deleted. Apply with runshed restart.
@@ -102,10 +103,11 @@ osx_arm64_sha256 = "25a065af409ffa317ab4d5a3b614dd15fc9c40f2172bc1b35a1b1258e919
 [linux]
 # Sandboxes at once. Apply with runshed restart.
 max = 2
-# While this computer is off, asleep or stopped, Linux jobs go to GitHub's runners, which costs paid minutes. false:
-# they wait for this computer instead (CI waits too). runshed writes RUNSHED_LINUX_FALLBACK to each repo it serves.
-# Apply with runshed restart.
-fallback = true
+# While this computer is off, asleep or stopped, Linux jobs wait for it (CI waits too; GitHub cancels a job that has
+# waited 24 hours), and a repo's workflows need no pick job. true: they go to GitHub's runners meanwhile, which costs
+# paid minutes, through the pick job (runshed repo add prints it). runshed writes RUNSHED_LINUX_FALLBACK to each repo
+# it serves. Apply with runshed restart.
+fallback = false
 # Sandboxes kept started before a job is queued (a new one takes about 5 seconds). Apply with runshed restart.
 warm = 0
 # The most memory a sandbox may use, in MB (it takes what it needs up to this), and its CPUs. GitHub's Linux runner
@@ -151,10 +153,11 @@ sha256 = "b1c8cb14e30889e7e2999e6b69e62d9e9b9ffc0f4df8180564d306d9680e6c55"
 [macos]
 # VMs at once: Apple allows 2 macOS VMs on a Mac. Apply with runshed restart.
 max = 1
-# While this computer is off, asleep or stopped, macOS jobs go to GitHub's runners, which costs paid minutes. false:
-# they wait for this computer instead (CI waits too). runshed writes RUNSHED_MACOS_FALLBACK to each repo it serves.
-# Apply with runshed restart.
-fallback = true
+# While this computer is off, asleep or stopped, macOS jobs wait for it (CI waits too; GitHub cancels a job that has
+# waited 24 hours), and a repo's workflows need no pick job. true: they go to GitHub's runners meanwhile, which costs
+# paid minutes, through the pick job (runshed repo add prints it). runshed writes RUNSHED_MACOS_FALLBACK to each repo
+# it serves. Apply with runshed restart.
+fallback = false
 # VMs kept started before a job is queued (one boots in about 30 seconds; a warm one holds its memory). Apply with
 # runshed restart.
 warm = 0
@@ -188,10 +191,11 @@ sha256 = "8469759f9cdfaaba52a150b629877985129308461702bc074c3ad7727837db82"
 
 # ---- Windows jobs, in Windows Sandbox ----------------------------------------------------------------
 [windows]
-# While this computer is off, asleep or stopped, Windows jobs go to GitHub's runners, which costs paid minutes. false:
-# they wait for this computer instead (CI waits too). runshed writes RUNSHED_WINDOWS_FALLBACK to each repo it serves.
-# Apply with runshed restart.
-fallback = true
+# While this computer is off, asleep or stopped, Windows jobs wait for it (CI waits too; GitHub cancels a job that has
+# waited 24 hours), and a repo's workflows need no pick job. true: they go to GitHub's runners meanwhile, which costs
+# paid minutes, through the pick job (runshed repo add prints it). runshed writes RUNSHED_WINDOWS_FALLBACK to each repo
+# it serves. Apply with runshed restart.
+fallback = false
 # Windows Sandbox runs one sandbox at a time, so Windows jobs run one after another. 1 keeps that sandbox started
 # before a job is queued (a job starts a few seconds sooner; it holds the memory, and you can't open Windows Sandbox
 # yourself meanwhile). Apply with runshed restart.

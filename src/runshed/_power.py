@@ -1,6 +1,7 @@
-"""Sleep on a Mac: the service hears that the Mac is about to sleep and clears its heartbeat first, so jobs queued
-meanwhile go to GitHub's runners instead of waiting for it to wake. While a VM runs, it keeps the Mac from sleeping
-when idle (a closed lid still sleeps it). Both go through IOKit, the system's own power API, with ctypes.
+"""Sleep on a Mac: the service hears that the Mac is about to sleep and clears its heartbeat first, so with the
+fallback on, jobs queued meanwhile go to GitHub's runners instead of waiting for it to wake. While a VM runs, it keeps
+the Mac from sleeping when idle (a closed lid still sleeps it). Both go through IOKit, the system's own power API,
+with ctypes.
 
 Elsewhere nothing happens: a Windows PC's service has no such notice here.
 """

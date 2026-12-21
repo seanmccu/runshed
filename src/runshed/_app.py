@@ -154,7 +154,7 @@ class Runshed:
         reboot is needed before the rest.
         elevate: ask for the rights a step needs (Windows' permission prompt; sudo on a Mac or Linux, which asks for
         the password) instead of saying what to run. keep_going: a system that can't be set up is reported and the
-        others are set up all the same (its jobs go to GitHub's runners)."""
+        others are set up all the same (its jobs wait, or go to GitHub's runners with the fallback on)."""
         if not self.settings.serve:
             raise RunshedError("this computer serves no system: runshed runs Windows and Linux jobs on Windows, "
                                  "macOS jobs on a Mac, Linux jobs on an x64 Linux computer")
@@ -173,7 +173,7 @@ class Runshed:
             except RunshedError as e:
                 if not keep_going:
                     raise
-                report.bad(f"{system} jobs can't run here yet, so they go to GitHub's runners: {e}")
+                report.bad(f"{system} jobs can't run here yet, so they {self._meanwhile(system)}: {e}")
         return False
 
     # ---- the GitHub App ----
@@ -290,7 +290,7 @@ class Runshed:
                 "hour")
         if writes > APP_CALLS_AN_HOUR / 2:
             report.warn(f"{said}, which your other machines share: raise [service] heartbeat_seconds (jobs then "
-                        f"take longer to go to GitHub's runners after a crash)")
+                        f"take longer to go to GitHub's runners after a crash, with the fallback on)")
         else:
             report.good(said)
 
@@ -299,13 +299,17 @@ class Runshed:
         False makes them wait."""
         return {s.value: self.settings.fallback(s) for s in self.settings.serve}
 
+    def _meanwhile(self, system: System) -> str:
+        """What a system's jobs do while this computer doesn't run them, in words."""
+        return "go to GitHub's runners" if self.settings.fallback(system) else "wait"
+
     def fallback_words(self) -> str:
         """Where the served systems' jobs go while this computer is off, in words."""
         return fallback_words(self.fallback())
 
     def _can_start(self) -> dict[System, str]:
         """What start would stop on: no App, or no system ready. Returns why each system that isn't ready isn't: the
-        service runs the others, and the pick job sends its jobs to GitHub's runners until it is."""
+        service runs the others, and its jobs wait until it is (or go to GitHub's runners, with the fallback on)."""
         self.github()  # the App is there
         why = {system: reason for system, backend in self.backends().items()
                if (reason := backend.ready()) is not None}
@@ -327,7 +331,7 @@ class Runshed:
         task = self._service()
         report.section("Service")
         for system, why in self._can_start().items():
-            report.warn(f"not serving {system} jobs, which go to GitHub's runners: {why}")
+            report.warn(f"not serving {system} jobs, which {self._meanwhile(system)}: {why}")
         if (Path(sys.prefix) / "pyvenv.cfg").is_file() and (Path(sys.prefix).parent / "pyproject.toml").is_file():
             report.warn("running from a checkout: the task runs this checkout's environment (uv tool install the "
                         "package for a service that doesn't change with the checkout)")

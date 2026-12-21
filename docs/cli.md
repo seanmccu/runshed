@@ -87,7 +87,7 @@ Every command takes these, before its name (`runshed --quiet test`):
 | `phase` | while running: `starting` until its first pass over the repos ends, then `serving`; else `null` |
 | `task`, `service` | the state of the scheduled task, LaunchAgent or systemd service, and which of the three; both `null` where there is none, as in a container |
 | `heartbeat_seconds_ago` | how old its heartbeat is |
-| `stale_seconds` | older than this, jobs go to GitHub's runners |
+| `stale_seconds` | older than this, the heartbeat counts as off |
 | `systems` | the systems it serves |
 | `repos` | the repos it serves now |
 | `repos_filter` | `[github] repos`; empty: all |

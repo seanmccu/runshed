@@ -12,8 +12,8 @@ stopping=
 trap 'stopping=1; [ -z "$serve" ] || kill -TERM "$serve" 2>/dev/null' TERM INT
 
 if ! runshed setup; then
-    echo "runshed-start: runshed setup failed (above), so Linux jobs go to GitHub's runners until it's fixed;" \
-        "serving anyway" >&2
+    echo "runshed-start: runshed setup failed (above), so Linux jobs wait (or go to GitHub's runners, with the" \
+        "fallback on) until it's fixed; serving anyway" >&2
 fi
 status=0
 if [ -z "$stopping" ]; then
