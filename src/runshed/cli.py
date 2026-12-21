@@ -94,20 +94,24 @@ def build_parser() -> argparse.ArgumentParser:
                         f"({LANGUAGES_WORKFLOW}) in [github] probe_repo, through GitHub")
     c = cmd("repo", "check a repo is set up to run its jobs here, or print what to change so it is")
     repo = c.add_subparsers(dest="repo_command", metavar="<repo command>", required=True)
-    r = repo.add_parser("check", help="check a repo is private, served here and able to call the pick workflow, "
-                                      "and (in a local clone) that each job's runs-on comes from the pick job; "
-                                      "it changes nothing",
-                        description="Check a repo is private, served here and able to call the pick workflow, and "
-                                    "(in a local clone) that each job's runs-on comes from the pick job. It changes "
+    r = repo.add_parser("check", help="check a repo is private and served here, and (in a local clone) that its "
+                                      "jobs run here: a plain runs-on with runshed's label where the fallback is "
+                                      "off, the pick job's answer where it's on; it changes nothing",
+                        description="Check a repo is private and served here, and (in a local clone) that its jobs "
+                                    "run here: a plain runs-on with runshed's label for a system whose fallback is "
+                                    "off, the pick job's answer for one whose fallback is on. Where the pick job is "
+                                    "used or needed, also check the repo can call the pick workflow. It changes "
                                     "nothing.")
     r.add_argument("repo", type=_repo_name, metavar="OWNER/NAME", help="the repo on GitHub")
     r.add_argument("--path", type=Path, default=Path("."), metavar="CLONE",
                    help="a local clone of it, for its workflow files (default: this folder)")
     r = repo.add_parser("add", help="repo check, then print what to change in each workflow for its jobs to run "
-                                    "here: the pick job and each job's runs-on; it edits nothing",
+                                    "here: each job's runs-on, and the pick job where the fallback is on; it edits "
+                                    "nothing",
                         description="Run repo check, then print what to change in each workflow for its jobs to "
-                                    "run here: the pick job to add and each job's needs and runs-on. It edits "
-                                    "nothing: paste the changes in yourself.")
+                                    "run here: each job's runs-on, plain with runshed's label for a system whose "
+                                    "fallback is off, from the pick job (with its needs, and the pick job to add) "
+                                    "for one whose fallback is on. It edits nothing: paste the changes in yourself.")
     r.add_argument("repo", type=_repo_name, metavar="OWNER/NAME", help="the repo on GitHub")
     r.add_argument("--path", type=Path, default=Path("."), metavar="CLONE",
                    help="a local clone of it, whose workflow files to read (default: this folder)")

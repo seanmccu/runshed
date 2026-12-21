@@ -280,7 +280,7 @@ def test_in_a_container_start_says_to_run_serve_and_stop_still_stops_it(tmp_path
     clock.on_sleep.append(lambda: _service.write_state(tmp_path, {"running": False}))
     report = Report()
     app.stop(report)
-    assert "heartbeat off" in texts(report, Level.OK)[0] and _service.stop_file(tmp_path).is_file()
+    assert "stopped, VMs deleted" in texts(report, Level.OK)[0] and _service.stop_file(tmp_path).is_file()
     status = app.status()
     assert status["service"] is None and status["task"] is None
 
@@ -538,7 +538,7 @@ def test_stop(tmp_path: Path) -> None:
     clock.on_sleep.append(lambda: _service.write_state(tmp_path, {"running": False}))
     report = Report()
     make(tmp_path, clock=clock).stop(report)
-    assert "heartbeat off" in texts(report, Level.OK)[0] and _service.stop_file(tmp_path).is_file()
+    assert "stopped, VMs deleted" in texts(report, Level.OK)[0] and _service.stop_file(tmp_path).is_file()
 
 
 def test_stop_ends_a_service_that_doesnt_answer(tmp_path: Path) -> None:
@@ -1023,10 +1023,56 @@ def test_repo_check_fails_without_a_pick_job_and_warns_on_other_runners(tmp_path
     folder, runner = clone(tmp_path, "jobs:\n  old:\n    runs-on: [self-hosted, ci-runners-linux]\n")
     report = Report()
     make(tmp_path, runner).repo_check(report, "me/one", folder)
-    assert texts(report, Level.FAIL) == ["no workflow calls the pick job, so every job runs on GitHub's runners: "
-                                         "runshed repo add me/one prints what to add"]
+    assert texts(report, Level.FAIL) == ["no job runs on runshed's runners: runshed repo add me/one prints what "
+                                         "to change"]
     assert texts(report, Level.WARN) == ["ci.yml: old always waits for a self-hosted runner that isn't runshed's "
                                          "([self-hosted, ci-runners-linux])"]
+
+
+FALLBACK_OFF = {"RUNSHED_WINDOWS_FALLBACK": "false", "RUNSHED_LINUX_FALLBACK": "false",
+                "RUNSHED_MACOS_FALLBACK": "false"}
+
+
+def test_repo_check_with_the_fallback_off_passes_a_plain_runs_on_and_skips_the_pick_checks(
+        tmp_path: Path, pem: str) -> None:
+    _github.store(tmp_path, 5, pem)
+    folder, runner = clone(tmp_path, "jobs:\n  test:\n    runs-on: [self-hosted, runshed-windows]\n")
+    http = github_http()
+    report = Report()
+    make(tmp_path, runner, http, make_settings(**FALLBACK_OFF)).repo_check(report, "me/one", folder)
+    assert report.ok, texts(report, Level.FAIL)
+    assert texts(report, Level.OK) == ["me/one: private, and served here",
+                                       "ci.yml: test runs on runshed's runners ([self-hosted, runshed-windows])"]
+    assert not http.calls("GET", r"/repos/seanmccu/runshed$") and not http.calls("GET", r"/actions/permissions")
+
+
+def test_repo_check_with_the_fallback_off_still_checks_a_pick_job_the_repo_calls(tmp_path: Path, pem: str) -> None:
+    _github.store(tmp_path, 5, pem)
+    folder, runner = clone(tmp_path, PICKED)
+    report = Report()
+    make(tmp_path, runner, settings=make_settings(**FALLBACK_OFF)).repo_check(report, "me/one", folder)
+    assert report.ok and "the pick workflow (seanmccu/runshed) is public: any repo can call it" in texts(report)
+
+
+def test_repo_check_says_a_plain_runs_on_waits_though_the_fallback_is_on(tmp_path: Path, pem: str) -> None:
+    _github.store(tmp_path, 5, pem)
+    folder, runner = clone(tmp_path, "jobs:\n  test:\n    runs-on: [self-hosted, runshed-windows]\n")
+    report = Report()
+    make(tmp_path, runner, settings=make_settings(RUNSHED_WINDOWS_FALLBACK="true")).repo_check(
+        report, "me/one", folder)
+    assert report.ok and [t for t in texts(report) if t.startswith(
+        "ci.yml: test always waits for runshed's runners ([self-hosted, runshed-windows]), though [windows] "
+        "fallback is on")]
+
+
+def test_repo_add_with_the_fallback_off_prints_a_plain_runs_on_and_asks_git_nothing(tmp_path: Path, pem: str) -> None:
+    _github.store(tmp_path, 5, pem)
+    folder, runner = clone(tmp_path, "jobs:\n  test:\n    runs-on: windows-latest\n")
+    report = Report()
+    printed = make(tmp_path, runner, settings=make_settings(**FALLBACK_OFF)).repo_add(report, "me/one", folder)
+    assert report.ok, texts(report, Level.FAIL)
+    assert "  test:   # now runs-on: windows-latest\n    runs-on: [self-hosted, runshed-windows]\n" in printed
+    assert "pick" not in printed and not [c for c in runner.calls if c[:2] == ("git", "ls-remote")]
 
 
 def test_repo_check_skips_workflows_outside_a_clone_of_the_repo(tmp_path: Path, pem: str) -> None:
@@ -1168,7 +1214,7 @@ def test_repo_add_prints_the_changes_pinned_to_runsheds_main_from_git(tmp_path: 
     report = Report()
     printed = make(tmp_path, runner).repo_add(report, "me/one", folder)
     assert report.ok, texts(report, Level.FAIL)   # no pick job yet is what repo add is for
-    assert "no workflow calls the pick job yet, so every job runs on GitHub's runners" in texts(report)
+    assert "no job runs here yet" in texts(report)
     assert "uses: seanmccu/runshed/.github/workflows/pick.yml@abc123 # main" in printed
     assert "runs-on: ${{ fromJSON(needs.pick.outputs.linux) }}" in printed
     ls = next(c for c in runner.calls if c[:2] == ("git", "ls-remote"))
@@ -1201,6 +1247,15 @@ def test_test_checks_the_pick_workflow_for_each_owner_served(tmp_path: Path, pem
     report = Report()
     make(tmp_path, FakeRunner(), http).test(report, probe=False)
     assert texts(report, Level.OK).count("the pick workflow (seanmccu/runshed) is public: any repo can call it") == 1
+
+
+def test_test_skips_the_pick_workflow_when_no_system_served_has_the_fallback_on(tmp_path: Path, pem: str) -> None:
+    _github.store(tmp_path, 5, pem)
+    http = probe_http()
+    report = Report()
+    make(tmp_path, FakeRunner(), http, make_settings(RUNSHED_WINDOWS_FALLBACK="false")).test(report, probe=False)
+    assert not http.calls("GET", r"/repos/seanmccu/runshed$")
+    assert not [t for t in texts(report) if "pick workflow" in t]
 
 
 def test_pin_writes_the_newest_pins(tmp_path: Path) -> None:
@@ -1287,7 +1342,8 @@ def test_restart_stops_then_starts(tmp_path: Path, pem: str) -> None:
     clock.on_sleep.append(service)
     report = Report()
     make(tmp_path, FakeRunner(), http, settings, clock=clock).restart(report)
-    assert texts(report, Level.OK) == ["stopped: heartbeat off (jobs go to GitHub's runners), VMs deleted",
+    assert texts(report, Level.OK) == ["stopped, VMs deleted: while this computer is off, windows jobs go to "
+                                       "GitHub's runners",
                                        "serving windows jobs of 2 repos (scheduled task runshed, at your sign-in)"]
 
 

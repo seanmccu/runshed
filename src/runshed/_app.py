@@ -376,7 +376,7 @@ class Runshed:
         for _ in range(90):
             state = _service.read_state(folder)
             if state and not state.get("running"):
-                report.good("stopped: heartbeat off (jobs go to GitHub's runners), VMs deleted")
+                report.good(f"stopped, VMs deleted: {self.fallback_words()}")
                 return
             self._sleep(1)
         if task is None:
@@ -445,7 +445,7 @@ class Runshed:
         if not chosen.repos:
             pages = ", ".join(f"{i.owner}'s at {_github.install_url(i.slug)}" for i in infos)
             report.bad(f"no repos to serve: install the App on your private repos ({pages})")
-        if chosen.repos:
+        if chosen.repos and any(self.fallback().values()):   # the pick job is only for the fallback
             _repos.check_pick_access(report, github)
         per_owner = Counter(repo.split("/")[0] for repo in chosen.repos)
         for owner, count in per_owner.items():

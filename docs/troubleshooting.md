@@ -132,11 +132,16 @@ runners".** In the organization's settings, under Actions, Runners, allow them f
 **"... may use only its own account's actions", or "only selected actions".** In the repo's (or its organization's)
 Actions settings, allow `seanmccu/runshed/.github/workflows/pick.yml@*`.
 
-**"no workflow calls the pick job".** Every job runs on GitHub's runners. `runshed repo add <owner/name>` prints what to
-change ([workflows.md](workflows.md#the-pick-job)).
+**"no job runs on runshed's runners".** Every job runs on GitHub's runners, or on other self-hosted runners.
+`runshed repo add <owner/name>` prints what to change ([workflows.md](workflows.md)).
 
 **"... always waits for a self-hosted runner that isn't runshed's".** A job's `runs-on` names a self-hosted runner
-that no runshed machine serves. Take its `runs-on` from the pick job.
+that no runshed machine serves. Give it runshed's label, or take its `runs-on` from the pick job: `runshed repo add`
+prints which.
+
+**"... always waits for runshed's runners ..., though [...] fallback is on".** The job has a plain `runs-on`, so it
+waits while its machine is off instead of going to GitHub's runners. Take its `runs-on` from the pick job if it should
+fall back, or turn that system's `fallback` off.
 
 **"... is ..., but this computer's ... makes it ...".** Two computers serving the same system have a different
 `fallback` or `heartbeat_seconds`, or one hasn't restarted since a change. Give them the same values and run

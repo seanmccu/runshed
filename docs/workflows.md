@@ -33,8 +33,9 @@ jobs:
 | **Inputs** | `vars`: the repo's variables, `toJSON(vars)`, which hold runshed's heartbeat, fallback and stale limit. `linux-hosted`, `windows-hosted` and `macos-hosted`: GitHub's runner to fall back to (default `ubuntu-latest`, `windows-latest`, `macos-latest`) |
 
 `runshed repo check <owner/name>` says what's missing for a repo, without printing changes: that the repo is
-private, served here and can call the pick workflow (its Actions policy too), that its organization lets it have its
-own runners, and that each job's `runs-on` comes from the pick job. An organization's repos need a little more:
+private and served here, that its organization lets it have its own runners, and that its jobs run here, each from
+the pick job or, for a system whose fallback is off, with runshed's label. Where the pick job is used or needed, it
+also checks the repo can call the pick workflow (its Actions policy too). An organization's repos need a little more:
 [setup.md](setup.md#repos-in-an-organization).
 
 **Check it's working:** the next run of a workflow you changed shows a `runshed-<computer>-...` runner in its jobs'
@@ -57,6 +58,24 @@ to GitHub's runners while it's off, so CI waits too. The service writes it to ea
 `RUNSHED_<SYSTEM>_FALLBACK` (an organization can set that variable for all its repos instead). A waiting job runs when
 the machine comes back; GitHub cancels one that has waited 24 hours. A repo that has never had a heartbeat for a
 system still goes to GitHub's runners.
+
+That system's jobs then need no pick job, and use no Actions minutes: `runshed repo add` prints a plain `runs-on`
+for them, and `repo check` takes it as right.
+
+```yaml
+jobs:
+  test:
+    runs-on: [self-hosted, runshed-windows]
+  matrix:
+    strategy:
+      matrix:
+        system: [linux, windows]
+    runs-on: [self-hosted, "runshed-${{ matrix.system }}"]
+```
+
+A repo that still calls the pick job keeps working: with the fallback off, the pick job sends the jobs to runshed's
+runners too. A job for a system that no computer serving the repo has, with a plain `runs-on`, waits until GitHub
+cancels it, so `repo add` prints a plain `runs-on` only for the systems served on the computer it runs on.
 
 To stop using runshed on a machine for good, set `fallback = true` and `runshed restart` first, or delete the
 variables, or that system's jobs keep waiting for it.
