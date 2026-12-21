@@ -148,24 +148,35 @@ class Runshed:
     # ---- setup ----
 
     def setup(self, report: Report, *, elevate: bool = False, keep_going: bool = False) -> bool:
-        """What this computer needs for the systems it serves: for Windows, Windows Sandbox turned on (elevated, then
-        a reboot) and the tools downloaded; for Linux, the sbx template built (on a Linux computer, after KVM, the kvm
-        group and lingering); for macOS, Tart and softnet downloaded and the base VM built. Returns True when a
-        reboot is needed before the rest.
+        """What this computer needs for the systems it serves: on Windows, first the Windows features they need
+        (Windows Sandbox for Windows jobs, the Hypervisor Platform for Linux jobs), all turned on at once (elevated,
+        then a reboot); for Windows, the tools downloaded; for Linux, the sbx template built (on a Linux computer,
+        after KVM, the kvm group and lingering); for macOS, Tart and softnet downloaded and the base VM built.
+        Returns True when a reboot is needed before the rest.
         elevate: ask for the rights a step needs (Windows' permission prompt; sudo on a Mac or Linux, which asks for
         the password) instead of saying what to run. keep_going: a system that can't be set up is reported and the
         others are set up all the same (its jobs go to GitHub's runners)."""
         if not self.settings.serve:
             raise RunshedError("this computer serves no system: runshed runs Windows and Linux jobs on Windows, "
                                  "macOS jobs on a Mac, Linux jobs on an x64 Linux computer")
+        skip: list[System] = []
+        if self._platform == "win32" and (off := _windows.features_off(self._runner, self.settings.serve, report)):
+            try:
+                _windows.turn_on(self._runner, off, report, elevate=elevate)
+                return True
+            except RunshedError as e:
+                if not keep_going:
+                    raise
+                report.bad(f"{' and '.join(off)} jobs can't run here yet, so they go to GitHub's runners: {e}")
+                skip = off
         steps: list[tuple[System, Callable[[Report, bool], bool]]] = [
             (System.WINDOWS, lambda report, elevate: _windows.setup(
-                self._runner, self._http, self.data_dir, self.settings.windows, report, elevate=elevate)),
+                self._runner, self._http, self.data_dir, self.settings.windows, report)),
             (System.LINUX, lambda report, elevate: _linux.setup(self.linux(), report, elevate=elevate)),
             (System.MACOS, lambda report, elevate: _macos.setup(
                 self._runner, self._http, self.data_dir, self.macos(), report, elevate=elevate))]
         for system, step in steps:
-            if system not in self.settings.serve:
+            if system not in self.settings.serve or system in skip:
                 continue
             try:
                 if step(report, elevate):

@@ -139,48 +139,138 @@ def test_setup_says_to_update_a_classic_windows_sandbox(tmp_path: Path, monkeypa
     runner = FakeRunner().on(["wsb"], missing("wsb"))
     with pytest.raises(RunshedError, match="from the Start menu"):
         make(tmp_path, runner).setup(Report())
-    assert runner.calls == [("wsb", "list")]  # nothing turned on
+    assert runner.calls == [("wsb", "list"), ("wsb", "list")]  # nothing turned on
+
+
+def windows_runner(*, sandbox: bool = True, hypervisor: bool = True, admin: bool = False,
+                   prompt: Completed | None = None) -> FakeRunner:
+    """A Windows computer: Windows Sandbox (wsb) and the Hypervisor Platform (Win32_OptionalFeature) on or off,
+    this process elevated or not, and what the permission prompt does (default: allowed)."""
+    def powershell(args: Sequence[str]) -> Completed:
+        if "Win32_OptionalFeature" in args[-1]:
+            return done("1" if hypervisor else "2")
+        if "IsInRole" in args[-1]:
+            return done(str(admin))
+        if "Start-Process" in args[-1]:
+            return prompt or done()
+        return done()
+    runner = FakeRunner().on(["powershell.exe"], powershell)
+    return runner if sandbox else runner.on(["wsb"], missing("wsb"))
+
+
+def enabled(runner: FakeRunner) -> list[str]:
+    """The features the commands turned on, elevated or through the prompt."""
+    found = [c[-1].split("-FeatureName ")[1].split()[0] for c in runner.calls
+             if "Enable-WindowsOptionalFeature" in c[-1]]
+    return [f for features in found for f in features.split(",")]
 
 
 def test_setup_turns_windows_sandbox_on_when_elevated(tmp_path: Path) -> None:
-    runner = FakeRunner().on(["wsb"], missing("wsb")).on(["powershell.exe"], done("True"))
+    runner = windows_runner(sandbox=False, admin=True)
     report = Report()
     assert make(tmp_path, runner).setup(report) is True
-    assert any("Containers-DisposableClientVM" in " ".join(c) for c in runner.calls)
-    assert "reboot" in texts(report, Level.WARN)[0]
+    assert enabled(runner) == ["Containers-DisposableClientVM"]
+    assert texts(report, Level.WARN) == ["Windows Sandbox turned on: reboot, then run this again (it needn't be "
+                                         "elevated)"]
 
 
 def test_setup_says_to_elevate(tmp_path: Path) -> None:
-    runner = FakeRunner().on(["wsb"], missing("wsb")).on(["powershell.exe"], done("False"))
-    with pytest.raises(RunshedError, match="elevated"):
-        make(tmp_path, runner).setup(Report())
+    with pytest.raises(RunshedError, match="Windows Sandbox is off. Turning it on needs an elevated terminal"):
+        make(tmp_path, windows_runner(sandbox=False)).setup(Report())
 
 
 def test_setup_elevate_asks_windows_for_permission_to_turn_windows_sandbox_on(tmp_path: Path) -> None:
-    runner = FakeRunner().on(["wsb"], missing("wsb")).on(["powershell.exe"], done("False"))
-    elevated = FakeRunner().on(["wsb"], missing("wsb")).on(["powershell.exe"], lambda args: done(
-        "" if "Start-Process" in args[-1] else "False"))
+    elevated = windows_runner(sandbox=False)
     report = Report()
     assert make(tmp_path, elevated).setup(report, elevate=True) is True
     command = next(c[-1] for c in elevated.calls if "Start-Process" in c[-1])
     assert "-Verb RunAs -Wait -PassThru" in command and "Containers-DisposableClientVM" in command
     assert "turning on Windows Sandbox: Windows asks for your permission" in texts(report)
-    declined = FakeRunner().on(["wsb"], missing("wsb")).on(["powershell.exe"], lambda args: done(
-        "", 1, "The operation was canceled by the user.") if "Start-Process" in args[-1] else done("False"))
+    declined = windows_runner(sandbox=False, prompt=done("", 1, "The operation was canceled by the user."))
     with pytest.raises(RunshedError, match=r"wasn't turned on \(was the prompt declined\?\): The operation was"):
         make(tmp_path, declined).setup(Report(), elevate=True)
-    assert not [c for c in runner.calls if "Start-Process" in " ".join(c)]
+
+
+BOTH = make_settings(RUNSHED_SERVICE_SYSTEMS="windows linux")
+
+
+def test_setup_turns_both_windows_features_on_with_one_prompt(tmp_path: Path) -> None:
+    runner = windows_runner(sandbox=False, hypervisor=False)
+    report = Report()
+    assert make(tmp_path, runner, settings=BOTH).setup(report, elevate=True) is True
+    assert len([c for c in runner.calls if "Start-Process" in c[-1]]) == 1
+    assert enabled(runner) == ["Containers-DisposableClientVM", "HypervisorPlatform"]
+    assert ("turning on Windows Sandbox and the Windows Hypervisor Platform: Windows asks for your permission"
+            in texts(report))
+    assert texts(report, Level.WARN)[0].startswith("Windows Sandbox and the Windows Hypervisor Platform turned on: "
+                                                   "reboot")
+    assert not [c for c in runner.calls if c[0] == "sbx"]   # the reboot comes first
+    declined = windows_runner(sandbox=False, hypervisor=False, prompt=done("", 1, "canceled"))
+    with pytest.raises(RunshedError, match=r"weren't turned on"):
+        make(tmp_path, declined, settings=BOTH).setup(Report(), elevate=True)
+    with pytest.raises(RunshedError, match="Platform are off. Turning them on needs an elevated terminal"):
+        make(tmp_path, windows_runner(sandbox=False, hypervisor=False), settings=BOTH).setup(Report())
+
+
+@pytest.mark.parametrize(("sandbox", "hypervisor", "turned_on"), [
+    (True, False, ["HypervisorPlatform"]), (False, True, ["Containers-DisposableClientVM"])])
+def test_setup_turns_on_only_the_windows_feature_that_is_off(tmp_path: Path, sandbox: bool, hypervisor: bool,
+                                                             turned_on: list[str]) -> None:
+    runner = windows_runner(sandbox=sandbox, hypervisor=hypervisor)
+    report = Report()
+    assert make(tmp_path, runner, settings=BOTH).setup(report, elevate=True) is True
+    assert enabled(runner) == turned_on
+    assert len(texts(report, Level.OK)) == 1   # the one that's on
+
+
+def test_setup_with_both_windows_features_on_goes_on_to_the_systems(tmp_path: Path) -> None:
+    settings, http = with_tools(tmp_path)
+    settings = replace(settings, serve=BOTH.serve)
+    runner = windows_runner().on(["sbx"], missing("sbx"))
+    report = Report()
+    with pytest.raises(RunshedError, match="sbx isn't installed"):
+        make(tmp_path, runner, http, settings).setup(report)
+    assert enabled(runner) == []
+    assert texts(report, Level.OK)[:2] == ["Windows Sandbox is on", "The Windows Hypervisor Platform is on"]
+    assert any("Windows tools ready" in t for t in texts(report))
+
+
+@pytest.mark.parametrize(("serve", "checked", "turned_on"), [
+    ("windows", ("wsb", "list"), ["Containers-DisposableClientVM"]), ("linux", "Win32_OptionalFeature",
+                                                                      ["HypervisorPlatform"])])
+def test_setup_checks_only_the_windows_feature_of_the_system_it_serves(tmp_path: Path, serve: str,
+                                                                        checked: object, turned_on: list[str]) -> None:
+    runner = windows_runner(sandbox=False, hypervisor=False)
+    settings = make_settings(RUNSHED_SERVICE_SYSTEMS=serve)
+    assert make(tmp_path, runner, settings=settings).setup(Report(), elevate=True) is True
+    assert enabled(runner) == turned_on
+    checks = [c for c in runner.calls if c == ("wsb", "list") or "Win32_OptionalFeature" in c[-1]]
+    assert len(checks) == 1 and (checks[0] == checked or checked in checks[0][-1])
+
+
+def test_setup_checks_no_windows_feature_on_other_systems(tmp_path: Path) -> None:
+    settings = make_settings(platform="linux", RUNSHED_SERVICE_SYSTEMS="linux")
+    runner = FakeRunner().on(["sbx"], missing("sbx"))
+    with pytest.raises(RunshedError):
+        make(tmp_path, runner, settings=settings, platform="linux").setup(Report())
+    assert not [c for c in runner.calls if c[0] in ("wsb", "powershell.exe")]
 
 
 def test_setup_keep_going_sets_up_the_systems_it_can(tmp_path: Path) -> None:
-    settings = make_settings(RUNSHED_SERVICE_SYSTEMS="windows linux")
-    runner = FakeRunner().on(["sbx"], missing("sbx")).on(["wsb"], missing("wsb")).on(["powershell.exe"],
-                                                                                     done("False"))
+    runner = windows_runner(sandbox=False).on(["sbx"], missing("sbx"))
     report = Report()
-    assert make(tmp_path, runner, settings=settings).setup(report, keep_going=True) is False
+    assert make(tmp_path, runner, settings=BOTH).setup(report, keep_going=True) is False
     failed = texts(report, Level.FAIL)
     assert failed[0].startswith("windows jobs can't run here yet, so they go to GitHub's runners: Windows Sandbox is")
     assert failed[1].startswith("linux jobs can't run here yet, so they go to GitHub's runners: sbx isn't installed")
+    both_off = windows_runner(sandbox=False, hypervisor=False)
+    report = Report()
+    assert make(tmp_path, both_off, settings=BOTH).setup(report, keep_going=True) is False
+    assert texts(report, Level.FAIL) == ["windows and linux jobs can't run here yet, so they go to GitHub's runners: "
+                                         "Windows Sandbox and the Windows Hypervisor Platform are off. Turning them "
+                                         "on needs an elevated terminal (Run as administrator): run runshed setup "
+                                         "there, then reboot"]
+    assert not [c for c in both_off.calls if c[0] == "sbx"]
 
 
 def test_setup_elevate_on_a_mac_runs_the_sudo_commands_for_softnet(tmp_path: Path,
@@ -1304,10 +1394,11 @@ def test_setup_builds_the_linux_template_when_linux_is_served(tmp_path: Path) ->
     settings = make_settings(RUNSHED_SERVICE_SYSTEMS="linux")
     tag = template_tag(settings.linux)
     report = Report()
-    assert make(tmp_path, linux_runner(tag), settings=settings).setup(report) is False
-    assert texts(report, Level.OK) == [f"template {tag} ready"]
+    runner = linux_runner(tag).on(["powershell.exe"], done("1"))   # the Hypervisor Platform is on
+    assert make(tmp_path, runner, settings=settings).setup(report) is False
+    assert texts(report, Level.OK) == ["The Windows Hypervisor Platform is on", f"template {tag} ready"]
     with pytest.raises(RunshedError, match=r"\[service\] systems = \[\"windows\"\]"):
-        make(tmp_path, FakeRunner().on(["sbx"], missing("sbx")), settings=settings).setup(Report())
+        make(tmp_path, windows_runner().on(["sbx"], missing("sbx")), settings=settings).setup(Report())
 
 
 def test_start_needs_the_linux_template(tmp_path: Path, pem: str) -> None:

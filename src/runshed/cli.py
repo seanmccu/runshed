@@ -65,9 +65,10 @@ def build_parser() -> argparse.ArgumentParser:
     how.add_argument("--join", action="store_true",
                      help="for another computer: use the App one of yours made, with a key of this computer's own")
     how.add_argument("--port", type=_port, help=PORT_HELP)
-    cmd("setup", "install what this computer needs: for Windows jobs, Windows Sandbox (elevated, once; then reboot) "
-               "and the tools; for Linux jobs, the sbx template (on a Linux computer, KVM, the kvm group and "
-               "lingering first); for macOS jobs, Tart and its base VM")
+    cmd("setup", "install what this computer needs: on Windows, the features its systems need first (Windows "
+               "Sandbox for Windows jobs, the Hypervisor Platform for Linux jobs; elevated, once; then reboot); for "
+               "Windows jobs, the tools; for Linux jobs, the sbx template (on a Linux computer, KVM, the kvm group "
+               "and lingering first); for macOS jobs, Tart and its base VM")
     c = cmd("app", "create runshed's GitHub App in your browser, or store one you have; one App serves one "
                    "account's repos, so an organization's repos need an App of its own (--org)")
     how = c.add_mutually_exclusive_group()   # storing an App opens no page

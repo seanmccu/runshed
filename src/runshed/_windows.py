@@ -174,6 +174,12 @@ class WindowsSandbox:
 
 # ---- setup ----
 
+# The Windows feature each system's jobs need: Windows Sandbox for Windows jobs, and for Linux jobs the Windows
+# Hypervisor Platform, which sbx's VMs run on
+FEATURES = {System.WINDOWS: ("Containers-DisposableClientVM", "Windows Sandbox"),
+            System.LINUX: ("HypervisorPlatform", "the Windows Hypervisor Platform")}
+
+
 def is_admin(runner: Runner) -> bool:
     """Whether this process runs elevated."""
     out = runner.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
@@ -183,41 +189,82 @@ def is_admin(runner: Runner) -> bool:
     return out == "True"
 
 
+def _capital(text: str) -> str:
+    return text[:1].upper() + text[1:]
 
-def setup(runner: Runner, http: Http, data_dir: Path, windows: WindowsSettings, report: Report, *,
-          elevate: bool = False) -> bool:
-    """Windows Sandbox turned on (elevated, then a reboot: returns True) and the tools downloaded. elevate: ask
-    Windows for permission instead of saying what to run."""
-    report.section("Windows Sandbox")
+
+def _wsb_answers(runner: Runner) -> bool:
     try:
         runner.run(["wsb", "list"], timeout=60)
-        report.good("Windows Sandbox is on")
+        return True
     except (NotRunning, RunshedError):
+        return False
+
+
+def _is_on(runner: Runner, system: System) -> bool:
+    """Whether the feature system's jobs need is on. Windows Sandbox: wsb answers, or the classic version is there
+    (it's on, and setup says to update it). The others: Win32_OptionalFeature, which needs no administrator
+    rights, says it's enabled (InstallState 1)."""
+    if system is System.WINDOWS:
+        return _wsb_answers(runner) or CLASSIC_SANDBOX.is_file()
+    out = runner.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+                      f"(Get-CimInstance Win32_OptionalFeature -Filter \"Name='{FEATURES[system][0]}'\")"
+                      ".InstallState"], check=False, timeout=60).stdout.strip()
+    return out == "1"
+
+
+def features_off(runner: Runner, systems: Sequence[System], report: Report) -> list[System]:
+    """The systems among these whose Windows feature is off. Each is checked before any is turned on, so that
+    turn_on asks once and there is one reboot."""
+    needed = [s for s in FEATURES if s in systems]
+    if not needed:
+        return []
+    report.section("Windows features")
+    off = []
+    for system in needed:
+        if _is_on(runner, system):
+            report.good(f"{_capital(FEATURES[system][1])} is on")
+        else:
+            off.append(system)
+    return off
+
+
+def turn_on(runner: Runner, systems: Sequence[System], report: Report, *, elevate: bool = False) -> None:
+    """The Windows features these systems need turned on in one command, elevated: one permission prompt and one
+    reboot. elevate: ask Windows for permission instead of saying what to run."""
+    joined = " and ".join(FEATURES[s][1] for s in systems)
+    names = _capital(joined)
+    enable = (f"Enable-WindowsOptionalFeature -Online -FeatureName {','.join(FEATURES[s][0] for s in systems)} "
+              "-All -NoRestart | Out-Null")
+    if is_admin(runner):
+        runner.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", enable], timeout=900)
+    elif elevate:
+        report.say(f"turning on {joined}: Windows asks for your permission")
+        done = runner.run(
+            ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+             "$p = Start-Process powershell.exe -Verb RunAs -Wait -PassThru -WindowStyle Hidden "
+             f"-ArgumentList '-NoProfile','-NonInteractive','-Command','{enable}'; exit $p.ExitCode"],
+            check=False, timeout=900)
+        if not done.ok:
+            wasnt = "wasn't" if len(systems) == 1 else "weren't"
+            raise RunshedError(f"{names} {wasnt} turned on (was the prompt declined?): "
+                               f"{(done.stderr or done.stdout).strip()[:300]}")
+    else:
+        one = len(systems) == 1
+        raise RunshedError(f"{names} {'is' if one else 'are'} off. Turning {'it' if one else 'them'} on needs an "
+                           "elevated terminal (Run as administrator): run runshed setup there, then reboot")
+    report.warn(f"{names} turned on: reboot, then run this again (it needn't be elevated)")
+
+
+def setup(runner: Runner, http: Http, data_dir: Path, windows: WindowsSettings, report: Report) -> bool:
+    """The tools for the sandboxes downloaded, once Windows Sandbox is on (features_off and turn_on) and is the
+    version with the wsb command. Returns False: no reboot is needed."""
+    if not _wsb_answers(runner):
         if CLASSIC_SANDBOX.is_file():
             raise RunshedError("Windows Sandbox is on, but not the version with the wsb command. Open Windows "
                                  "Sandbox once from the Start menu: it updates itself from the Microsoft Store "
-                                 "(a minute or two). Close it, then run runshed setup again") from None
-        enable = ("Enable-WindowsOptionalFeature -Online -FeatureName Containers-DisposableClientVM -All "
-                  "-NoRestart | Out-Null")
-        if is_admin(runner):
-            runner.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", enable],
-                             timeout=900)
-        elif elevate:
-            report.say("turning on Windows Sandbox: Windows asks for your permission")
-            done = runner.run(
-                ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
-                 "$p = Start-Process powershell.exe -Verb RunAs -Wait -PassThru -WindowStyle Hidden "
-                 f"-ArgumentList '-NoProfile','-NonInteractive','-Command','{enable}'; exit $p.ExitCode"],
-                check=False, timeout=900)
-            if not done.ok:
-                raise RunshedError(f"Windows Sandbox wasn't turned on (was the prompt declined?): "
-                                     f"{(done.stderr or done.stdout).strip()[:300]}") from None
-        else:
-            raise RunshedError("Windows Sandbox is off. Turning it on needs an elevated terminal (Run as "
-                                 "administrator): run runshed setup there, then reboot") from None
-        report.warn("Windows Sandbox turned on: reboot, then run this again (it needn't be elevated)")
-        return True
+                                 "(a minute or two). Close it, then run runshed setup again")
+        raise RunshedError("Windows Sandbox is off: run runshed setup, then reboot")
     report.section("Tools for the sandboxes")
     _tools.prepare(http, data_dir, windows, report)
     return False
-
