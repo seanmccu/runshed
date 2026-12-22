@@ -23,6 +23,7 @@ class FakeGitHub:
         self.runner_list: dict[str, list[RunnerInfo]] = {}
         self.variables: list[tuple[str, str, str]] = []
         self.fallback = []
+        self.overflow: list[tuple[str, str, str | None]] = []   # the overflow limit and the count of waiting jobs
         self.made: list[tuple[str, str]] = []
         self.deleted: list[tuple[str, int]] = []
         self.next_id = 100
@@ -66,15 +67,21 @@ class FakeGitHub:
         self.runner_list[repo] = [r for r in self.runner_list.get(repo, []) if r.runner_id != runner_id]
 
     def set_variable(self, repo: str, name: str, value: str) -> None:
-        if name.endswith(("_FALLBACK", "_STALE_SECONDS")):
+        if name in self.fail_set:
+            raise GitHubError("down")
+        if name.endswith(("_OVERFLOW_AFTER", "_WAITING")):
+            self.overflow.append((repo, name, value))
+        elif name.endswith(("_FALLBACK", "_STALE_SECONDS")):
             self.fallback.append((repo, name, value))
         else:
             self.variables.append((repo, name, value))
 
+    fail_set: frozenset[str] = frozenset()
+
     def delete_variable(self, repo: str, name: str) -> None:
         if self.fail_delete:
             raise GitHubError("down")
-        self.fallback.append((repo, name, None))
+        (self.overflow if name.endswith(("_OVERFLOW_AFTER", "_WAITING")) else self.fallback).append((repo, name, None))
 
     fallback: list[tuple[str, str, str | None]] = []
     fail_delete = False
@@ -767,6 +774,171 @@ def test_a_slower_heartbeat_writes_its_stale_limit_and_beats_at_its_pace() -> No
     h.now[0] += 60
     h.fleet.tick()
     assert len(h.github.variables) == beats + 2
+
+
+# ---- overflow: the jobs left without a free VM, and the limit, for the pick job ----
+
+LIMIT, COUNT = "RUNSHED_WINDOWS_OVERFLOW_AFTER", "RUNSHED_WINDOWS_WAITING"
+
+
+def overflowing(limit: str = "2", fallback: str = "true", **more: str) -> Settings:
+    """Windows (one VM at a time) with an overflow limit."""
+    return make_settings(RUNSHED_WINDOWS_FALLBACK=fallback, RUNSHED_WINDOWS_OVERFLOW_AFTER=limit, **more)
+
+
+def counts(h: Harness) -> list[tuple[str, str]]:
+    """Each count of waiting jobs written, as (repo, value)."""
+    return [(repo, value or "") for repo, name, value in h.github.overflow if name == COUNT and value is not None]
+
+
+def test_the_jobs_left_without_a_vm_are_counted_and_written_beside_the_heartbeat() -> None:
+    h = Harness(overflowing())
+    h.github.jobs["me/one"] = [job(n=1), job(n=2), job(n=3)]
+    h.github.jobs["me/two"] = [job("me/two", n=4)]
+    h.fleet.tick()   # the heartbeat comes before the jobs are looked at: nothing counted yet
+    assert counts(h) == [("me/one", "0"), ("me/two", "0")] and len(h.github.made) == 1
+    h.now[0] += 59
+    h.fleet.tick()
+    assert len(counts(h)) == 2   # only with a heartbeat, not each tick
+    h.now[0] += 1
+    h.fleet.tick()   # one job has the VM; three wait for it, across both repos: every repo gets the same count
+    assert counts(h)[2:] == [("me/one", "3"), ("me/two", "3")]
+    assert [v for _, _, v in h.github.variables[-2:]] == ["10060", "10060"]   # as old as the heartbeat beside it
+    h.run_threads()   # the first job is done, and its VM gone
+    h.github.jobs["me/one"] = [job(n=2)]
+    h.github.jobs["me/two"] = []
+    h.now[0] += 60
+    h.fleet.tick()   # this heartbeat still has the last pass's count; then the one job left gets the VM
+    h.now[0] += 60
+    h.fleet.tick()
+    assert counts(h)[-2:] == [("me/one", "0"), ("me/two", "0")]
+
+
+def test_the_count_is_written_before_its_heartbeat() -> None:
+    # After a stop, the repo still has the count from before it: a fresh heartbeat must never stand beside that
+    order: list[str] = []
+
+    class InOrder(FakeGitHub):
+        def set_variable(self, repo: str, name: str, value: str) -> None:
+            order.append(name)
+            super().set_variable(repo, name, value)
+
+    Harness(overflowing(), github=InOrder()).fleet.tick()
+    assert [name for name in order if name != LIMIT][:2] == [COUNT, "RUNSHED_WINDOWS_SEEN"]
+
+
+def test_the_overflow_limit_is_written_once_per_repo_with_the_other_settings() -> None:
+    h = Harness(overflowing("8", RUNSHED_GITHUB_REPOS=""))
+    h.fleet.tick()
+    limits = [v for v in h.github.overflow if v[1] == LIMIT]
+    assert limits == [("me/one", LIMIT, "8"), ("me/two", LIMIT, "8")]
+    h.github.private["me/three"] = True
+    h.now[0] += REPOS_SECONDS
+    h.fleet.tick()
+    limits = [v for v in h.github.overflow if v[1] == LIMIT]
+    assert limits[2:] == [("me/three", LIMIT, "8")]   # not each tick or heartbeat: only the repo added later
+
+
+@pytest.mark.parametrize("settings", [
+    make_settings(RUNSHED_WINDOWS_FALLBACK="true"),   # the fallback on, but no limit: the default
+    overflowing(fallback="false"),                    # a limit, but the fallback off: it does nothing
+    make_settings(),
+])
+def test_without_a_limit_or_with_the_fallback_off_both_variables_are_deleted_and_no_count_written(
+        settings: Settings) -> None:
+    h = Harness(settings)
+    h.github.jobs["me/one"] = [job(n=1), job(n=2), job(n=3)]
+    h.fleet.tick()
+    h.now[0] += 60
+    h.fleet.tick()
+    assert sorted(h.github.overflow) == [(repo, name, None) for repo in ("me/one", "me/two")
+                                         for name in (LIMIT, COUNT)]   # once per repo, as the fallback's variable
+    assert {name for _, name, _ in h.github.variables} == {"RUNSHED_WINDOWS_SEEN"}
+
+
+def test_taking_the_limit_out_deletes_both_variables_at_the_next_start() -> None:
+    github = FakeGitHub()
+    before = Harness(overflowing(), github=github)
+    before.fleet.tick()
+    assert ("me/one", LIMIT, "2") in github.overflow and ("me/one", COUNT, "0") in github.overflow
+    before.fleet.stop()
+    github.overflow.clear()
+    after = Harness(make_settings(RUNSHED_WINDOWS_FALLBACK="true"), github=github)   # restarted without the setting
+    after.fleet.tick()
+    assert sorted(github.overflow) == [(repo, name, None) for repo in ("me/one", "me/two") for name in (LIMIT, COUNT)]
+
+
+def test_a_repo_no_longer_served_gets_its_overflow_variables_removed() -> None:
+    h = Harness(overflowing(RUNSHED_GITHUB_REPOS=""))
+    h.fleet.tick()
+    h.github.overflow.clear()
+    h.github.private["me/two"] = False   # went public: whoever serves it next may have no limit
+    h.now[0] += REPOS_SECONDS
+    h.fleet.tick()
+    assert [v for v in h.github.overflow if v[0] == "me/two"] == [("me/two", LIMIT, None), ("me/two", COUNT, None)]
+
+
+def test_only_jobs_waiting_for_a_free_vm_are_counted() -> None:
+    settings = overflowing()
+    h = Harness(replace(settings, windows=replace(settings.windows, max=2)))
+    h.github.fail_jit = {"me/one"}   # GitHub refuses its runners: its jobs wait on that, not on a VM
+    h.github.jobs["me/one"] = [job(n=1, at=8_000.0), job(n=2, at=8_100.0), job(n=3, at=8_200.0)]
+    h.github.jobs["me/two"] = [job("me/two", n=4, at=9_000.0), job("me/two", n=5, at=9_100.0),
+                               job("me/two", n=6, at=9_200.0), job(label="runshed-linux", n=7)]
+    h.fleet.tick()
+    h.now[0] += 60
+    h.fleet.tick()   # me/two's first two jobs have the two VMs; its third waits. Linux isn't served here
+    assert counts(h)[-2:] == [("me/one", "1"), ("me/two", "1")]
+
+
+def test_a_heartbeat_turned_off_writes_no_count() -> None:
+    h = Harness(overflowing())
+    h.fleet.tick()
+    written = len(counts(h))
+    h.fleet.asleep()   # heartbeat 0: with the fallback on, the pick job sends the jobs to GitHub's runners anyway
+    h.now[0] += 120
+    h.fleet.tick()
+    assert len(counts(h)) == written and h.github.variables[-1][2] == "0"
+    h.fleet.woke()
+    h.fleet.tick()
+    assert len(counts(h)) == written + 2
+    h.fleet.stop()
+    assert len(counts(h)) == written + 2 and h.github.variables[-1][2] == "0"
+
+
+def test_a_system_that_isnt_ready_writes_neither_heartbeat_nor_count() -> None:
+    h = Harness(overflowing())
+    h.backend.why = "Windows Sandbox isn't turned on"
+    h.fleet.tick()
+    assert counts(h) == [] and h.github.variables == []
+    assert [v for v in h.github.overflow if v[1] == LIMIT] == [("me/one", LIMIT, "2"), ("me/two", LIMIT, "2")]
+
+
+def test_a_count_that_cant_be_written_is_logged_and_tried_again_with_the_next_heartbeat() -> None:
+    h = Harness(overflowing())
+    h.github.fail_set = frozenset({COUNT})
+    h.fleet.tick()   # without its count the heartbeat isn't written either: it goes stale, never fresh beside an
+    assert counts(h) == [] and h.github.variables == [] and h.said("me/one: heartbeat: down")   # old count
+    h.github.fail_set = frozenset()
+    h.now[0] += 60
+    h.fleet.tick()
+    assert len(counts(h)) == 2 and len(h.github.variables) == 2
+
+
+def test_two_computers_each_write_their_own_count_and_soon_agree() -> None:
+    settings = overflowing("1")
+    first = Harness(settings, ident="aaaaaa")
+    second = Harness(settings, ident="bbbbbb", github=first.github, now=first.now)
+    first.github.jobs["me/one"] = [job(n=1), job(n=2)]
+    first.fleet.tick()    # its one VM takes a job, and the other job waits: the second computer hasn't looked yet
+    assert first.fleet._waiting == {WIN: 1}
+    second.fleet.tick()   # the first computer's runner covers one job; its own VM takes the other
+    first.fleet.tick()
+    assert first.fleet._waiting == {} and second.fleet._waiting == {}
+    first.now[0] += 60
+    first.fleet.tick()
+    second.fleet.tick()
+    assert counts(first)[-4:] == [("me/one", "0"), ("me/two", "0")] * 2   # each wrote its own: the last write wins
 
 
 @pytest.mark.parametrize(("stale", "age", "moved"), [(None, 299, False), (None, 300, True), ("360", 400, False),

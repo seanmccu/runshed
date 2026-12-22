@@ -254,6 +254,54 @@ and nothing on the PR says so: a check that sits queued is the sign.
   `runs-on` to a repo variable ahead of time and another machine would flip it when the heartbeat goes stale. Left
   for later.
 
+### Overflow: a computer that is too far behind
+
+Decided 2026-12-21 (#52). By itself, a fresh heartbeat sends every job of its system to the computer, however many
+already wait there. With a system's fallback on and `[<system>] overflow_after` set, the pick job also sends the
+system's jobs to GitHub's runners while more than that many wait for a free VM on the computer.
+
+- **Opt-in twice.** The fallback must be on: someone who doesn't want jobs on GitHub's runners while their machine is
+  off doesn't want them there while it's behind either, and with the fallback off there is no pick job to decide
+  anything. And the setting has no default, so an upgrade changes nothing and costs nothing. A default was weighed
+  and dropped: as many as the system's VMs, twice and four times that. Any default spends paid minutes for people who
+  never asked for overflow, and the low ones already do on an ordinary burst, since one push whose workflow has
+  several jobs for a system would send the next push to GitHub's runners. The docs suggest about four times the
+  system's VMs instead, so that a job waits about four jobs' lengths before paid minutes start.
+- **What's counted:** the system's queued jobs this computer has no free VM for, across the repos it serves: what a
+  pass leaves once every VM the system may run has a job (`Fleet._hand_out`). Not a job that runs, one a VM is
+  starting for, or one another computer's runner covers. Nor the jobs of a repo GitHub refused a runner for, which
+  wait on that and not on a VM. Each system has its own number and its own limit, since they differ in size and a
+  macOS minute costs far more than a Linux one.
+- **A variable of its own, not the heartbeat.** Callers pin `pick.yml` to a commit, and the pick job at any released
+  commit reads `RUNSHED_<SYSTEM>_SEEN` as a plain number of seconds: anything else is "the local runner's heartbeat
+  isn't a time", which sends the jobs to GitHub's runners. A changed heartbeat would break every caller that hasn't
+  moved its pin. So the count is `RUNSHED_<SYSTEM>_WAITING`, written beside each heartbeat: one more write per repo
+  and system each heartbeat, which `runshed test`'s count of the heartbeat's calls includes. An old pick job ignores
+  it, so a caller gets overflow once it moves its pin.
+- **The limit goes to the repo too,** as `RUNSHED_<SYSTEM>_OVERFLOW_AFTER`, since the pick job can't read a
+  computer's settings: once per repo, with the fallback and the stale limit. Both variables are there only for a
+  system whose fallback is on and whose `overflow_after` is set. Otherwise the service deletes them, as it deletes
+  the fallback's variable, also from a repo it no longer serves.
+- **The pick job** sends a system's jobs to GitHub's runners when the heartbeat is fresh, the fallback isn't off, and
+  the count is a number above the limit. Either variable missing, or not a number: no overflow. It says so where it
+  says any fallback: its log, the run's summary and the pull request's comment.
+- **As old as the heartbeat, and a pass more.** The heartbeat is written before a pass looks at the jobs, so it
+  carries the count of the pass before, and the first one after a start says 0. A burst is seen within
+  `heartbeat_seconds` plus `poll_seconds`, and so is its end. That is fine for a limit of several jobs' lengths, and
+  it keeps the count to one write a heartbeat.
+- **Written before its heartbeat.** After a stop, a sleep or a crash, the repo keeps the last count. Nothing clears
+  it: a heartbeat that is 0 or stale already sends the jobs to GitHub's runners, with the fallback on. At each beat
+  the count is written first, so a fresh heartbeat never stands beside a count from before the stop; when the count
+  can't be written, neither is that heartbeat.
+- **Jobs already queued stay.** A job can't be moved once it's queued, so overflow decides only for runs that start
+  while the computer is behind. It ends by itself: once no more than `overflow_after` jobs wait, the next heartbeat
+  says so.
+- **Several computers** serving one system each write their own count, and the last write wins, as for the heartbeat.
+  Both count from GitHub's lists, and a job another computer's runner covers isn't counted, so their numbers agree
+  within a tick or two. They need the same `overflow_after`, or none: `runshed test` warns when the repo's differs.
+- **With the fallback off** nothing decides where a job goes before it's queued, so there is no overflow: its jobs
+  wait for the computer however long the queue is. A long wait there is #138's to limit.
+
 ## Runs cancelled for good
 
 Decided 2026-12-21 (#138, #140). The stranded rescue cancels a run only to re-run it. The service can also cancel a
@@ -302,9 +350,9 @@ while another serves. There's no lock or leader between them; each one's service
   fallback after a job waits a few minutes was weighed and rejected: GitHub can't move a queued job and a workflow's
   token can't list runners, so with every computer off, something on GitHub's side would have to cancel and re-run
   each run, and every job would wait first.
-- **Settings the repo holds are shared:** each computer writes its fallback and stale limit to the repos it serves,
-  so the computers serving a system need the same `fallback` and `heartbeat_seconds`. `runshed test` warns when a
-  repo's differ from this computer's.
+- **Settings the repo holds are shared:** each computer writes its fallback, stale limit and overflow limit to the
+  repos it serves, so the computers serving a system need the same `fallback`, `heartbeat_seconds` and
+  `overflow_after`. `runshed test` warns when a repo's differ from this computer's.
 - **The probe checks its own run, on its own computer** (#68): `runshed test --workflow` used to wait for the first
   new probe run, which could be one another computer started at the same moment. It now asks GitHub for the ID of
   the run it starts (`return_run_details`, which GitHub added 2026-02-19) and waits for that run alone; with no ID
