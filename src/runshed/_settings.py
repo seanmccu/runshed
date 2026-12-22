@@ -42,32 +42,57 @@ STALE_DEFAULT = HEARTBEAT_DEFAULT * STALE_BEATS   # 180, what pick.yml assumes w
 MACOS_MAX = 2  # Apple's licence allows two macOS VMs at once on a Mac, and Virtualization.framework enforces it
 
 
+_TEST_NAME = r"[a-z][a-z0-9]{0,11}"
+
+
 class System(StrEnum):
-    """The systems jobs can ask for. Each runner has the label runshed-<system>."""
+    """The systems jobs can ask for. Each runner has the label runshed-<system> (Names.label)."""
 
     WINDOWS = "windows"
     LINUX = "linux"
     MACOS = "macos"
 
-    @property
-    def label(self) -> str:
-        return f"runshed-{self.value}"
 
-    @property
-    def seen_variable(self) -> str:
+@dataclass(frozen=True)
+class Names:
+    """What a service is known by outside its home folder: its runners' labels, the repo variables it writes and its
+    Linux template (sbx keeps one set of templates, which every service run by the user sees). test is [test] name,
+    which only the live test (tests/live) sets and the docs don't list: a service with one runs beside the installed
+    one, on the same computer and in the same repos, and neither takes the other's jobs, overwrites its variables or
+    deletes its template."""
+
+    test: str = ""
+
+    def label(self, system: System) -> str:
+        """The label each of this service's runners for system has, and its jobs ask for: runshed-<system>."""
+        return f"runshed-{self.test}-{system.value}" if self.test else f"runshed-{system.value}"
+
+    def _variable(self, system: System, what: str) -> str:
+        middle = f"{self.test.upper()}_" if self.test else ""
+        return f"RUNSHED_{middle}{system.value.upper()}_{what}"
+
+    def seen(self, system: System) -> str:
         """The repo variable the heartbeat writes: when this computer last ran jobs for this system."""
-        return f"RUNSHED_{self.value.upper()}_SEEN"
+        return self._variable(system, "SEEN")
 
-    @property
-    def stale_variable(self) -> str:
+    def stale(self, system: System) -> str:
         """The repo variable with the age, in seconds, past which this system's heartbeat counts as off (when it
         isn't the default)."""
-        return f"RUNSHED_{self.value.upper()}_STALE_SECONDS"
+        return self._variable(system, "STALE_SECONDS")
+
+    def fallback(self, system: System) -> str:
+        """The repo variable that turns the fallback to GitHub's runners off for this system ("false")."""
+        return self._variable(system, "FALLBACK")
 
     @property
-    def fallback_variable(self) -> str:
-        """The repo variable that turns the fallback to GitHub's runners off for this system ("false")."""
-        return f"RUNSHED_{self.value.upper()}_FALLBACK"
+    def linux_template(self) -> str:
+        """The repository the Linux template is saved under in sbx, tagged with its pins' hash."""
+        return f"runshed-{self.test}-linux" if self.test else "runshed-linux"
+
+    @property
+    def linux_build(self) -> str:
+        """The start of the throwaway sandbox's name that builds the Linux template."""
+        return f"runshed-{self.test}-build-" if self.test else "runshed-build-"
 
 
 def can_serve(platform: str = sys.platform) -> tuple[System, ...]:
@@ -125,6 +150,7 @@ class LinuxSettings:
     shellcheck: Tool
     rustup: Tool        # rustup-init, built into the template without a toolchain
     sites: tuple[str, ...] = ()   # what each job's sandbox is allowed besides sbx's policy: its languages' sites
+    names: Names = Names()        # the template's name
 
 
 @dataclass(frozen=True)
@@ -158,6 +184,7 @@ class Settings:
     macos: MacosSettings
     languages: tuple[str, ...] = ()                       # [service] languages
     known: Mapping[str, tuple[str, ...]] = field(default_factory=dict)   # each [languages.<name>] table's sites
+    names: Names = Names()                                # labels, repo variables and template: [test] name
 
     def max(self, system: System) -> int:
         return {System.WINDOWS: self.windows.max, System.LINUX: self.linux.max, System.MACOS: self.macos.max}[system]
@@ -291,6 +318,9 @@ def settings_from_values(values: Mapping[Key, object], defaults: Path = DEFAULTS
         serve.append(system)
     languages, known = _languages(v, values)
     sites = tuple(sorted({site for name in languages for site in known.get(name, ())}))
+    # [test] name: only the live test sets it, in its own config.toml, never from the environment (Names)
+    names = Names(v.match("test.name", _TEST_NAME, "a test's name (a small letter, then up to 11 small letters and "
+                          "digits)", required=False, env=False))
     probe = v.text("github.probe_repo", required=False)
     if probe and not re.fullmatch(_REPO, probe):
         v.problem(f"{v.name('github.probe_repo')}: '{probe}' is not owner/name")
@@ -321,6 +351,7 @@ def settings_from_values(values: Mapping[Key, object], defaults: Path = DEFAULTS
         shellcheck=_tool(v, "shellcheck", "linux.shellcheck"),
         rustup=_tool(v, "rustup", "linux.rustup"),
         sites=sites,
+        names=names,
     )
     macos = MacosSettings(
         max=v.integer("macos.max", minimum=1, maximum=MACOS_MAX),
@@ -349,6 +380,7 @@ def settings_from_values(values: Mapping[Key, object], defaults: Path = DEFAULTS
         macos=macos,
         languages=languages,
         known=known,
+        names=names,
     )
     v.unused(personal, config or _config.CONFIG_NAME)
     v.unused(frozenset(values) - personal, defaults)
