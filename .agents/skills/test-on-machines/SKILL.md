@@ -19,7 +19,7 @@ top of the repo.
 | The Actions runner's pin, `_runner.py`, `_public.py`, `_listener.py`, a VM setting in the defaults | Each system that uses it | the live test's `fresh-vm` and `probe`, and `runshed test` |
 | What languages jobs can set up: `[service] languages`, a `[languages.<name>]` table's sites | Each system it affects | the live test's `languages` |
 | How jobs run: `_fleet.py`, `_github.py`, `_app.py`'s `serve`, or how a payload starts the runner | Each system it affects, or one when the code is the same for all | the live test's scenarios that cover it |
-| The installed service itself: `_service.py`, `start`, `stop`, `restart`, `_power.py` | Each system it affects | As the installed service (below). For `_power.py`, the maintainer puts the Mac to sleep and wakes it: no test command does |
+| The installed service itself: `_service.py`, `start`, `stop`, `restart`, `_power.py` | Each system it affects | As the installed service (below). For `_power.py`, the live test's `sleep`, which the maintainer runs at the Mac |
 | Docs, tests, CI, the pick workflow | None: CI is the test | |
 
 When a change matches several rows, do each test they name. A new feature, or a change to how the service or a VM

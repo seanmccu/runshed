@@ -119,6 +119,15 @@ On a Mac:
 - **What it leaves out:** `languages` doesn't check Rust, which the base VM lacks ([languages.md](languages.md)), and
   `update` is a `SKIP` when the release it starts from pins another Tart, softnet or image.
 
+`sleep` runs only with `--sleep`, on a Mac, and needs you there. It puts the whole Mac to sleep for 4 minutes, the
+installed service included, and checks that the service turned its heartbeat off first and on again after the wake,
+and that a job's time in the queue counts from the wake. Scheduling the wake needs root, so run it from a terminal on
+the Mac itself, where `sudo` asks for your password, and not over SSH, which the sleep may cut off:
+
+```sh
+uv run python tests/live run --only sleep --sleep
+```
+
 A whole run takes about 15 to 18 minutes on a computer that serves Windows and Linux, without `--paid`. Most
 scenarios take a minute or two, `quiet` about 4.5 (a job has to wait past the time after which runshed would move it),
 `queue-timeout` about 7 (a job has to wait 2 minutes behind another that keeps the VM), `languages` about 6.5 (a
