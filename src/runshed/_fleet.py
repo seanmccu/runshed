@@ -602,14 +602,9 @@ class Fleet:
                            f"{repo}: looking for a merge conflict for run {run.run_id}: {e}")
 
     def _drop_pointless(self, repo: str, run: Run, what: str, why: str, now: float) -> bool:
-        """Drops a pointless run, and says which and why. A cancel that fails is logged once and tried again on the
-        next tick: until then the run counts as any other."""
+        """Drops a pointless run, and says which and why. Returns whether it's dropped."""
         text = f"{repo}: run {run.run_id} ({run.workflow or 'a workflow'}, {what}) cancelled before it started: {why}"
-        try:
-            return self._drop(repo, run.run_id, text, now)
-        except RunshedError as e:
-            self._once(f"pointless-{repo}-{run.run_id}-{e}", "error", f"{repo}: cancelling run {run.run_id}: {e}")
-            return False
+        return self._drop(repo, run.run_id, text, now)
 
     # ---- runs cancelled for good ----
 
@@ -618,12 +613,17 @@ class Fleet:
         for it. Until the run has finished, the next ticks neither cancel nor log it again, though GitHub still lists
         its jobs as queued while it cancels. Returns whether the run is dropped: never one the stranded rescue is
         moving (_move_stranded), which runs again on GitHub's runners. Another computer may have cancelled the run
-        first: cancel_run takes that as done."""
+        first: cancel_run takes that as done. A cancel that fails is logged once and tried again on the next tick:
+        until then the run counts as any other, and the repo's jobs get their VMs."""
         key = (repo, run_id)
         if key in self._cancelled_runs:
             return False
         if key not in self._dropped_runs:
-            self._github.cancel_run(repo, run_id)
+            try:
+                self._github.cancel_run(repo, run_id)
+            except RunshedError as e:
+                self._once(f"cancel-{repo}-{run_id}-{e}", "error", f"{repo}: cancelling run {run_id}: {e}")
+                return False
             self._dropped_runs[key] = now
             self._log("warn", one_line(text))
         return True

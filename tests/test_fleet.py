@@ -689,6 +689,24 @@ def test_the_log_says_why_the_job_waited_and_no_vm_starts_for_it_in_the_same_tic
     assert [run for _, _, run in h.github.calls] == [10, 20, 30] and h.github.made == []
 
 
+def test_a_cancel_that_fails_for_a_job_that_waited_too_long_keeps_no_job_from_a_vm() -> None:
+    github = Pushes()
+    h = Harness(make_settings(RUNSHED_SERVICE_QUEUE_TIMEOUT_MINUTES="2"), github=github)
+    h.fleet.tick()
+    github.cancel_error = GitHubError("HTTP 502")
+    github.jobs["me/one"] = [waiting(n=1)]
+    github.jobs["me/two"] = [replace(waiting(n=2), repo="me/two")]
+    h.now[0] += 121
+    h.fleet.tick()
+    h.fleet.tick()
+    assert [t for level, t in h.logs if level == "error"] == [
+        "me/one: cancelling run 10: HTTP 502", "me/two: cancelling run 20: HTTP 502"]   # once each
+    assert len(github.made) == 1 and h.said("waits for a free VM")   # the one VM goes to a job as before
+    github.cancel_error = None
+    h.fleet.tick()
+    assert cancelled(github) == [10, 20]
+
+
 def test_only_a_job_of_a_system_this_computer_serves_with_its_fallback_off_is_cancelled() -> None:
     h = expiring()
     h.backend.why = "Windows Sandbox is off"
