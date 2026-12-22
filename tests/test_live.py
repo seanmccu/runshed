@@ -175,6 +175,31 @@ def test_a_push_is_a_commit_on_a_branch_and_an_unchanged_file_makes_none(monkeyp
     assert [(p["head"], p["base"]) for p in api.pulls] == [("live-pr/a", "main"), ("live-pr/b", "live-pr/a")]
 
 
+def test_a_commit_github_refuses_for_a_stale_answer_is_made_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    class Stale(FakeApi):
+        behind = 2   # the reads that still show the branch from before its last commit
+
+        def __call__(self, path: str, method: str = "GET", body: dict[str, Any] | None = None) -> Any:
+            if "/contents/" in path and method == "GET" and self.behind and ("live-push/a", "pushed.txt") in self.files:
+                self.behind -= 1
+                raise machines.Stop("gh api failed: HTTP 404")
+            if "/contents/" in path and body and (body["branch"], "pushed.txt") in self.files and "sha" not in body:
+                raise machines.Stop('gh api -X PUT failed: gh: Invalid request.\n\n"sha" wasn\'t supplied. (HTTP 422)')
+            return super().__call__(path, method, body)
+
+    api = Stale()
+    monkeypatch.setattr(github, "api", api)
+    monkeypatch.setattr(github.time, "sleep", lambda _: None)
+    repo = github.Repo("me/x")
+    repo.branch_from("live-push/a")
+    first = repo.commit("live-push/a", "pushed.txt", "1\n")
+    assert repo.commit("live-push/a", "pushed.txt", "2\n") != first
+    assert api.files["live-push/a", "pushed.txt"] == "2\n" and api.behind == 0
+    api.behind = 1
+    with pytest.raises(machines.Stop, match="wasn't supplied"):   # not for ever
+        repo.commit("live-push/a", "pushed.txt", "3\n", patience=-1)
+
+
 def test_every_run_a_push_started_is_cancelled_with_the_runs_the_test_started(
         monkeypatch: pytest.MonkeyPatch) -> None:
     api = FakeApi()

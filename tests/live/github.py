@@ -161,9 +161,22 @@ class Repo:
         """Adds a file to the repo's default branch, such as a workflow. One already there with that text stays."""
         self.commit(self.branch, path, text)
 
-    def commit(self, branch: str, path: str, text: str) -> str:
+    def commit(self, branch: str, path: str, text: str, patience: float = 60) -> str:
         """Writes a file on a branch, as a commit of its own, and returns the commit: a push to the branch. A file
-        already there with that text makes no commit, and the branch's newest one is returned."""
+        already there with that text makes no commit, and the branch's newest one is returned. Just after a commit,
+        GitHub may still answer with the branch from before it, and then refuses the write, as it names no blob to
+        replace (422) or an old one (409): both are done again, for up to patience seconds."""
+        deadline = time.monotonic() + patience
+        while True:
+            try:
+                return self._commit(branch, path, text)
+            except Stop as refused:
+                stale = "HTTP 409" in str(refused) or "\"sha\" wasn't supplied" in str(refused)
+                if not stale or time.monotonic() > deadline:
+                    raise
+                time.sleep(2)
+
+    def _commit(self, branch: str, path: str, text: str) -> str:
         at = f"/repos/{self.full_name}/contents/{path}"
         try:
             had = api(f"{at}?ref={branch}")
