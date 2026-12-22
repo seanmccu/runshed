@@ -47,7 +47,7 @@ A PC with Windows 11 Pro serves Windows and Linux jobs. Linux jobs run in Docker
 account.
 
 1. **Turn on Windows Sandbox and the Windows Hypervisor Platform,** in PowerShell opened with Run as administrator.
-   Then restart:
+   Then restart. (If you skip this, `runshed init` turns on what's off, and asks you to restart.)
 
    ```powershell
    Enable-WindowsOptionalFeature -Online -All -FeatureName Containers-DisposableClientVM, HypervisorPlatform
