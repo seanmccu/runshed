@@ -76,6 +76,12 @@ machine with one VM and `overflow_after = 1`, and checks that a workflow started
 started after the machine caught up on the machine. It runs on one system (Linux where the computer serves it) and
 costs about 3 minutes of GitHub's `ubuntu-slim` runner: two pick jobs, and the job that overflows.
 
+`obsolete-run` and `conflicted-run` check the runs the service cancels before they start
+([workflows.md](workflows.md#runs-cancelled-before-they-start)). They push to branches and open pull requests in the
+run's repo, where a workflow of the test's runs for each push, and run on one system only, Linux where the computer
+serves it, since the check is the same for every system. `conflicted-run` is a `SKIP` while the installed service's
+App has no Pull requests: Read-only permission ([setup.md](setup.md#a-permission-a-newer-runshed-asks-for)).
+
 How it stays apart from the installed service:
 
 - **A machine is a home folder.** Each scenario makes its own, in the test's folder (`~/.runshed-live`). Each runs
@@ -98,7 +104,9 @@ what it checks. A new feature, or a change to how the service or a VM behaves, a
 request: [live-test](../.agents/skills/live-test/SKILL.md) has the steps, and how to run it.
 
 A whole run takes about 15 to 18 minutes on a computer that serves Windows and Linux, without `--paid`. Most
-scenarios take a minute or two, `quiet` about 4.5 (a job has to wait past the time after which runshed would move it)
-and `languages` about 6.5 (a fresh VM installs Java, .NET and Rust). With `--paid`, `overflow` adds four jobs that each
-hold the one VM for 45 seconds, one after another. So while working on a change, run the scenario that covers it, on one
+scenarios take a minute or two, `quiet` about 4.5 (a job has to wait past the time after which runshed would move it),
+`queue-timeout` about 7 (a job has to wait 2 minutes behind another that keeps the VM), `languages` about 6.5 (a
+fresh VM installs Java, .NET and Rust), and `obsolete-run` and `conflicted-run` 3 to 4 each on Linux (a job keeps the
+one VM busy for 2 minutes while other runs queue behind it). With `--paid`, `overflow` adds four jobs that each hold
+the one VM for 45 seconds, one after another. So while working on a change, run the scenario that covers it, on one
 system, and the whole run before the last pull request of a change or a release.

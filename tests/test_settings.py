@@ -198,6 +198,19 @@ def test_the_defaults_show_overflow_after_as_a_comment_below_each_systems_fallba
         assert "Apply with" in " ".join(lines[above + 1:i])
 
 
+def test_both_checks_that_cancel_pointless_runs_are_on_by_default_and_each_turns_off_alone() -> None:
+    settings = make_settings()
+    assert settings.cancel_obsolete_runs and settings.cancel_conflicted_runs
+    assert tables(settings)["service"]["cancel_obsolete_runs"] is True
+    one = make_settings(RUNSHED_SERVICE_CANCEL_CONFLICTED_RUNS="false")
+    assert one.cancel_obsolete_runs and not one.cancel_conflicted_runs
+    assert tables(one)["service"]["cancel_conflicted_runs"] is False
+    other = make_settings(RUNSHED_SERVICE_CANCEL_OBSOLETE_RUNS="false")
+    assert not other.cancel_obsolete_runs and other.cancel_conflicted_runs
+    with pytest.raises(SettingsError, match="service.cancel_obsolete_runs must be true or false, not 'never'"):
+        make_settings(RUNSHED_SERVICE_CANCEL_OBSOLETE_RUNS="never")
+
+
 def test_heartbeat_seconds_is_between_30_and_600_and_sets_the_stale_limit() -> None:
     assert make_settings().heartbeat_seconds == 60 and make_settings().stale_seconds == 180
     assert make_settings(RUNSHED_SERVICE_HEARTBEAT_SECONDS="120").stale_seconds == 360
@@ -205,6 +218,15 @@ def test_heartbeat_seconds_is_between_30_and_600_and_sets_the_stale_limit() -> N
     for wrong in ("29", "601"):
         with pytest.raises(SettingsError, match="service.heartbeat_seconds must be a whole number of at least 30"):
             make_settings(RUNSHED_SERVICE_HEARTBEAT_SECONDS=wrong)
+
+
+def test_queue_timeout_minutes_is_githubs_24_hours_by_default_and_between_1_and_1440() -> None:
+    assert make_settings().queue_timeout_minutes == 1440
+    assert make_settings(RUNSHED_SERVICE_QUEUE_TIMEOUT_MINUTES="240").queue_timeout_minutes == 240
+    assert tables(make_settings())["service"]["queue_timeout_minutes"] == 1440   # what config --json shows
+    for wrong in ("0", "1441"):   # 0 could read as "at once" or "never", and GitHub cancels at 1440 anyway
+        with pytest.raises(SettingsError, match="service.queue_timeout_minutes must be a whole number of at least 1"):
+            make_settings(RUNSHED_SERVICE_QUEUE_TIMEOUT_MINUTES=wrong)
 
 
 def test_six_languages_by_default_and_linux_jobs_get_their_sites_once() -> None:

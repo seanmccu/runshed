@@ -150,6 +150,9 @@ What `init` does on each system, and how to run runshed in a VM or a container:
    it cancels the run and runs all of it again, and the pick job sends the job to GitHub's runner. On a pull request,
    the pick job keeps one comment saying which systems ran on GitHub's runners (paid minutes), and edits it when
    they're back.
+5. **It cancels queued runs nobody waits for.** A queued run that a newer push to the same pull request or branch
+   replaced, or whose pull request has a merge conflict, is cancelled before it takes a VM. Never on the default
+   branch: [workflows.md](https://github.com/seanmccu/runshed/blob/main/docs/workflows.md#runs-cancelled-before-they-start) says which runs, and how to turn it off.
 
 Why it's built this way: [design.md](https://github.com/seanmccu/runshed/blob/main/docs/design.md).
 

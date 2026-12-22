@@ -71,6 +71,9 @@ def build_parser() -> argparse.ArgumentParser:
                "and lingering first); for macOS jobs, Tart and its base VM")
     c = cmd("app", "create runshed's GitHub App in your browser, or store one you have; one App serves one "
                    "account's repos, so an organization's repos need an App of its own (--org)")
+    c.epilog = (f"The App's permissions: {_github_store.PERMISSIONS_TEXT}. Pull requests is only for cancelling a "
+                "queued run whose pull request has a merge conflict ([service] cancel_conflicted_runs): an App "
+                "without it works, and runshed test says how to add it.")
     how = c.add_mutually_exclusive_group()   # storing an App opens no page
     how.add_argument("--app-id", type=int, help="an App you have: its ID")
     how.add_argument("--port", type=_port, help=PORT_HELP)
@@ -234,9 +237,10 @@ def _create_app(app: Runshed, args: argparse.Namespace, out: TextIO) -> int:
         created.append(app_id)
         return install_url
 
-    print(f"""runshed gets its own GitHub App for {account}, which only makes runners and reads jobs
-({_github_store.PERMISSIONS_TEXT}; no webhook). GitHub opens with its settings filled in: check the
-name ({name}; names are global, so change it there if it's taken) and click Create GitHub App.""", file=out)
+    print(f"""runshed gets its own GitHub App for {account}, which only makes runners, reads jobs and reads
+pull requests ({_github_store.PERMISSIONS_TEXT}; no webhook).
+GitHub opens with its settings filled in: check the name ({name}; names are global, so change it there if it's
+taken) and click Create GitHub App.""", file=out)
     with ManifestPage(lambda redirect: _github_store.manifest(name, redirect), on_code,
                       _github_store.new_app_url(org), args.port or 0) as page:
         if _has_browser():
