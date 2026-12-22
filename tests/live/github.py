@@ -17,7 +17,8 @@ from machines import NAME, Stop
 PREFIX = "runshed-live-test-"
 WORKFLOW = "live.yml"
 # The test's workflow: count jobs (a JSON list, one job each), each on a runner with the label given, which says
-# whether the VM is fresh (no marker in its home folder) and then leaves one, for a later job in the same VM to find
+# whether the VM is fresh (no marker in its home folder) and then leaves one, for a later job in the same VM to find.
+# seconds: how long each job then waits, to keep its VM busy
 WORKFLOW_TEXT = """\
 name: live
 run-name: ${{ inputs.tag }}
@@ -33,6 +34,9 @@ on:
       count:
         description: the jobs, as a JSON list
         default: "[1]"
+      seconds:
+        description: how long each job waits before it ends
+        default: "0"
 permissions:
   contents: read
 jobs:
@@ -49,6 +53,11 @@ jobs:
           if [ -e "$HOME/runshed-live-marker" ]; then echo "used before"; exit 1; fi
           echo "${{ matrix.n }}" > "$HOME/runshed-live-marker"
           echo "fresh VM"
+      - name: wait
+        shell: bash
+        env:
+          WAIT: ${{ inputs.seconds }}
+        run: sleep "$WAIT"
 """
 
 
@@ -122,10 +131,11 @@ class Repo:
         self.started.append(run_id)
         return run_id
 
-    def dispatch(self, system: str, count: int = 1) -> int:
-        """Starts the test's workflow with count jobs for system's test runners; returns its run's ID."""
+    def dispatch(self, system: str, count: int = 1, seconds: int = 0) -> int:
+        """Starts the test's workflow with count jobs for system's test runners, each waiting seconds before it
+        ends; returns its run's ID."""
         tag = f"{system}-{''.join(random.choices(string.ascii_lowercase + string.digits, k=8))}"
-        return self.start(WORKFLOW, {"label": label(system), "tag": tag,
+        return self.start(WORKFLOW, {"label": label(system), "tag": tag, "seconds": str(seconds),
                                      "count": json.dumps(list(range(1, count + 1)))})
 
     def run(self, run_id: int) -> dict[str, Any]:

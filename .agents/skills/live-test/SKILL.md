@@ -89,9 +89,11 @@ pull request.
   before the run makes anything, and `paid=True` marks one that sends a job to GitHub's runners: it runs only with
   `--paid`.
 - **Machines:** `world.machine("pc1", systems)` makes one, with `fallback` and `most` (its VMs at once) when the
-  scenario needs them; `setup()`, `start()`, `stop()` and `kill()` act on it; `owns(runner)` says whether a runner is
-  its. `world.github` starts jobs (`dispatch`), waits for them (`wait`) and lists them (`jobs`). `results.check(what,
-  ok, why)` records a check, and `raise Skip(why)` skips the scenario where this computer can't run it.
+  scenario needs them, and any other setting through `service` (for `[service]`) and `each` (for every system's own
+  table); `setup()`, `start()`, `stop()` and `kill()` act on it; `owns(runner)` says whether a runner is its.
+  `world.github` starts jobs (`dispatch`, with `seconds` for jobs that keep their VM busy), waits for them (`wait`)
+  and lists them (`jobs`). `results.check(what, ok, why)` records a check, and `raise Skip(why)` skips the scenario
+  where this computer can't run it.
 - **Never** run `start`, `stop`, `restart`, `init` or `app` with a test machine's home (the harness refuses), and never
   touch `~/.runshed` or the installed service's labels.
 - **Show that it fails** with the code it tests broken: put that bug into `src/` in the working tree, run the scenario,
