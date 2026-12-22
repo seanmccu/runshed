@@ -8,10 +8,11 @@ it isn't cancelled, and passes on the machine in its first attempt. A sleeping M
 and then (a dark wake), and the service runs then: it must neither cancel the job nor start its VM.
 
 It puts the whole computer to sleep, the installed service included, so it runs only with --sleep, and only on a Mac.
-Waking it needs root: run it from a terminal on the Mac, where sudo asks for the password when the scenario starts.
+Waking it needs root: run it from a terminal on the Mac's desktop, where sudo asks for the password when the scenario
+starts. A remote desktop will do.
 
-A SKIP when the Mac only turns its display off and keeps running (a dark wake), because a program asked it not to
-sleep, such as a remote desktop's server: it names the programs."""
+A SKIP when the Mac only turns its display off and keeps running (a dark wake), as it does while an SSH session to it
+is open: it names what kept the Mac from sleeping."""
 
 from __future__ import annotations
 
@@ -56,10 +57,13 @@ def last(what: str) -> int:
 
 
 def holders(assertions: str) -> list[str]:
-    """The programs that ask the Mac not to sleep, from what pmset -g assertions printed; not macOS's own powerd."""
-    found = re.findall(r"pid \d+\((.+?)\): \[\w+\] \S+ (?:PreventUserIdleSystemSleep|PreventSystemSleep"
-                       r"|NoIdleSleepAssertion) ", assertions)
-    return sorted({str(name) for name in found} - {"powerd"})
+    """What keeps a Mac that's told to sleep in a dark wake, from what pmset -g assertions printed: an SSH session, for
+    which macOS's powerd holds NetworkClientActive, and any program that holds that or PreventSystemSleep. Not
+    PreventUserIdleSystemSleep, which a remote desktop's server holds: it only stops the sleep of an idle Mac."""
+    found = re.findall(r'pid \d+\((.+?)\): \[\w+\] \S+ (?:PreventSystemSleep|NetworkClientActive) named: "(.*?)"',
+                       assertions)
+    return sorted({"an open SSH session" if name.endswith(".ttyassertion") else str(program)
+                   for program, name in found})
 
 
 def between(log: str, start: str, end: str) -> str | None:
@@ -110,8 +114,8 @@ def sleep_now(pc: Machine) -> int:
         held = holders(subprocess.run(["pmset", "-g", "assertions"], capture_output=True, encoding="utf-8",
                                       check=False).stdout)
         subprocess.run(["caffeinate", "-u", "-t", "2"], check=False)   # the display on again
-        raise Skip("the Mac turned its display off but kept running (a dark wake). Quit the programs that ask it not "
-                   f"to sleep, then run it again at the Mac: {', '.join(held) or 'pmset -g assertions lists none now'}")
+        raise Skip("the Mac turned its display off but kept running (a dark wake). Close what keeps it from sleeping, "
+                   f"then run it again: {', '.join(held) or 'pmset -g assertions lists nothing that does'}")
     if not wait_until(lambda: last("waketime") > woke and ON in pc.log(), ASLEEP + AWAKE_SECONDS):
         raise Stop(f"the Mac didn't sleep and wake, or the service didn't hear of it, within {ASLEEP + AWAKE_SECONDS} "
                    "s")

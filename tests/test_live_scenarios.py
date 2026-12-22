@@ -124,7 +124,7 @@ def test_the_sleep_scenario_sees_a_job_handled_while_the_mac_slept() -> None:
     assert sleep.handled("") == []
 
 
-def test_the_sleep_scenario_names_the_programs_that_keep_a_mac_from_sleeping() -> None:
+def test_the_sleep_scenario_names_what_keeps_a_mac_from_sleeping() -> None:
     listed = """Assertion status system-wide:
    PreventUserIdleSystemSleep     1
 Listed by owning process:
@@ -134,7 +134,11 @@ Listed by owning process:
    pid 659(powerd): [0x0007531600018264] 00:04:22 PreventUserIdleSystemSleep named: "while display is on"
    pid 85(Some App): [0x0000000100008ea0] 00:01:15 NoIdleSleepAssertion named: "Electron"
 """
-    assert sleep.holders(listed) == ["RemoteApp", "Some App"] and sleep.holders("") == []
+    assert sleep.holders(listed) == [] and sleep.holders("") == []   # these only stop the sleep of an idle Mac
+    listed += ('   pid 659(powerd): [0x00079a2b0011890f] 00:25:03 NetworkClientActive named: '
+               '"com.apple.powermanagement.ttyassertion"  \n'
+               '   pid 96(caffeinate): [0x00079a2b00118910] 00:00:03 PreventSystemSleep named: "caffeinate"\n')
+    assert sleep.holders(listed) == ["an open SSH session", "caffeinate"]
 
 
 def test_the_last_release_is_pypis_newest(tmp_path: Path) -> None:
