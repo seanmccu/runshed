@@ -145,7 +145,10 @@ enforced outside it, as agent sandboxes in sbx have, and doesn't touch WSL.
   first port stays strict about any connection.
 - **Secrets:** a secret sbx sets for every sandbox would reach jobs, so no Linux job runs while one exists.
 - **Attached:** sbx stops a sandbox once nothing is attached to it, so the runner runs attached (`sbx exec`) for
-  the whole job.
+  the whole job. Deleting the sandbox should end that `sbx exec`, but sbx doesn't always (0.55.0, seen
+  2026-12-21): it then runs until the job's timeout, with the runner still registered. So runshed ends it itself
+  once `sbx rm -f` has returned. And when `stop` stops waiting for a VM's thread, it removes that VM's runner
+  itself: the thread ends with the service.
 - **The Docker sign-in** (checked 2026-12-17, #84): sbx keeps it fresh by itself while it's used, renewing a
   15-minute access token every 10 minutes with a refresh token that changes each time. When Docker refuses a renewal,
   sbx drops the sign-in and every command fails at once with "not signed in to Docker", so the `sbx ls` before each

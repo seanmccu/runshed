@@ -640,7 +640,9 @@ class Fleet:
 
     def stop(self, wait: float = 60, *, sleep: Callable[[float], None] = time.sleep) -> None:
         """Stops taking jobs: the pick workflow sends them to GitHub's runners from now on. Then deletes every VM
-        (a job running in one fails) and waits up to wait seconds for their threads."""
+        (a job running in one fails) and waits up to wait seconds for their threads. A thread still busy then ends
+        with the service, before it removes its runner: so its runner is removed here. Its VM stays in handles, for
+        the next start to delete."""
         self.stopping = True
         self._heartbeat(self._clock(), "0")
         for slot in list(self.slots):
@@ -648,6 +650,16 @@ class Fleet:
         deadline = self._clock() + wait
         while any(s.phase != "done" for s in self.slots) and self._clock() < deadline:
             sleep(0.5)
+        for slot in [s for s in self.slots if s.phase != "done"]:
+            left = "; the next start deletes its VM" if slot.handle is not None else ""
+            if slot.repo is not None and slot.runner_id is not None:
+                try:
+                    self._github.delete_runner(slot.repo, slot.runner_id)
+                    self._log("warn", f"{slot.name}: still busy after {wait:g} s: its runner is removed{left}")
+                except RunshedError as e:
+                    self._log("error", f"{slot.name}: still busy after {wait:g} s; removing its runner: {e}")
+            elif left:
+                self._log("warn", f"{slot.name}: still busy after {wait:g} s{left}")
 
     def handles(self) -> dict[str, list[str]]:
         """Each system's live VMs, for the state file: what to clean up after a crash."""
