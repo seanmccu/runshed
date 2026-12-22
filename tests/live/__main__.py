@@ -21,7 +21,6 @@ from __future__ import annotations
 
 import argparse
 import io
-import os
 import subprocess
 import sys
 import tempfile
@@ -45,6 +44,7 @@ from machines import (
     can_serve,
     delete_folder,
     installed_running,
+    keep_awake,
     leftovers,
     prepare_macos,
     wait_for_macos_vms,
@@ -110,7 +110,7 @@ def scenario(found: Found, folder: Path, repo: Repo, runshed: Runshed, shared: P
 def ready_mac(runshed: Runshed, shared: Path) -> None:
     """Keeps the Mac awake until the run ends (runshed does only while a VM runs), and sets up what its machines
     share."""
-    subprocess.Popen(["caffeinate", "-i", "-w", str(os.getpid())])
+    keep_awake(True)
     folder = Path(tempfile.mkdtemp(prefix="prepare-", dir=TEST_HOME))
     try:
         prepare_macos(World(folder, Repo("prepare/no-repo"), runshed, shared))

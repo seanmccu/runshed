@@ -7,7 +7,10 @@ still 0, as the service left it, then fresh again. The job waited longer than th
 it isn't cancelled, and passes on the machine in its first attempt.
 
 It puts the whole computer to sleep, the installed service included, so it runs only with --sleep, and only on a Mac.
-Waking it needs root: run it from a terminal on the Mac, where sudo asks for the password when the scenario starts."""
+Waking it needs root: run it from a terminal on the Mac, where sudo asks for the password when the scenario starts.
+
+A SKIP when the Mac only turns its display off and keeps running (a dark wake), because a program asked it not to
+sleep, such as a remote desktop's server: it names the programs."""
 
 from __future__ import annotations
 
@@ -19,7 +22,7 @@ from collections.abc import Callable, Sequence
 from datetime import datetime
 
 from github import variable
-from machines import Machine, Results, Runshed, Skip, Stop, World, running_macos_vms
+from machines import Machine, Results, Runshed, Skip, Stop, World, keep_awake, running_macos_vms
 
 from scenarios import Scenario
 
@@ -28,6 +31,7 @@ LIMIT = 2             # the machine's queue_timeout_minutes
 POLL = 60             # its poll_seconds: long enough to queue a job and go to sleep between two looks for jobs
 SERVICE = {"poll_seconds": POLL, "queue_timeout_minutes": LIMIT}
 ASLEEP = 240          # from scheduling the wake to the wake: well past the limit
+NOTICE_SECONDS = 40   # to fall asleep: macOS gives programs 30 seconds to answer its notice
 AWAKE_SECONDS = 120   # past the wake, for macOS to run this again
 RUN_SECONDS = 600     # for the job to start after the wake (a poll, a VM) and pass
 OFF = "going to sleep: heartbeat off"   # what the service logs (_fleet.asleep, _fleet.woke)
@@ -38,15 +42,23 @@ def skip(runshed: Runshed) -> str | None:
     return None if sys.platform == "darwin" else "only a Mac's service hears that its computer goes to sleep"
 
 
-def wake_time(sysctl: str) -> int:
-    """When the Mac last woke, in seconds since 1970, from what sysctl kern.waketime printed; 0 when it says none."""
+def seconds_in(sysctl: str) -> int:
+    """The time in what sysctl kern.sleeptime or kern.waketime printed, in seconds since 1970; 0 when it says none."""
     found = re.search(r"\bsec = (\d+)", sysctl)
     return int(found.group(1)) if found else 0
 
 
-def last_wake() -> int:
-    return wake_time(subprocess.run(["sysctl", "kern.waketime"], capture_output=True, encoding="utf-8",
-                                    check=False).stdout)
+def last(what: str) -> int:
+    """When the Mac last went to sleep ("sleeptime") or woke ("waketime"). A dark wake changes neither."""
+    return seconds_in(subprocess.run(["sysctl", f"kern.{what}"], capture_output=True, encoding="utf-8",
+                                     check=False).stdout)
+
+
+def holders(assertions: str) -> list[str]:
+    """The programs that ask the Mac not to sleep, from what pmset -g assertions printed; not macOS's own powerd."""
+    found = re.findall(r"pid \d+\((.+?)\): \[\w+\] \S+ (?:PreventUserIdleSystemSleep|PreventSystemSleep"
+                       r"|NoIdleSleepAssertion) ", assertions)
+    return sorted({str(name) for name in found} - {"powerd"})
 
 
 def between(log: str, start: str, end: str) -> str | None:
@@ -70,18 +82,34 @@ def root(*command: str, ask: bool = False) -> bool:
     return subprocess.run(["sudo", *([] if ask else ["-n"]), *command], check=False).returncode == 0
 
 
+def fell_asleep(before: int) -> bool:
+    """Whether the Mac went to sleep since before, its last sleep. Counts its own seconds, not the clock's: asleep,
+    this stands still too, and goes on after the wake."""
+    for _ in range(NOTICE_SECONDS):
+        time.sleep(1)
+        if last("sleeptime") > before:
+            return True
+    return False
+
+
 def sleep_now(pc: Machine) -> int:
     """Schedules the wake and puts the Mac to sleep. Returns when it woke, once it has."""
-    before = last_wake()
+    slept, woke = last("sleeptime"), last("waketime")
     wake = time.time() + ASLEEP
     if not root("pmset", "schedule", "wake", datetime.fromtimestamp(wake).strftime("%m/%d/%y %H:%M:%S")):
         raise Stop("pmset didn't schedule the wake, so the Mac wasn't put to sleep")
     if subprocess.run(["pmset", "sleepnow"], check=False).returncode:
         raise Stop("pmset didn't put the Mac to sleep")
-    if not wait_until(lambda: last_wake() > before and ON in pc.log(), ASLEEP + AWAKE_SECONDS):
+    if not fell_asleep(slept):
+        held = holders(subprocess.run(["pmset", "-g", "assertions"], capture_output=True, encoding="utf-8",
+                                      check=False).stdout)
+        subprocess.run(["caffeinate", "-u", "-t", "2"], check=False)   # the display on again
+        raise Skip("the Mac turned its display off but kept running (a dark wake). Quit the programs that ask it not "
+                   f"to sleep, then run it again at the Mac: {', '.join(held) or 'pmset -g assertions lists none now'}")
+    if not wait_until(lambda: last("waketime") > woke and ON in pc.log(), ASLEEP + AWAKE_SECONDS):
         raise Stop(f"the Mac didn't sleep and wake, or the service didn't hear of it, within {ASLEEP + AWAKE_SECONDS} "
                    "s")
-    return last_wake()
+    return last("waketime")
 
 
 def run(world: World, systems: Sequence[str], results: Results) -> None:
@@ -99,7 +127,11 @@ def run(world: World, systems: Sequence[str], results: Results) -> None:
     run_id = world.github.dispatch(SYSTEM)   # the service has just looked for jobs: it looks again in POLL seconds
     queued = time.time()
     seen = variable(SYSTEM, "SEEN")
-    woke = sleep_now(pc)
+    keep_awake(False)
+    try:
+        woke = sleep_now(pc)
+    finally:
+        keep_awake(True)
     # Before the service looks for jobs again, which writes a new heartbeat. The network takes a moment to come back
     left = None
     while left is None and time.time() < woke + POLL / 2:

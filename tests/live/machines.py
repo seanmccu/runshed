@@ -392,6 +392,19 @@ def windows_sandboxes() -> list[str]:
     return GUID.findall(done.stdout)
 
 
+_caffeinate: list[subprocess.Popen[bytes]] = []
+
+
+def keep_awake(awake: bool) -> None:
+    """Keeps the Mac from sleeping when idle until the run ends (runshed does only while a VM runs), or lets it."""
+    if awake and not _caffeinate:
+        _caffeinate.append(subprocess.Popen(["caffeinate", "-i", "-w", str(os.getpid())]))
+    while _caffeinate and not awake:
+        held = _caffeinate.pop()
+        held.terminate()
+        held.wait(10)
+
+
 def installed_vm_size(home: Path = INSTALLED) -> dict[str, object]:
     """The memory and CPUs the installed service's config.toml gives a macOS VM, which the test's VMs get too: a VM
     holds all its memory, and the maintainer set what fits this Mac. Empty where it sets none (the defaults)."""
