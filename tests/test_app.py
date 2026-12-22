@@ -1579,6 +1579,19 @@ def test_test_says_what_the_heartbeat_costs(tmp_path: Path, repos: int, every: s
     assert settings.stale_seconds == int(every) * 3
 
 
+def test_test_warns_of_an_overflow_limit_that_does_nothing(tmp_path: Path, pem: str) -> None:
+    _github.store(tmp_path, 5, pem)
+
+    def said(**values: str) -> list[str]:
+        report = Report()
+        settings = make_settings(RUNSHED_WINDOWS_OVERFLOW_AFTER="4", **values)
+        make(tmp_path, FakeRunner(), probe_http(), settings).test(report, probe=False)
+        return [t for t in texts(report, Level.WARN) if "overflow_after = " in t]
+    assert said() == ["[windows] overflow_after = 4 does nothing, as [windows] fallback is off: windows jobs wait for "
+                      "this computer however many are queued. Set fallback = true too, or take overflow_after out"]
+    assert said(RUNSHED_WINDOWS_FALLBACK="true") == []
+
+
 def test_the_heartbeats_cost_includes_the_count_of_waiting_jobs(tmp_path: Path) -> None:
     # One more write per repo each heartbeat for a system with an overflow limit: Linux here. Windows' limit does
     # nothing, with its fallback off

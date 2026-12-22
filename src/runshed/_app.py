@@ -442,6 +442,12 @@ class Runshed:
         report.section("Settings")
         report.good(f"serves {', '.join(s.value for s in self.settings.serve)} jobs of {self.repos_from()}")
         report.good(self.fallback_words())
+        for system in self.settings.serve:
+            unused = self.settings.overflow_unused(system)
+            if unused is not None:
+                report.warn(f"[{system}] overflow_after = {unused} does nothing, as [{system}] fallback is off: "
+                            f"{system} jobs wait for this computer however many are queued. Set fallback = true "
+                            "too, or take overflow_after out")
         report.section("GitHub App")
         github = self.github()
         infos = self._test_apps(report, github)

@@ -226,9 +226,15 @@ class Settings:
         """How many of this system's jobs may wait for a free VM before the pick job sends new ones to GitHub's
         runners, or None for no such limit: when the setting is left out (the default), and when the system's
         fallback is off, since its jobs then never go to GitHub's runners."""
-        limit = {System.WINDOWS: self.windows.overflow_after, System.LINUX: self.linux.overflow_after,
-                 System.MACOS: self.macos.overflow_after}[system]
-        return limit if self.fallback(system) else None
+        return self._overflow_set(system) if self.fallback(system) else None
+
+    def overflow_unused(self, system: System) -> int | None:
+        """This system's overflow_after when it does nothing, as its fallback is off; else None."""
+        return None if self.fallback(system) else self._overflow_set(system)
+
+    def _overflow_set(self, system: System) -> int | None:
+        return {System.WINDOWS: self.windows.overflow_after, System.LINUX: self.linux.overflow_after,
+                System.MACOS: self.macos.overflow_after}[system]
 
     def warm(self, system: System) -> int:
         return {System.WINDOWS: self.windows.warm, System.LINUX: self.linux.warm,
