@@ -204,9 +204,10 @@ re-run it on GitHub. To turn either off: [workflows.md](workflows.md#runs-cancel
 
 **"its App may not read pull requests" in the log.** The App was made before runshed asked for Pull requests:
 Read-only, or its installation hasn't accepted the permission yet, so a queued run of a pull request with a merge
-conflict isn't cancelled. Everything else works. `runshed test` says which of the two it is. Add the permission, or
-accept it, and restart ([setup.md](setup.md#a-permission-a-newer-runshed-asks-for)), or set
-`cancel_conflicted_runs = false` under `[service]`.
+conflict isn't cancelled. Everything else works. `runshed test` says which of the two it is, and the line ends with
+GitHub's own answer. Add the permission, or accept it, and restart
+([setup.md](setup.md#a-permission-a-newer-runshed-asks-for)), or set `cancel_conflicted_runs = false` under
+`[service]`. GitHub can take a few minutes to apply a permission after it's accepted.
 
 **"can't find this computer's public address".** No job starts until runshed knows the address to block
 ([isolation.md](isolation.md#your-public-address)): `1.1.1.1` and `checkip.amazonaws.com` didn't answer. Check this

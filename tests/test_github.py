@@ -327,7 +327,13 @@ def test_a_pull_requests_mergeable_state_is_read_and_cached_by_etag(app: _github
 
 def test_an_app_that_may_not_read_pull_requests_is_told_apart_from_other_errors(app: _github.StoredApp) -> None:
     http = github_http().on("GET", r"/pulls/45$", reply(403, {"message": "Resource not accessible by integration"}))
-    with pytest.raises(NoPermission, match="HTTP 403"):
+    with pytest.raises(NoPermission, match="HTTP 403") as refused:
+        gh(http, app).mergeable_state("me/one", 45)
+    assert "GitHub accepts" not in str(refused.value)
+    # GitHub names the permissions that would do in a header, which the error passes on
+    http.on("GET", r"/pulls/45$", reply(403, {"message": "Resource not accessible by integration"},
+                                        {"X-Accepted-GitHub-Permissions": "pull_requests=read"}))
+    with pytest.raises(NoPermission, match=r"integration.* \(GitHub accepts: pull_requests=read\)$"):
         gh(http, app).mergeable_state("me/one", 45)
     for answer in (reply(403, {"message": "API rate limit exceeded for installation ID 7."}),
                    reply(404, {"message": "Not Found"}), reply(500)):

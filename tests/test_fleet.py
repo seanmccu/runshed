@@ -1275,6 +1275,7 @@ def test_an_app_that_may_not_read_pull_requests_skips_only_the_conflict_check_an
     assert len(said) == 1 and said[0].startswith("me/one: its App may not read pull requests, so a queued run of a "
                                                  "pull request with a merge conflict isn't cancelled")
     assert "cancel_conflicted_runs = false" in said[0] and not [t for level, t in h.logs if level == "error"]
+    assert said[0].endswith(". GitHub, GET /repos/me/one/pulls/45: HTTP 403")   # with GitHub's own answer
     assert len(github.made) == 1   # and jobs get their VMs as before
 
 
