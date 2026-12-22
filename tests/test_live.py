@@ -53,6 +53,26 @@ def test_the_workflows_label_and_the_templates_name_are_the_services() -> None:
     assert "inputs.seconds" in github.WORKFLOW_TEXT   # what dispatch's seconds sets
 
 
+def test_a_run_github_has_only_just_started_is_read_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    answers: list[object] = [machines.Stop("gh api -X GET failed: gh: Not Found (HTTP 404)"), {"status": "queued"},
+                             machines.Stop("gh api -X GET failed: gh: Not Found (HTTP 404)"), {"jobs": [{"id": 1}]}]
+
+    def api(path: str) -> object:
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(github, "api", api)
+    monkeypatch.setattr(github.time, "sleep", lambda seconds: None)
+    repo = github.Repo("me/runshed-live-test-1")
+    assert repo.run(5) == {"status": "queued"} and repo.jobs(5) == [{"id": 1}]
+    monkeypatch.setattr(github.time, "monotonic", iter([0.0, 100.0]).__next__)   # still not there after a minute
+    answers.append(machines.Stop("gh api -X GET failed: gh: Not Found (HTTP 404)"))
+    with pytest.raises(machines.Stop, match="Not Found"):
+        repo.run(5)
+
+
 def test_each_run_gets_a_repo_name_of_its_own() -> None:
     name = github.repo_name(datetime(2026, 12, 21, 9, 5), "abcd")
     assert name == "runshed-live-test-20261221-0905-abcd"
