@@ -514,8 +514,8 @@ def _wait_for(what: str, in_use: Callable[[], Sequence[str]], timeout: float) ->
 def sudo_commands(said: str, home: Path, shared: Path) -> list[str]:
     """The sudo commands in what setup printed for the softnet in home, a machine's, for the shared one instead: its
     path there is a link in a folder the run deletes."""
-    return [line.strip().replace(str(home / "macos"), str(shared / "macos")) for line in said.splitlines()
-            if line.strip().startswith("sudo ")]
+    found = re.findall(r"^(?:FAIL)?\s*(sudo .+)$", said, re.MULTILINE)   # setup marks each line of an error
+    return [str(command).strip().replace(str(home / "macos"), str(shared / "macos")) for command in found]
 
 
 def prepare_macos(world: World) -> None:

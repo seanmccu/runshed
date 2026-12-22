@@ -80,7 +80,8 @@ def test_a_run_waits_for_the_macos_vms_that_run() -> None:
 def test_the_sudo_commands_name_the_shared_softnet_not_a_machines_link(tmp_path: Path) -> None:
     home, shared = tmp_path / "prepare-1" / "mac", tmp_path / "shared"
     softnet = home / "macos" / "softnet-1.0" / "softnet"
-    said = "FAIL softnet must be owned by root. Run these:\n  " + "\n  ".join(_macos.setuid_commands(softnet))
+    said = "FAIL softnet must be owned by root. Run these:\nFAIL   " + "\nFAIL   ".join(
+        _macos.setuid_commands(softnet))
     commands = machines.sudo_commands(said, home, shared)
     assert [command.split()[1] for command in commands] == ["chown", "chmod"]
     assert all(str(shared / "macos" / "softnet-1.0" / "softnet") in command for command in commands)
