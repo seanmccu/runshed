@@ -236,10 +236,23 @@ class Repo:
                                      "count": json.dumps(list(range(1, count + 1)))})
 
     def run(self, run_id: int) -> dict[str, Any]:
-        return dict(api(f"/repos/{self.full_name}/actions/runs/{run_id}"))
+        return dict(self._of_run(f"/repos/{self.full_name}/actions/runs/{run_id}"))
 
     def jobs(self, run_id: int) -> list[dict[str, Any]]:
-        return list(api(f"/repos/{self.full_name}/actions/runs/{run_id}/jobs?per_page=100").get("jobs", []))
+        return list(self._of_run(f"/repos/{self.full_name}/actions/runs/{run_id}/jobs?per_page=100").get("jobs", []))
+
+    @staticmethod
+    def _of_run(path: str, patience: float = 60) -> Any:
+        """What GitHub says at a run's path. It can answer 404 for a run it has only just started, for some seconds:
+        a failed read is tried again for up to patience seconds before it stops the scenario."""
+        deadline = time.monotonic() + patience
+        while True:
+            try:
+                return api(path)
+            except Stop:
+                if time.monotonic() > deadline:
+                    raise
+                time.sleep(5)
 
     def wait(self, run_id: int, timeout: float = 1800) -> dict[str, Any]:
         """The run once it's completed, or as it is after timeout seconds."""

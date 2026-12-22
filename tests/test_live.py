@@ -150,6 +150,26 @@ def test_the_conflict_scenario_knows_the_services_line_for_a_missing_permission(
     assert 'f"run {max(newer, key=lambda r: r.run_number).run_id} is newer"' in source
 
 
+def test_a_run_github_has_only_just_started_is_read_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    answers: list[object] = [machines.Stop("gh api -X GET failed: gh: Not Found (HTTP 404)"), {"status": "queued"},
+                             machines.Stop("gh api -X GET failed: gh: Not Found (HTTP 404)"), {"jobs": [{"id": 1}]}]
+
+    def api(path: str) -> object:
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(github, "api", api)
+    monkeypatch.setattr(github.time, "sleep", lambda seconds: None)
+    repo = github.Repo("me/runshed-live-test-1")
+    assert repo.run(5) == {"status": "queued"} and repo.jobs(5) == [{"id": 1}]
+    monkeypatch.setattr(github.time, "monotonic", iter([0.0, 100.0]).__next__)   # still not there after a minute
+    answers.append(machines.Stop("gh api -X GET failed: gh: Not Found (HTTP 404)"))
+    with pytest.raises(machines.Stop, match="Not Found"):
+        repo.run(5)
+
+
 def test_each_run_gets_a_repo_name_of_its_own() -> None:
     name = github.repo_name(datetime(2026, 12, 21, 9, 5), "abcd")
     assert name == "runshed-live-test-20261221-0905-abcd"
