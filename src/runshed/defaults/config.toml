@@ -36,6 +36,12 @@ poll_seconds = 15
 heartbeat_seconds = 60
 # A job still running after this many minutes has its VM deleted. Apply with runshed restart.
 job_timeout_minutes = 120
+# A job still waiting for a runner after this many minutes has its run cancelled, so CI fails sooner. GitHub
+# cancels one after 1440 (24 hours) whatever this says, so 1440 changes nothing: lower it for CI that fails sooner,
+# above your longest normal wait (one slow Windows job can hold the next for job_timeout_minutes). Only for this
+# computer's systems whose fallback is off, and only while it runs: a job's wait counts from when the service started
+# serving, so jobs left from while it was off run when it comes back. Apply with runshed restart.
+queue_timeout_minutes = 1440
 # A runner that hasn't been given a job after this many minutes (the job was cancelled, or taken by another
 # runner) has its VM deleted. Apply with runshed restart.
 idle_minutes = 10

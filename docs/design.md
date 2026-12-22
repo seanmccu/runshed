@@ -235,7 +235,8 @@ GitHub's paid runners, yet with the fallback on every workflow run starts with t
 runner, and every job of a machine that's off runs on GitHub's runners: a served repo never stopped paying. With the
 fallback off, a job's `runs-on` is plainly `[self-hosted, runshed-<system>]`, with no pick job, and the repo uses no
 Actions minutes. A job then waits while every machine serving its system is off (GitHub cancels it after 24 hours),
-and nothing on the PR says so: a check that sits queued is the sign.
+and nothing on the PR says so: a check that sits queued is the sign. A machine that is on can cancel the run of a job
+that has waited too long ([below](#a-job-that-waited-too-long)).
 
 - **`repo add` and `repo check` follow each system's setting:** a plain `runs-on` where the fallback is off, the pick
   job where it's on. `repo add` prints a plain `runs-on` only for a system the computer it runs on serves, since a
@@ -268,6 +269,36 @@ queued run for good, before it starts a VM for it (`Fleet._drop`):
 - **Never a run the stranded rescue is moving.** That one is about to run again on GitHub's runners.
 - **Two computers** may cancel the same run. GitHub answers the second with "already cancelled", which is fine.
 - **The whole run.** GitHub has no call that cancels one job, so a run's other jobs stop with it, as in the rescue.
+
+### A job that waited too long
+
+Decided 2026-12-21 (#138). With the fallback off, a job waits for its computer, and GitHub cancels it only after 24
+hours: `timeout-minutes` counts the time a job runs, not the time it waits, and GitHub has no setting for a shorter
+wait. `[service] queue_timeout_minutes` has the service cancel the run of a job that has waited longer for a runner.
+
+- **Each computer's own setting, enforced only for the systems it serves.** Nothing is written to the repos. A PC
+  serving Windows and Linux leaves a macOS job alone while the Mac is off. Computers serving one system should have
+  the same value: where they differ, the shorter limit wins, since whichever sees the job past its limit first
+  cancels it.
+- **Any job past the limit counts, whatever it waits for:** behind a busy computer, or on one that can't run jobs.
+  Whoever waits on CI doesn't care which, "busy" and "broken" blur at the edges, and the time a job has waited is a
+  plain fact from GitHub. In a long backlog this cancels jobs as they reach the front, since the oldest job gets the
+  next VM: the fix is a limit above the usual wait, or more VMs, and the log line says which.
+- **Only for a system whose fallback is off.** With it on, the jobs of a computer that's off are moved by the
+  stranded rescue: cancelling there would undo what the user pays for, and one run could be both moved and
+  cancelled. A computer reads the fallback from its own settings.
+- **A computer coming back runs what's queued.** A job's wait counts from when it was queued, or from when this
+  service started serving or the Mac woke, whichever is later. Cancelling a night's checks the moment one computer
+  is turned on would be worse than waiting. It follows that the setting never shortens the wait for a computer that
+  is off, and the docs say so plainly.
+- **1440 minutes by default, GitHub's own 24 hours,** in a range of 1 to 1440 with no special value. `0` could read
+  as "at once" as easily as "never". At 1440 the default changes nothing: GitHub cancels the job then anyway, and
+  cancelling a run that is already cancelled is fine. A lower default was rejected: one slow Windows job can hold the
+  next for `job_timeout_minutes` (120), so 60 would cancel healthy runs behind it.
+- **The reason is in the service log only:** which job, how long it waited, and why (all VMs busy, or the system
+  can't run jobs here). `runshed status` doesn't list cancelled runs, which would change the public interface for a
+  list lost on restart. There is no note on the PR: the App would need Pull requests: write, and a repo with the
+  fallback off has no pick job to write one.
 
 ## Several computers serving one system
 

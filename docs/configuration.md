@@ -40,6 +40,7 @@ setting that says what it does and what to run after a change.
 | `[service] poll_seconds` | 15 | how often it looks for queued jobs |
 | `[service] heartbeat_seconds` | 60 | how often it writes the heartbeat ([below](#the-heartbeats-pace)) |
 | `[service] job_timeout_minutes` | 120 | a longer job's VM is deleted |
+| `[service] queue_timeout_minutes` | 1440 | a job that has waited longer for a runner has its run cancelled, where the fallback is off; 1440 is GitHub's own limit, so it changes nothing until lowered ([workflows.md](workflows.md#when-your-machine-is-off)) |
 | `[service] idle_minutes` | 10 | a runner without a job for this long is deleted |
 | `[service] languages` | python, node, go, java, dotnet, rust | the languages jobs set up; Linux jobs get their sites allowed ([languages.md](languages.md)) |
 | `[languages.<name>] sites` | each language's (the defaults) | where a language's setup action and packages come from |
