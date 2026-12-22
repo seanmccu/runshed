@@ -42,6 +42,8 @@ setting that says what it does and what to run after a change.
 | `[service] job_timeout_minutes` | 120 | a longer job's VM is deleted |
 | `[service] idle_minutes` | 10 | a runner without a job for this long is deleted |
 | `[service] languages` | python, node, go, java, dotnet, rust | the languages jobs set up; Linux jobs get their sites allowed ([languages.md](languages.md)) |
+| `[service] cancel_obsolete_runs` | true | a queued run is cancelled when a newer run of the same workflow is queued for the same pull request or branch; never on the default branch, and never a scheduled or manually started run |
+| `[service] cancel_conflicted_runs` | true | a queued run of a pull request with a merge conflict is cancelled; needs the App's Pull requests: Read-only permission, and is skipped without it |
 | `[languages.<name>] sites` | each language's (the defaults) | where a language's setup action and packages come from |
 | `[windows]`, `[linux]`, `[macos] fallback` | false | while this computer is off, the system's jobs wait for it; `true`: they go to GitHub's runners, through the pick job ([workflows.md](workflows.md#the-fallback-to-githubs-runners)) |
 | `[windows] warm` | 0 | 1 keeps the sandbox started before a job comes (a few seconds faster; holds its memory) |
