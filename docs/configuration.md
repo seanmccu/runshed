@@ -47,6 +47,7 @@ setting that says what it does and what to run after a change.
 | `[service] cancel_conflicted_runs` | true | a queued run of a pull request with a merge conflict is cancelled; needs the App's Pull requests: Read-only permission, and is skipped without it ([workflows.md](workflows.md#runs-cancelled-before-they-start)) |
 | `[languages.<name>] sites` | each language's (the defaults) | where a language's setup action and packages come from |
 | `[windows]`, `[linux]`, `[macos] fallback` | false | while this computer is off, the system's jobs wait for it; `true`: they go to GitHub's runners, through the pick job ([workflows.md](workflows.md#the-fallback-to-githubs-runners)) |
+| `[windows]`, `[linux]`, `[macos] overflow_after` | none | only with the system's `fallback` on: once more than this many of its jobs wait for a free VM on this computer, new ones go to GitHub's runners, until no more than this many wait. Left out, they wait however many are queued. About four times the system's VMs is a place to start: 8 for Linux with `max = 2`, 4 for a system with one VM ([workflows.md](workflows.md#when-your-machine-is-too-far-behind)) |
 | `[windows] warm` | 0 | 1 keeps the sandbox started before a job comes (a few seconds faster; holds its memory) |
 | `[windows] memory_mb` | 4096 | memory per sandbox |
 | `[windows] dns` | 1.1.1.1, 8.8.8.8 | the DNS servers jobs use |
@@ -62,7 +63,8 @@ setting that says what it does and what to run after a change.
 
 Each heartbeat is a call per repo and system, and the App's limit of 5,000 calls an hour (each App's, for an
 organization's repos) is shared by all your machines: at 60 seconds, 4 repos and 2 systems take about 480 an hour;
-20 repos, 2,400. The pick job reads it: a heartbeat 3 times as old counts as off, so after a crash or a lost
+20 repos, 2,400. A system with `overflow_after` set and its fallback on takes one more call per repo each heartbeat,
+for its count of waiting jobs. The pick job reads it: a heartbeat 3 times as old counts as off, so after a crash or a lost
 network, the jobs of a system whose fallback is on go to GitHub's runners within 3 heartbeats. A slower heartbeat makes
 fewer calls and notices a crash later: at 120 seconds, the limit fits about 50 repos.
 

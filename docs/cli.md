@@ -64,7 +64,8 @@ runshed config                  # the settings it reads, checked, as config.toml
 - **`repo add`** prints those `runs-on` lines, and the pick job only for a system whose `fallback` is on. A job for a
   system this computer doesn't serve, with its `fallback` off, is left for the computer that serves it: run
   `repo add` there. It takes `--path` too. More: [workflows.md](workflows.md).
-- **`config`** has `--json`: the same, with `files` (the defaults and your `config.toml`).
+- **`config`** has `--json`: the same, with `files` (the defaults and your `config.toml`). A setting with no default
+  (`overflow_after`) is listed only when it's set.
 
 ## For scripts
 

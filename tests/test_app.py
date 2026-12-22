@@ -118,6 +118,28 @@ def test_shared_settings_that_differ_are_warned_about() -> None:
                                            "[service] heartbeat_seconds makes it 90")
 
 
+def test_shared_settings_include_the_overflow_limit() -> None:
+    settings = make_settings(RUNSHED_SERVICE_SYSTEMS="windows linux", RUNSHED_LINUX_FALLBACK="true",
+                             RUNSHED_LINUX_OVERFLOW_AFTER="8", RUNSHED_WINDOWS_OVERFLOW_AFTER="4")
+    same, report = Variables({"RUNSHED_WINDOWS_FALLBACK": "false", "RUNSHED_LINUX_OVERFLOW_AFTER": "8"}), Report()
+    _repos.check_shared_settings(report, same, settings, "me/one")   # type: ignore[arg-type]
+    assert report.lines == []   # Windows' limit does nothing with its fallback off: no variable is right for it
+    for have, said in (("4", "4"), (None, "unset")):   # another computer has another limit, or none
+        other = Variables({"RUNSHED_WINDOWS_FALLBACK": "false"} | ({"RUNSHED_LINUX_OVERFLOW_AFTER": have} if have
+                                                                   else {}))
+        report = Report()
+        _repos.check_shared_settings(report, other, settings, "me/one")   # type: ignore[arg-type]
+        assert [line.level for line in report.lines] == [Level.WARN]
+        assert report.lines[0].text.startswith(f"me/one: RUNSHED_LINUX_OVERFLOW_AFTER is {said}, but this "
+                                               "computer's [linux] overflow_after makes it 8: another computer")
+        assert report.lines[0].text.endswith("need the same fallback, overflow_after and heartbeat_seconds")
+    # This computer has none, and the repo still has another's
+    left, report = Variables({"RUNSHED_WINDOWS_FALLBACK": "false", "RUNSHED_WINDOWS_OVERFLOW_AFTER": "4"}), Report()
+    _repos.check_shared_settings(report, left, make_settings(), "me/one")   # type: ignore[arg-type]
+    assert report.lines[0].text.startswith("me/one: RUNSHED_WINDOWS_OVERFLOW_AFTER is 4, but this computer's "
+                                           "[windows] overflow_after makes it unset")
+
+
 def test_host_name() -> None:
     assert host_name("My-PC") == "my-pc"
     assert host_name("My-MacBook-Air.local") == "my-macbook-air"
@@ -1555,6 +1577,20 @@ def test_test_says_what_the_heartbeat_costs(tmp_path: Path, repos: int, every: s
     writes = round(3600 / int(every) * repos * 2)
     assert [t for t in texts(report, level) if t.startswith(f"the heartbeat: about {writes} writes an hour")]
     assert settings.stale_seconds == int(every) * 3
+
+
+def test_the_heartbeats_cost_includes_the_count_of_waiting_jobs(tmp_path: Path) -> None:
+    # One more write per repo each heartbeat for a system with an overflow limit: Linux here. Windows' limit does
+    # nothing, with its fallback off
+    settings = make_settings(RUNSHED_SERVICE_SYSTEMS="windows linux", RUNSHED_LINUX_FALLBACK="true",
+                             RUNSHED_LINUX_OVERFLOW_AFTER="8", RUNSHED_WINDOWS_OVERFLOW_AFTER="4")
+    report = Report()
+    make(tmp_path, settings=settings)._check_heartbeat_cost(report, 4)
+    assert texts(report, Level.OK) == ["the heartbeat: about 720 writes an hour (4 repos, 2 systems, 1 with its "
+                                       "count of waiting jobs, every 60 s), of the App's 5000 calls an hour"]
+    report = Report()
+    make(tmp_path, settings=settings)._check_heartbeat_cost(report, 15)   # 1,800 without the count: under half
+    assert [t for t in texts(report, Level.WARN) if t.startswith("the heartbeat: about 2700 writes an hour")]
 
 
 def run_languages(tmp_path: Path, pem: str, jobs: list[dict[str, Any]], state: str = "completed"

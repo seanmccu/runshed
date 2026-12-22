@@ -45,8 +45,8 @@ def test_system_names() -> None:
 
 
 def every_name(names: Names) -> set[str]:
-    return {*(f(s) for s in System for f in (names.label, names.seen, names.stale, names.fallback)),
-            names.linux_template + ":", names.linux_build}
+    variables = (names.seen, names.stale, names.fallback, names.overflow_after, names.waiting)
+    return {*(f(s) for s in System for f in (names.label, *variables)), names.linux_template + ":", names.linux_build}
 
 
 def test_a_test_name_gives_a_service_names_no_other_service_has() -> None:
@@ -54,6 +54,8 @@ def test_a_test_name_gives_a_service_names_no_other_service_has() -> None:
     assert live.label(System.LINUX) == "runshed-live-linux"
     assert (live.seen(System.MACOS), live.stale(System.LINUX), live.fallback(System.WINDOWS)) == (
         "RUNSHED_LIVE_MACOS_SEEN", "RUNSHED_LIVE_LINUX_STALE_SECONDS", "RUNSHED_LIVE_WINDOWS_FALLBACK")
+    assert (live.overflow_after(System.LINUX), live.waiting(System.LINUX)) == (
+        "RUNSHED_LIVE_LINUX_OVERFLOW_AFTER", "RUNSHED_LIVE_LINUX_WAITING")
     assert (live.linux_template, live.linux_build) == ("runshed-live-linux", "runshed-live-build-")
     # none is another's, nor starts with another's (a template and a build sandbox are found by their start)
     for a, b in ((Names(), live), (live, Names()), (live, Names("live2")), (Names("live2"), live)):
@@ -160,6 +162,40 @@ def test_fallback_is_off_by_default_and_can_be_turned_on_for_a_system() -> None:
     assert settings.names.fallback(System.LINUX) == "RUNSHED_LINUX_FALLBACK"
     with pytest.raises(SettingsError, match="macos.fallback must be true or false, not 'no'"):
         make_settings(RUNSHED_MACOS_FALLBACK="no")
+
+
+def test_overflow_after_has_no_default_and_only_counts_with_the_fallback_on(tmp_path: Path) -> None:
+    unset = make_settings(RUNSHED_SERVICE_SYSTEMS="windows linux", RUNSHED_LINUX_FALLBACK="true")
+    assert all(unset.overflow_after(s) is None for s in System)
+    assert "overflow_after" not in tables(unset)["linux"]   # as in the defaults: no line for it
+    path = config(tmp_path, "[linux]\nfallback = true\noverflow_after = 8\n\n[windows]\noverflow_after = 4\n")
+    s = load_settings(path, tmp_path, platform="win32", environ={})
+    assert s.overflow_after(System.LINUX) == 8
+    # Read and checked, but it does nothing while the system's fallback is off
+    assert s.windows.overflow_after == 4 and s.overflow_after(System.WINDOWS) is None
+    assert (tables(s)["linux"]["overflow_after"], tables(s)["windows"]["overflow_after"]) == (8, 4)
+    assert make_settings(platform="darwin", RUNSHED_MACOS_FALLBACK="true",
+                         RUNSHED_MACOS_OVERFLOW_AFTER="1").overflow_after(System.MACOS) == 1
+    assert s.names.overflow_after(System.LINUX) == "RUNSHED_LINUX_OVERFLOW_AFTER"
+    assert s.names.waiting(System.LINUX) == "RUNSHED_LINUX_WAITING"
+    for wrong in ("0", "-1", "many", "1.5"):
+        with pytest.raises(SettingsError, match="RUNSHED_LINUX_OVERFLOW_AFTER must be a whole number of at least 1"):
+            make_settings(RUNSHED_LINUX_OVERFLOW_AFTER=wrong)
+    with pytest.raises(SettingsError, match="windows.overflow_after must be a whole number of at least 1"):
+        load_settings(config(tmp_path, "[windows]\noverflow_after = true\n"), tmp_path, platform="win32", environ={})
+    empty = load_settings(config(tmp_path, '[linux]\nfallback = true\noverflow_after = ""\n'), tmp_path,
+                          platform="win32", environ={})
+    assert empty.overflow_after(System.LINUX) is None   # "" leaves an optional setting empty
+
+
+def test_the_defaults_show_overflow_after_as_a_comment_below_each_systems_fallback() -> None:
+    lines = DEFAULTS.read_text(encoding="utf-8").splitlines()
+    examples = [i for i, line in enumerate(lines) if line.startswith("# overflow_after = ")]
+    assert len(examples) == len(System)
+    for i in examples:
+        above = next(j for j in range(i, 0, -1) if not lines[j].startswith("#"))
+        assert lines[above] == "fallback = false" and "only with fallback = true" in lines[above + 1]
+        assert "Apply with" in " ".join(lines[above + 1:i])
 
 
 def test_both_checks_that_cancel_pointless_runs_are_on_by_default_and_each_turns_off_alone() -> None:

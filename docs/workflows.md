@@ -1,7 +1,8 @@
 # Workflows
 
 How a repo's workflows send their jobs to your machines, what happens while your machines are off, which queued runs
-runshed cancels, the fallback to GitHub's runners and its pick job, and which secrets a served repo may have.
+runshed cancels, the fallback to GitHub's runners with its pick job and overflow, and which secrets a served repo may
+have.
 
 ## Running a repo's jobs here
 
@@ -115,7 +116,7 @@ jobs:
 | | |
 |---|---|
 | **Outputs** | `linux`, `windows` and `macos`: the `runs-on` of each system's jobs, as JSON. `[self-hosted, runshed-<system>]` while your machine serves it, else GitHub's runner |
-| **Inputs** | `vars`: the repo's variables, `toJSON(vars)`, which hold runshed's heartbeat, fallback and stale limit. `linux-hosted`, `windows-hosted` and `macos-hosted`: GitHub's runner to fall back to (default `ubuntu-latest`, `windows-latest`, `macos-latest`) |
+| **Inputs** | `vars`: the repo's variables, `toJSON(vars)`, which hold runshed's heartbeat, fallback and stale limit, and for [overflow](#when-your-machine-is-too-far-behind) its limit and the count of waiting jobs. `linux-hosted`, `windows-hosted` and `macos-hosted`: GitHub's runner to fall back to (default `ubuntu-latest`, `windows-latest`, `macos-latest`) |
 
 While a system's heartbeat is older than 3 heartbeats, the pick job sends its jobs to GitHub's runners. On a pull
 request, it keeps one comment saying which systems ran on GitHub's runners or waited, and why, and edits it when
@@ -128,6 +129,34 @@ service: it cancels the run and runs all of it again, and the pick job sends the
 A repo that calls the pick job keeps working with the fallback off: the pick job then sends the jobs to runshed's
 runners too, and says on the pull request when they wait for a machine that's off. Only a system that no machine has
 ever served in that repo still goes to GitHub's runners.
+
+### When your machine is too far behind
+
+A machine that is on gets every job of its system, however many already wait for it. To send a system's jobs to
+GitHub's runners (paid minutes) once too many wait, set `overflow_after` beside its `fallback = true`, and run
+`runshed restart`:
+
+```toml
+[linux]
+fallback = true
+overflow_after = 8
+```
+
+Once more than that many of the system's jobs wait for a free VM on the machine, across the repos it serves, the pick
+job sends the system's new jobs to GitHub's runners, until no more than that many wait. Jobs already queued stay where
+they are. About four times the system's VMs is a place to start (8 for Linux with `max = 2`, 4 for a system with one
+VM): a job then waits about four jobs' lengths before paid minutes start. The setting has no default: left out, jobs
+wait for the machine however many are queued. With `fallback = false` it does nothing.
+
+The service writes the limit to each repo it serves as `RUNSHED_<SYSTEM>_OVERFLOW_AFTER`, and beside each heartbeat
+`RUNSHED_<SYSTEM>_WAITING`, how many jobs wait: so the pick job's count is up to a heartbeat old. It deletes both when
+the setting is taken out or the fallback turned off. The pick job says an overflow where it says any fallback, in the
+pull request's comment and the run's summary: "the local runner is too far behind".
+
+**Move the pin first.** A workflow pins the pick workflow to a commit, and a commit from before overflow ignores both
+variables, so its jobs keep going to your machine. In each workflow, change the commit in
+`uses: seanmccu/runshed/.github/workflows/pick.yml@<commit>` to one that has overflow: a release after 0.4.0. Nothing
+else in the workflow changes: the pick job's inputs and outputs are the same.
 
 ## Stopping for good
 

@@ -145,7 +145,8 @@ What `init` does on each system, and how to run runshed in a VM or a container:
 4. **The fallback, if you turn it on.** With `fallback = true` for a system, each workflow starts with a pick job on
    GitHub's `ubuntu-slim` runner (`.github/workflows/pick.yml`, about $0.002 a run). A job can't move once it's
    queued, so it decides first: while the heartbeat is under 3 minutes old, the system's jobs go to your machine;
-   older, to GitHub's runner. A job left waiting 5 minutes for a machine that went quiet is moved by another machine's service:
+   older, to GitHub's runner. With `overflow_after` set too, they also go there while more than that many jobs wait
+   for a free VM on your machine. A job left waiting 5 minutes for a machine that went quiet is moved by another machine's service:
    it cancels the run and runs all of it again, and the pick job sends the job to GitHub's runner. On a pull request,
    the pick job keeps one comment saying which systems ran on GitHub's runners (paid minutes), and edits it when
    they're back.

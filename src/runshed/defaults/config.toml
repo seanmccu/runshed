@@ -29,9 +29,10 @@ systems = []
 # Seconds between looks for queued jobs. Apply with runshed restart.
 poll_seconds = 15
 # Seconds between heartbeats: each is a write to every served repo, for each system, which the App's limit of 5,000
-# calls an hour counts (about 25 repos at 60). The pick job reads it: a heartbeat 3 times this old counts as off, so
-# after a crash a system's jobs go to GitHub's runners within 3 heartbeats when its fallback is on; runshed stop and
-# a Mac going to sleep say so at once whatever this is.
+# calls an hour counts (about 25 repos at 60); a system with overflow_after set and its fallback on takes one more.
+# The pick job reads it: a heartbeat 3 times this old counts as off, so after a crash a system's jobs go to GitHub's
+# runners within 3 heartbeats when its fallback is on; runshed stop and a Mac going to sleep say so at once whatever
+# this is.
 # runshed writes RUNSHED_<SYSTEM>_STALE_SECONDS to each repo it serves when this isn't 60. Apply with runshed restart.
 heartbeat_seconds = 60
 # A job still running after this many minutes has its VM deleted. Apply with runshed restart.
@@ -122,6 +123,14 @@ max = 2
 # paid minutes, through the pick job (runshed repo add prints it). runshed writes RUNSHED_LINUX_FALLBACK to each repo
 # it serves. Apply with runshed restart.
 fallback = false
+# Overflow, only with fallback = true: once more than this many Linux jobs wait for a free sandbox here, across the
+# repos this computer serves, the pick job sends new Linux jobs to GitHub's runners (paid minutes), until no more than
+# this many wait. A whole number from 1 up, with no default: left out, as here, jobs wait for this computer however
+# many are queued. About four times max is a place to start (8 with max = 2): a job then waits about four jobs'
+# lengths before paid minutes start. runshed writes it to each repo it serves as RUNSHED_LINUX_OVERFLOW_AFTER, and the
+# count as RUNSHED_LINUX_WAITING beside each heartbeat. Computers serving Linux jobs need the same value. Apply with
+# runshed restart.
+# overflow_after = 8
 # Sandboxes kept started before a job is queued (a new one takes about 5 seconds). Apply with runshed restart.
 warm = 0
 # The most memory a sandbox may use, in MB (it takes what it needs up to this), and its CPUs. GitHub's Linux runner
@@ -172,6 +181,14 @@ max = 1
 # paid minutes, through the pick job (runshed repo add prints it). runshed writes RUNSHED_MACOS_FALLBACK to each repo
 # it serves. Apply with runshed restart.
 fallback = false
+# Overflow, only with fallback = true: once more than this many macOS jobs wait for a free VM here, across the repos
+# this computer serves, the pick job sends new macOS jobs to GitHub's runners (paid minutes), until no more than this
+# many wait. A whole number from 1 up, with no default: left out, as here, jobs wait for this computer however many
+# are queued. About four times max is a place to start (4 with max = 1): a job then waits about four jobs' lengths
+# before paid minutes start. runshed writes it to each repo it serves as RUNSHED_MACOS_OVERFLOW_AFTER, and the count
+# as RUNSHED_MACOS_WAITING beside each heartbeat. Computers serving macOS jobs need the same value. Apply with runshed
+# restart.
+# overflow_after = 4
 # VMs kept started before a job is queued (one boots in about 30 seconds; a warm one holds its memory). Apply with
 # runshed restart.
 warm = 0
@@ -210,6 +227,14 @@ sha256 = "8469759f9cdfaaba52a150b629877985129308461702bc074c3ad7727837db82"
 # paid minutes, through the pick job (runshed repo add prints it). runshed writes RUNSHED_WINDOWS_FALLBACK to each repo
 # it serves. Apply with runshed restart.
 fallback = false
+# Overflow, only with fallback = true: once more than this many Windows jobs wait for a free sandbox here, across the
+# repos this computer serves, the pick job sends new Windows jobs to GitHub's runners (paid minutes), until no more
+# than this many wait. A whole number from 1 up, with no default: left out, as here, jobs wait for this computer
+# however many are queued. About four times its one sandbox is a place to start (4): a job then waits about four jobs'
+# lengths before paid minutes start. runshed writes it to each repo it serves as RUNSHED_WINDOWS_OVERFLOW_AFTER, and
+# the count as RUNSHED_WINDOWS_WAITING beside each heartbeat. Computers serving Windows jobs need the same value.
+# Apply with runshed restart.
+# overflow_after = 4
 # Windows Sandbox runs one sandbox at a time, so Windows jobs run one after another. 1 keeps that sandbox started
 # before a job is queued (a job starts a few seconds sooner; it holds the memory, and you can't open Windows Sandbox
 # yourself meanwhile). Apply with runshed restart.

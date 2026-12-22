@@ -7,6 +7,11 @@
 # machine's [<system>] fallback setting; an organization variable works too), a stale heartbeat still sends the jobs
 # to [self-hosted, runshed-<system>], where they wait for the machine. Only for a system the repo has a heartbeat for:
 # one no machine has served goes to GitHub's runner, as its jobs would otherwise wait forever.
+# Overflow: a machine that is on can be too far behind. For a system whose fallback is on and whose [<system>]
+# overflow_after is set, runshed writes that limit to the repo as RUNSHED_<SYSTEM>_OVERFLOW_AFTER, and beside each
+# heartbeat RUNSHED_<SYSTEM>_WAITING: how many of the system's jobs the machine has no free VM for. With a fresh
+# heartbeat, the system's jobs go to GitHub's runner while that count is above the limit. Either variable missing or
+# not a number: no overflow. The fallback off: never.
 #
 # When a system the repo is set up for (it has the system's heartbeat variable) falls back to GitHub's runner, which
 # costs paid minutes, or waits for a machine that's off, the pick job says so: in a comment on the pull request, one
@@ -30,7 +35,7 @@ on:
   workflow_call:
     inputs:
       vars:
-        description: "The calling repo's variables, toJSON(vars): runshed's heartbeat, fallback and stale limit"
+        description: "The calling repo's variables, toJSON(vars): runshed's heartbeat, fallback, stale limit, overflow"
         type: string
         required: true
       linux-hosted:
@@ -81,6 +86,12 @@ jobs:
           LINUX_STALE: ${{ fromJSON(inputs.vars).RUNSHED_LINUX_STALE_SECONDS }}
           WINDOWS_STALE: ${{ fromJSON(inputs.vars).RUNSHED_WINDOWS_STALE_SECONDS }}
           MACOS_STALE: ${{ fromJSON(inputs.vars).RUNSHED_MACOS_STALE_SECONDS }}
+          LINUX_WAITING: ${{ fromJSON(inputs.vars).RUNSHED_LINUX_WAITING }}
+          WINDOWS_WAITING: ${{ fromJSON(inputs.vars).RUNSHED_WINDOWS_WAITING }}
+          MACOS_WAITING: ${{ fromJSON(inputs.vars).RUNSHED_MACOS_WAITING }}
+          LINUX_OVERFLOW: ${{ fromJSON(inputs.vars).RUNSHED_LINUX_OVERFLOW_AFTER }}
+          WINDOWS_OVERFLOW: ${{ fromJSON(inputs.vars).RUNSHED_WINDOWS_OVERFLOW_AFTER }}
+          MACOS_OVERFLOW: ${{ fromJSON(inputs.vars).RUNSHED_MACOS_OVERFLOW_AFTER }}
           LINUX_HOSTED: ${{ inputs.linux-hosted }}
           WINDOWS_HOSTED: ${{ inputs.windows-hosted }}
           MACOS_HOSTED: ${{ inputs.macos-hosted }}
@@ -95,6 +106,7 @@ jobs:
           now=$(date +%s)
           rows=""     # a table row for each system the repo is set up for
           fell=0      # how many of those went to GitHub's runners
+          behind=0    # how many of the fallen went there because their machine is on, but too far behind
           waited=0    # how many wait for a machine that's off, since their fallback is off
           age() {     # seconds, in words
             local s=$1
@@ -104,16 +116,23 @@ jobs:
             else echo "$(( s / 86400 )) days"; fi
           }
           pick() {  # system, its heartbeat ("" when the repo has none), GitHub's runner, its fallback setting, its
-                    # stale limit ("" for the default)
-            local system=$1 seen=$2 hosted=$3 fallback=$4 stale=$STALE why
+                    # stale limit ("" for the default), how many of its jobs wait for a free VM and its overflow
+                    # limit ("" for either: no overflow)
+            local system=$1 seen=$2 hosted=$3 fallback=$4 stale=$STALE waiting=$6 limit=$7 why
             [[ "$5" =~ ^[1-9][0-9]*$ ]] && stale=$5
             if [[ "$seen" =~ ^[0-9]+$ ]] && (( now - seen < stale && seen <= now + 60 )); then
-              echo "$system=[\"self-hosted\",\"runshed-$system\"]" >> "$GITHUB_OUTPUT"
-              echo "$system: local runner (heartbeat $(( now - seen )) s ago)"
-              rows+="| $system | local runner | heartbeat $(age $(( now > seen ? now - seen : 0 ))) old |"$'\n'
-              return 0
-            fi
-            if [[ -z "$seen" ]]; then
+              # Overflow: the machine is on, but more jobs wait for a free VM there than its limit. Only numbers
+              # count, and only with the fallback on: 0 waiting, or no limit, is never over it
+              if [[ "$fallback" == false || ! "$waiting" =~ ^[1-9][0-9]*$ || ! "$limit" =~ ^[1-9][0-9]*$ ]] ||
+                 (( waiting <= limit )); then
+                echo "$system=[\"self-hosted\",\"runshed-$system\"]" >> "$GITHUB_OUTPUT"
+                echo "$system: local runner (heartbeat $(( now - seen )) s ago)"
+                rows+="| $system | local runner | heartbeat $(age $(( now > seen ? now - seen : 0 ))) old |"$'\n'
+                return 0
+              fi
+              why="the local runner is too far behind: $waiting jobs wait for a free VM (its overflow_after is $limit)"
+              behind=$(( behind + 1 ))
+            elif [[ -z "$seen" ]]; then
               why="no local runner serves this repo"
             elif [[ "$seen" == 0 ]]; then
               why="the local runner was stopped (runshed stop, or a Mac going to sleep)"
@@ -139,14 +158,21 @@ jobs:
             fi
             return 0
           }
-          pick linux "$LINUX_SEEN" "$LINUX_HOSTED" "$LINUX_FALLBACK" "$LINUX_STALE"
-          pick windows "$WINDOWS_SEEN" "$WINDOWS_HOSTED" "$WINDOWS_FALLBACK" "$WINDOWS_STALE"
-          pick macos "$MACOS_SEEN" "$MACOS_HOSTED" "$MACOS_FALLBACK" "$MACOS_STALE"
+          pick linux "$LINUX_SEEN" "$LINUX_HOSTED" "$LINUX_FALLBACK" "$LINUX_STALE" "$LINUX_WAITING" \
+               "$LINUX_OVERFLOW"
+          pick windows "$WINDOWS_SEEN" "$WINDOWS_HOSTED" "$WINDOWS_FALLBACK" "$WINDOWS_STALE" "$WINDOWS_WAITING" \
+               "$WINDOWS_OVERFLOW"
+          pick macos "$MACOS_SEEN" "$MACOS_HOSTED" "$MACOS_FALLBACK" "$MACOS_STALE" "$MACOS_WAITING" \
+               "$MACOS_OVERFLOW"
           [[ -n "$rows" ]] || exit 0
 
           table="| System | Ran on | Why |"$'\n'"|---|---|---|"$'\n'"$rows"
           help="On the local runner's machine, \`runshed status\` says what is wrong, and \`runshed start\`"
           help+=" starts it."
+          if (( behind > 0 )); then
+            help+=" A local runner that is too far behind takes new jobs again once no more than its"
+            help+=" \`overflow_after\` wait for a free VM."
+          fi
           if (( fell > 0 )); then
             state=fallback
             title="**Some jobs ran on GitHub runners instead of local runners**, which costs paid minutes."

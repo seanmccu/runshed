@@ -47,6 +47,22 @@ def test_a_machine_can_be_given_more_settings(tmp_path: Path) -> None:
     assert settings.warm(System.WINDOWS) == 1 and settings.warm(System.LINUX) == 1
 
 
+def test_a_machine_can_be_given_an_overflow_limit(tmp_path: Path) -> None:
+    config = tmp_path / "config.toml"
+    config.write_text(machines.config_toml(["me/x"], ["linux"], fallback=True, most=1, each={"overflow_after": 1}),
+                      encoding="utf-8")
+    settings = load_settings(config, tmp_path, platform="linux", environ={})
+    assert settings.overflow_after(System.LINUX) == 1 and settings.max(System.LINUX) == 1
+
+
+def test_the_variables_the_test_reads_are_the_ones_its_machines_write() -> None:
+    live = Names(machines.NAME)
+    for system in System:
+        assert github.variable(system.value, "SEEN") == live.seen(system)
+        assert github.variable(system.value, "WAITING") == live.waiting(system)
+        assert github.variable(system.value, "OVERFLOW_AFTER") == live.overflow_after(system)
+
+
 def test_the_workflows_label_and_the_templates_name_are_the_services() -> None:
     for system in System:
         assert github.label(system.value) == Names(machines.NAME).label(system)

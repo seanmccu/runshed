@@ -63,13 +63,15 @@ class Picked:
 
 
 def pick(tmp_path: Path, *, event: str = "push", found: str = "", fails: str = "", **given: str) -> Picked:
-    """Runs the script with the repo's variables given (LINUX_SEEN="123", MACOS_FALLBACK="false", ...)."""
+    """Runs the script with the repo's variables given (LINUX_SEEN="123", MACOS_FALLBACK="false", ...; a system's
+    count of waiting jobs is its WAITING, and its overflow limit its OVERFLOW)."""
     gh = tmp_path / "bin" / "gh"
     gh.parent.mkdir()
     gh.write_text(FAKE_GH.format(python=sys.executable), encoding="utf-8")
     gh.chmod(0o755)
     (tmp_path / "run.sh").write_text(script(), encoding="utf-8")
-    env = {name: "" for s in ("LINUX", "WINDOWS", "MACOS") for name in (f"{s}_SEEN", f"{s}_FALLBACK", f"{s}_STALE")}
+    env = {f"{s}_{what}": "" for s in ("LINUX", "WINDOWS", "MACOS")
+           for what in ("SEEN", "FALLBACK", "STALE", "WAITING", "OVERFLOW")}
     env |= {"LINUX_HOSTED": "ubuntu-latest", "WINDOWS_HOSTED": "windows-latest", "MACOS_HOSTED": "macos-latest",
             "STALE": "180", "EVENT": event, "PR": "7" if event == "pull_request" else "", "REPO": "o/r",
             "SHA": "0e8532001a37c67b1c3aeb36829d4fc91926e7c9", "RUN_URL": "https://github.com/o/r/actions/runs/42",
@@ -134,6 +136,69 @@ def test_with_the_fallback_off_a_stale_heartbeat_waits_for_the_machine(tmp_path:
     assert picked.outputs["macos"] == LOCAL["macos"] and picked.outputs["linux"] == LOCAL["linux"]
     assert "**Some jobs are waiting for a local runner that is off**" in picked.summary
     assert "| macos | waiting for the local runner | the local runner was stopped" in picked.summary
+
+
+BEHIND = "the local runner is too far behind: 9 jobs wait for a free VM (its overflow_after is 4)"
+
+
+def test_a_fresh_heartbeat_with_more_jobs_waiting_than_the_limit_overflows_to_githubs_runner(tmp_path: Path) -> None:
+    picked = pick(tmp_path, LINUX_SEEN=now(), LINUX_WAITING="9", LINUX_OVERFLOW="4", LINUX_HOSTED="ubuntu-24.04",
+                  WINDOWS_SEEN=now(), WINDOWS_OVERFLOW="4", MACOS_SEEN=now(), MACOS_WAITING="5", MACOS_OVERFLOW="4",
+                  MACOS_FALLBACK="false")
+    # Windows has no count, and macOS's fallback is off: neither overflows
+    assert picked.outputs == {"linux": '"ubuntu-24.04"', "windows": LOCAL["windows"], "macos": LOCAL["macos"]}
+    assert f"linux: GitHub runner ubuntu-24.04 ({BEHIND})" in picked.log
+    assert "**Some jobs ran on GitHub runners instead of local runners**" in picked.summary
+    assert f"| linux | GitHub runner (`ubuntu-24.04`) | {BEHIND} |" in picked.summary
+    assert "| windows | local runner | heartbeat" in picked.summary
+    assert "takes new jobs again once no more than its `overflow_after` wait for a free VM." in picked.summary
+
+
+@pytest.mark.parametrize(("waiting", "limit"), [
+    ("4", "4"), ("3", "4"), ("0", "1"),               # at the limit or under it
+    ("", "4"), ("9", ""), ("", ""),                   # a variable missing
+    ("many", "4"), ("9", "few"), ("9", "0"), ("-9", "4"), ("9.5", "4"), ("9", "4.5"), ("09", "4"), ("9 9", "4"),
+])
+def test_at_the_limit_or_without_two_numbers_there_is_no_overflow(tmp_path: Path, waiting: str, limit: str) -> None:
+    picked = pick(tmp_path, LINUX_SEEN=now(), LINUX_WAITING=waiting, LINUX_OVERFLOW=limit)
+    assert picked.outputs["linux"] == LOCAL["linux"]
+    assert picked.summary == "" and "linux: local runner (heartbeat" in picked.log
+
+
+@pytest.mark.parametrize(("waiting", "limit"), [("2", "1"), ("5", "4"), ("10", "9"), ("100", "8")])
+def test_one_more_waiting_than_the_limit_is_enough(tmp_path: Path, waiting: str, limit: str) -> None:
+    picked = pick(tmp_path, LINUX_SEEN=now(), LINUX_WAITING=waiting, LINUX_OVERFLOW=limit)
+    assert picked.outputs["linux"] == '"ubuntu-latest"'
+    assert f"{waiting} jobs wait for a free VM (its overflow_after is {limit})" in picked.summary
+
+
+def test_with_the_fallback_off_there_is_never_overflow(tmp_path: Path) -> None:
+    picked = pick(tmp_path, LINUX_SEEN=now(), LINUX_FALLBACK="false", LINUX_WAITING="9", LINUX_OVERFLOW="4")
+    assert picked.outputs["linux"] == LOCAL["linux"] and picked.summary == ""
+
+
+@pytest.mark.parametrize(("seen", "fallback", "ran", "why"), [
+    ("0", "", "GitHub runner (`ubuntu-latest`)", "the local runner was stopped"),
+    ("1000", "", "GitHub runner (`ubuntu-latest`)", "the local runner's heartbeat is"),
+    ("0", "false", "waiting for the local runner", "the local runner was stopped"),
+])
+def test_a_heartbeat_that_is_off_or_stale_keeps_its_own_reason_whatever_the_count(
+        tmp_path: Path, seen: str, fallback: str, ran: str, why: str) -> None:
+    picked = pick(tmp_path, LINUX_SEEN=seen, LINUX_FALLBACK=fallback, LINUX_WAITING="9", LINUX_OVERFLOW="4")
+    assert f"| linux | {ran} | {why}" in picked.summary
+    assert "too far behind" not in picked.summary and "overflow_after" not in picked.summary
+
+
+def test_overflow_comments_on_the_pull_request_and_the_comment_is_taken_back(tmp_path: Path) -> None:
+    picked = pick(tmp_path, event="pull_request", LINUX_SEEN=now(), LINUX_WAITING="9", LINUX_OVERFLOW="4")
+    body = picked.body()
+    assert body.startswith("<!-- runshed pick: fallback -->\n**Some jobs ran on GitHub runners")
+    assert f"| linux | GitHub runner (`ubuntu-latest`) | {BEHIND} |" in body
+    assert body.endswith("wait for a free VM. This comment is updated on later runs.")
+    (tmp_path / "later").mkdir()
+    later = pick(tmp_path / "later", event="pull_request", found="123 fallback\n", LINUX_SEEN=now(),
+                 LINUX_WAITING="4", LINUX_OVERFLOW="4")
+    assert later.body().startswith("<!-- runshed pick: back -->\n**The jobs run on local runners again.**")
 
 
 def test_a_fallback_comments_on_the_pull_request(tmp_path: Path) -> None:

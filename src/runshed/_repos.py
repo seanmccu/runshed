@@ -168,21 +168,24 @@ def pick_allowed(patterns: list[str]) -> bool:
 
 
 def check_shared_settings(report: Report, github: GitHub, settings: Settings, repo: str) -> None:
-    """Whether the repo's fallback and stale-limit variables say what this computer's settings do. Each computer
-    serving a system writes them when its service starts, and the last write wins, so computers serving one system
-    need the same fallback and heartbeat_seconds."""
+    """Whether the repo's fallback, stale-limit and overflow-limit variables say what this computer's settings do.
+    Each computer serving a system writes them when its service starts, and the last write wins, so computers serving
+    one system need the same fallback, overflow_after (or none) and heartbeat_seconds."""
     stale = None if settings.stale_seconds == STALE_DEFAULT else str(settings.stale_seconds)
     for system in settings.serve:
+        limit = settings.overflow_after(system)   # None with the fallback off, whatever the setting
         wants: list[tuple[str, str | None, str]] = [
             (settings.names.fallback(system), None if settings.fallback(system) else "false", f"[{system}] fallback"),
-            (settings.names.stale(system), stale, "[service] heartbeat_seconds")]
+            (settings.names.stale(system), stale, "[service] heartbeat_seconds"),
+            (settings.names.overflow_after(system), None if limit is None else str(limit),
+             f"[{system}] overflow_after")]
         for name, want, setting in wants:
             have = github.variable(repo, name)
             if have != want:
                 report.warn(f"{repo}: {name} is {have or 'unset'}, but this computer's {setting} makes it "
                             f"{want or 'unset'}: another computer serving {system} jobs there has other settings, "
                             "or this one's service hasn't started since they changed (runshed restart). Computers "
-                            f"serving {system} jobs need the same fallback and heartbeat_seconds")
+                            f"serving {system} jobs need the same fallback, overflow_after and heartbeat_seconds")
 
 
 def check_pick_access(report: Report, github: GitHub) -> None:

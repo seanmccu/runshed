@@ -140,6 +140,7 @@ class Fleet:
         self.ready: dict[System, str | None] = {}
         self.last_heartbeat = 0.0
         self._settings_written: set[str] = set()   # repos whose variables say this computer's fallback and stale limit
+        self._waiting: dict[System, int] = {}   # each system's jobs the last _hand_out had no free VM for
         self.last_tick = 0.0
         self.stopping = False
         self.repos: tuple[str, ...] = ()       # the repos served now
@@ -262,6 +263,8 @@ class Fleet:
                         self._github.set_variable(repo, self._names.seen(system), "0")
                         self._github.delete_variable(repo, self._names.fallback(system))   # not served: never wait
                         self._github.delete_variable(repo, self._names.stale(system))
+                        self._github.delete_variable(repo, self._names.overflow_after(system))
+                        self._github.delete_variable(repo, self._names.waiting(system))
                     except RunshedError as e:
                         self._log("error", f"{repo}: heartbeat: {e}")
             if repo not in chosen.repos:
@@ -274,8 +277,11 @@ class Fleet:
         """Tells the pick workflow in each served repo, for each system served here, what this computer's settings
         are: whether a stale heartbeat sends the jobs to GitHub's runners (no variable, the default) or leaves them
         waiting (RUNSHED_<SYSTEM>_FALLBACK false), and how old a heartbeat may get before it counts as off (no
-        variable: 180 s, the default; else RUNSHED_<SYSTEM>_STALE_SECONDS). Once per repo while the service runs, and
-        again for a repo added later; one that fails is tried again on the next tick."""
+        variable: 180 s, the default; else RUNSHED_<SYSTEM>_STALE_SECONDS). And for a system with an overflow limit
+        (its fallback on and overflow_after set), the limit: RUNSHED_<SYSTEM>_OVERFLOW_AFTER, which the pick job
+        compares with the count the heartbeat writes (RUNSHED_<SYSTEM>_WAITING). Without a limit both are deleted, so
+        a count left from when there was one never sends a job to GitHub's runners. Once per repo while the service
+        runs, and again for a repo added later; one that fails is tried again on the next tick."""
         stale = self._settings.stale_seconds
         for repo in self._each():
             if repo in self._settings_written:
@@ -290,6 +296,12 @@ class Fleet:
                         self._github.delete_variable(repo, self._names.stale(system))
                     else:
                         self._github.set_variable(repo, self._names.stale(system), str(stale))
+                    limit = self._settings.overflow_after(system)
+                    if limit is None:
+                        self._github.delete_variable(repo, self._names.overflow_after(system))
+                        self._github.delete_variable(repo, self._names.waiting(system))
+                    else:
+                        self._github.set_variable(repo, self._names.overflow_after(system), str(limit))
             except RunshedError as e:
                 self._once(f"settings-{repo}-{e}", "error", f"{repo}: writing this computer's settings: {e}")
                 continue
@@ -313,13 +325,19 @@ class Fleet:
         self._log("warn", f"{slot.system}: {n} failed in a row: no new VM for {wait} s")
 
     def _heartbeat(self, now: float, value: str | None = None) -> None:
-        """Tells the pick workflow in each repo which systems run here now (value "0": none of them)."""
+        """Tells the pick workflow in each repo which systems run here now (value "0": none of them). For a system
+        with an overflow limit, also how many of its jobs the last pass had no free VM for, across the repos: the same
+        number to every repo, written before the heartbeat, so a fresh heartbeat never stands beside a count from
+        before a stop. A heartbeat of "0" writes no count: the pick job doesn't read one beside it."""
         if value is None and self.sleeping:
             return
         systems = list(self._backends) if value == "0" else self._systems_up()
         for repo in self._each():
             for system in systems:
                 try:
+                    if value is None and self._settings.overflow_after(system) is not None:
+                        self._github.set_variable(repo, self._names.waiting(system),
+                                                  str(self._waiting.get(system, 0)))
                     self._github.set_variable(repo, self._names.seen(system), value or str(int(now)))
                 except RunshedError as e:
                     self._log("error", f"{repo}: heartbeat: {e}")
@@ -366,12 +384,16 @@ class Fleet:
 
     def _hand_out(self, wants: list[Want], now: float) -> None:
         """Gives the jobs short of a runner, from every repo, a VM each while their system has room: oldest queued
-        first, so a busy repo early in the list can't keep a later one's jobs waiting."""
+        first, so a busy repo early in the list can't keep a later one's jobs waiting. The jobs left without one
+        because their system is full are counted, for the next heartbeat (_heartbeat): not those of a repo GitHub
+        refused a runner for, which wait on that, not on a VM."""
         failed: set[str] = set()
+        waiting: dict[System, int] = {}
         for want in sorted(wants, key=lambda w: w.queued_at):
             if want.repo in failed:
                 continue
             if not self._room(want.system):
+                waiting[want.system] = waiting.get(want.system, 0) + 1
                 self._once(f"full-{want.repo}-{want.system}-{int(now) // 300}", "info",
                            f"{want.repo}: a {want.system} job waits for a free VM "
                            f"({self._settings.max(want.system)} at once)")
@@ -381,6 +403,7 @@ class Fleet:
             except RunshedError as e:
                 failed.add(want.repo)
                 self._log("error", f"{want.repo}: {e}")
+        self._waiting = waiting
 
     def _others(self, repo: str, listed: Sequence[RunnerInfo], now: float) -> list[RunnerInfo]:
         """Other computers' runshed runners in the repo that will take a queued job: idle, and online, or offline

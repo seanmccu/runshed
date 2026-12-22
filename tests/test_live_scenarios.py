@@ -12,7 +12,16 @@ sys.path.insert(0, str(Path(__file__).resolve().parent / "live"))
 
 import install  # noqa: E402 (tests/live's modules import each other by name)
 from machines import THIS_CHECKOUT, Runshed  # noqa: E402
-from scenarios import Scenario, example_workflow  # noqa: E402
+from scenarios import (  # noqa: E402
+    PICK,
+    PICK_CALLER_TEXT,
+    Scenario,
+    every,
+    example_workflow,
+    pick_workflow,
+    picked_job,
+)
+from scenarios.overflow import number  # noqa: E402
 
 from runshed._settings import Names, System  # noqa: E402
 
@@ -26,6 +35,45 @@ def test_the_example_workflows_ask_only_for_the_tests_runners() -> None:
     assert '"runshed-live-{0}"' in languages and '"runshed-{0}"' not in languages
     for system in System:
         assert f"runshed-{system.value}]" not in probe + languages
+
+
+def test_the_pick_workflow_reads_the_tests_variables_and_answers_with_its_labels() -> None:
+    live = Names("live")
+    pick = pick_workflow()
+    wanted = {name(system) for system in System
+              for name in (live.seen, live.fallback, live.stale, live.waiting, live.overflow_after)}
+    # Every variable it reads is one a test machine writes: a new one in pick.yml has to get the test's name too
+    assert set(re.findall(r"fromJSON\(inputs\.vars\)\.(\w+)", pick)) == wanted
+    assert not re.search(r"RUNSHED_(LINUX|WINDOWS|MACOS)_", pick)   # none of the installed service's
+    assert pick.count('\\"runshed-live-$system\\"') >= 2 and "runshed-$system" not in pick
+    assert "on:\n  workflow_call:" in pick   # still the workflow a repo calls
+
+
+def test_the_calling_workflow_calls_the_repos_own_pick_workflow_and_falls_back_to_the_cheapest_runner() -> None:
+    assert f"uses: ./.github/workflows/{PICK}" in PICK_CALLER_TEXT and "\t" not in PICK_CALLER_TEXT
+    assert "vars: ${{ toJSON(vars) }}" in PICK_CALLER_TEXT
+    assert "runs-on: ${{ fromJSON(needs.pick.outputs[inputs.system]) }}" in PICK_CALLER_TEXT
+    pick = pick_workflow()
+    for system in System:   # each is an input and an output the pick workflow has
+        assert f"      {system.value}-hosted: ubuntu-slim\n" in PICK_CALLER_TEXT
+        assert f"      {system.value}-hosted:\n" in pick and f"      {system.value}:\n" in pick
+
+
+def test_the_picked_job_is_githubs_when_its_runner_has_no_self_hosted_label() -> None:
+    pick = {"name": "pick / Pick runners", "runner_name": "GitHub Actions 3", "labels": ["ubuntu-slim"]}
+    hosted = {"name": "job", "runner_name": "GitHub Actions 7", "labels": ["ubuntu-slim"]}
+    assert picked_job([pick, hosted]) == ("GitHub Actions 7", True)
+    local = {"name": "job", "runner_name": "runshed-pc-a1b2c3-linux-1", "labels": ["self-hosted", "runshed-live-linux"]}
+    assert picked_job([pick, local]) == ("runshed-pc-a1b2c3-linux-1", False)
+    queued = {"name": "job", "runner_name": None, "labels": ["ubuntu-slim"]}
+    assert picked_job([pick, queued]) == ("", False) and picked_job([pick]) == ("", False)
+
+
+def test_overflow_is_a_paid_scenario_that_reads_a_count_only_as_a_number() -> None:
+    overflow = {each.name: each.scenario for each in every()}["overflow"]
+    assert overflow.paid and "--paid" in (overflow.why_not(THIS_CHECKOUT, paid=False) or "")
+    assert overflow.why_not(THIS_CHECKOUT, paid=True) is None
+    assert (number("3"), number("0"), number(None), number(""), number("many")) == (3, 0, -1, -1, -1)
 
 
 def test_a_paid_scenario_runs_only_with_paid() -> None:

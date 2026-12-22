@@ -12,7 +12,7 @@ starts a VM, so it checks everything around one:
 | Job | What it checks |
 |---|---|
 | Python (each system) | on Linux, Windows and macOS with Python 3.12, and on Linux with the newest Python too, with the tools `uv.lock` pins: ruff, mypy (strict), pytest, and `tests/check_repo.py` (the rules in `AGENTS.md` a script can check, listed at its top). On Linux with 3.12, `pytest --cov` fails below the coverage floor in `pyproject.toml`, and `runshed pin --checksums --dry-run` checks each pinned tool's sha256 against its version. On Windows, the payload's `.ps1` files must parse in Windows PowerShell 5.1. Then the package is built as a wheel, installed outside the checkout, and `runshed config` runs |
-| Pick workflow, and its outputs | `pick.yml` called as a repo calls it, with variables that give each system a different answer, and the outputs checked. Each case, and the pull request's comment, is in `tests/test_pick.py` with a fake `gh` |
+| Pick workflow, and its outputs | `pick.yml` called twice as a repo calls it, with variables that give each system a different answer, and the outputs checked: once for a heartbeat that is fresh, stale, or stale with the fallback off, and once for overflow (over the limit, at it, and over it with the fallback off). Each case, and the pull request's comment, is in `tests/test_pick.py` with a fake `gh` |
 | Scripts | shellcheck (the version the Linux template gets) on the Linux and macOS payload and the example container's script, and actionlint on the workflows and `examples/runshed-languages.yml` |
 | Linux template build | `payload/linux/build.sh`, run as `runshed setup` runs it, in a container of the pinned base image with the pinned runner, shellcheck and rustup, then what a job gets checked as the user it runs as |
 | Example container build | `examples/container` built with `docker compose build`, and the runshed, sbx and user in it checked |
@@ -67,8 +67,14 @@ oldest runshed it needs, and with an older one it's a `SKIP` that names it.
 
 The `update` scenario starts a machine on the newest release on PyPI, then updates it in place to the runshed under
 test. It's a `SKIP` until a release has the test's names (0.4.0 doesn't): until then, `LIVE_UPDATE_FROM` names
-the runshed to start from, as `--runshed` names one, such as an older commit of this repo. A scenario that sends a job
-to GitHub's runners spends paid Actions minutes, and runs only with `--paid`.
+the runshed to start from, as `--runshed` names one, such as an older commit of this repo.
+
+A scenario that sends a job to GitHub's runners spends paid Actions minutes, and runs only with `--paid`. `overflow`
+is one: it puts this checkout's `pick.yml` into the run's repo, with the test's variable names and labels in place of
+runshed's, and a workflow that calls it and runs one short job where the pick job says. It queues four jobs for a
+machine with one VM and `overflow_after = 1`, and checks that a workflow started then runs on GitHub's runner, and one
+started after the machine caught up on the machine. It runs on one system (Linux where the computer serves it) and
+costs about 3 minutes of GitHub's `ubuntu-slim` runner: two pick jobs, and the job that overflows.
 
 `obsolete-run` and `conflicted-run` check the runs the service cancels before they start
 ([workflows.md](workflows.md#runs-cancelled-before-they-start)). They push to branches and open pull requests in the
@@ -97,9 +103,10 @@ the end it prints a report for the pull request. A scenario is a file in `tests/
 what it checks. A new feature, or a change to how the service or a VM behaves, adds or changes one in the same pull
 request: [live-test](../.agents/skills/live-test/SKILL.md) has the steps, and how to run it.
 
-A whole run takes about 15 to 18 minutes on a computer that serves Windows and Linux. Most scenarios take a minute or
-two, `quiet` about 4.5 (a job has to wait past the time after which runshed would move it), `queue-timeout` about 7
-(a job has to wait 2 minutes behind another that keeps the VM), `languages` about 6.5 (a fresh VM installs Java,
-.NET and Rust), and `obsolete-run` and `conflicted-run` 3 to 4 each on Linux (a job keeps the one VM busy for 2
-minutes while other runs queue behind it). So while working on a change, run the scenario that covers it, on one
+A whole run takes about 15 to 18 minutes on a computer that serves Windows and Linux, without `--paid`. Most
+scenarios take a minute or two, `quiet` about 4.5 (a job has to wait past the time after which runshed would move it),
+`queue-timeout` about 7 (a job has to wait 2 minutes behind another that keeps the VM), `languages` about 6.5 (a
+fresh VM installs Java, .NET and Rust), and `obsolete-run` and `conflicted-run` 3 to 4 each on Linux (a job keeps the
+one VM busy for 2 minutes while other runs queue behind it). With `--paid`, `overflow` adds four jobs that each hold
+the one VM for 45 seconds, one after another. So while working on a change, run the scenario that covers it, on one
 system, and the whole run before the last pull request of a change or a release.

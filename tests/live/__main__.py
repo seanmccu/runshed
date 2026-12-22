@@ -12,6 +12,7 @@ is deleted once it passes, and what its machines share between runs (the Windows
   uv run python tests/live run --system linux         on one system
   uv run python tests/live run --keep                 keep each scenario's folder, also if it passed
   uv run python tests/live run --runshed 0.5.0        test that release instead (or a branch, tag, commit or wheel)
+  uv run python tests/live run --paid                 also the scenarios that cost Actions minutes on GitHub's runners
 
 The steps, and what goes in a pull request: .agents/skills/live-test/SKILL.md"""
 
