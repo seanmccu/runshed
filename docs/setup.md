@@ -289,6 +289,23 @@ install and start again.
 To stop using runshed on a computer for good, first make sure no system waits for it:
 [Stopping for good](workflows.md#stopping-for-good).
 
+### From 0.4.0 or older: the fallback is off by default
+
+Since 0.5.0, a system's jobs wait for its computer while that is off, instead of going to GitHub's runners. To keep
+them going there, set `fallback = true` under the system's table in your `config.toml` before `runshed start`:
+
+```toml
+[linux]
+fallback = true
+```
+
+A workflow that calls the pick job keeps working either way
+([workflows.md](workflows.md#the-fallback-to-githubs-runners)).
+
+Update the computers that serve one system together, or first set `fallback` to the same value in each one's
+`config.toml`: each writes its own setting to the repos when its service starts, so an old and a new one would
+disagree, and the last to start would win.
+
 ### A permission a newer runshed asks for
 
 An App keeps the permissions it was made with. runshed has asked for **Pull requests: Read-only** since the version
