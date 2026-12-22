@@ -595,8 +595,8 @@ def fallback_only(h: Harness) -> list[tuple[str, str, str | None]]:
     return [v for v in h.github.fallback if v[1].endswith("_FALLBACK")]
 
 
-def test_by_default_the_fallback_variable_is_removed_once_per_repo() -> None:
-    h = Harness()
+def test_with_the_fallback_on_its_variable_is_removed_once_per_repo() -> None:
+    h = Harness(make_settings(RUNSHED_WINDOWS_FALLBACK="true"))
     h.fleet.tick()
     assert fallback_only(h) == [("me/one", "RUNSHED_WINDOWS_FALLBACK", None),
                                  ("me/two", "RUNSHED_WINDOWS_FALLBACK", None)]
@@ -606,7 +606,7 @@ def test_by_default_the_fallback_variable_is_removed_once_per_repo() -> None:
 
 
 def test_fallback_off_is_written_to_each_served_repo_and_to_one_added_later() -> None:
-    h = Harness(make_settings(RUNSHED_WINDOWS_FALLBACK="false", RUNSHED_GITHUB_REPOS=""))
+    h = Harness(make_settings(RUNSHED_GITHUB_REPOS=""))   # off by default
     h.fleet.tick()
     assert sorted(fallback_only(h)) == [("me/one", "RUNSHED_WINDOWS_FALLBACK", "false"),
                                          ("me/two", "RUNSHED_WINDOWS_FALLBACK", "false")]
@@ -617,7 +617,7 @@ def test_fallback_off_is_written_to_each_served_repo_and_to_one_added_later() ->
 
 
 def test_a_failed_fallback_write_is_said_once_and_tried_again() -> None:
-    h = Harness()
+    h = Harness(make_settings(RUNSHED_WINDOWS_FALLBACK="true"))
     h.github.fail_delete = True
     h.fleet.tick()
     h.fleet.tick()

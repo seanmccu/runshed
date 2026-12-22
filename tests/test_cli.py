@@ -74,13 +74,13 @@ def test_status(tmp_path: Path) -> None:
                                              "ready": {"windows": None}})
     code, out, _ = run(tmp_path, "status")
     assert code == 0 and "not running" in out and "vm1: busy for me/one" in out and "windows       ready" in out
-    assert "fallback      while this computer is off, windows, linux jobs go to GitHub's runners" in out
+    assert "fallback      while this computer is off, windows, linux jobs wait for it (fallback = false)" in out
     assert "jobs of the private repos the App is installed on, narrowed to me/one ([github] repos)" in out
     code, out, _ = run(tmp_path, "status", "--json")
     data = json.loads(out)
     assert data["slots"][0]["name"] == "vm1"
     # Data, not sentences: the text output says these in words
-    assert data["fallback"] == {"windows": True, "linux": True} and data["repos_filter"] == ["me/one"]
+    assert data["fallback"] == {"windows": False, "linux": False} and data["repos_filter"] == ["me/one"]
     assert data["systems"] == ["windows", "linux"] and data["stale_seconds"] == 180 and data["phase"] is None
     _service.write_state(tmp_path / "data", {"running": True, "phase": "starting", "updated": time.time()})
     code, out, _ = run(tmp_path, "status")
@@ -197,7 +197,7 @@ def test_repo_add_prints_the_changes_after_the_check(tmp_path: Path, pem: str) -
     runner.on(["git", "ls-remote"], done("abc\trefs/heads/main\n"))
     code, out, _ = run(tmp_path, "repo", "add", "me/one", "--path", str(tmp_path), runner=runner)
     assert code == 0 and out.index("==> Workflows") < out.index("Leave alone any job")
-    assert out.endswith("    runs-on: ${{ fromJSON(needs.pick.outputs.windows) }}\n")
+    assert out.endswith("    runs-on: [self-hosted, runshed-windows]\n")   # the fallback is off by default
     flows.joinpath("ci.yml").write_text("jobs:\n  t:\n    runs-on: [self-hosted, runshed-linux]\n", encoding="utf-8")
     code, out, _ = run(tmp_path, "repo", "add", "me/one", "--path", str(tmp_path), runner=runner)
     assert out.endswith("Nothing to change: no job is left on GitHub's runners.\n")

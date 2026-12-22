@@ -1,5 +1,5 @@
 """One repo: whether it's set up to run its jobs here (repo check), and what to change in its workflows so it is
-(repo add). Both only report: they edit nothing."""
+(repo add), each system's jobs as its fallback setting says. Both only report: they edit nothing."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ from ._errors import RunshedError
 from ._github import GitHub
 from ._report import Report
 from ._runner import Runner
-from ._settings import STALE_DEFAULT, Settings
+from ._settings import STALE_DEFAULT, Settings, System
 
 PICK_REPO = "seanmccu/runshed"   # where the pick workflow is, which a served repo's workflows call
 # The pick workflow as an Actions policy's patterns see it, at a commit (callers pin one)
@@ -20,10 +20,19 @@ PICK_USES = f"{PICK_REPO}/.github/workflows/pick.yml@{'0' * 40}"
 
 def check(github: GitHub, settings: Settings, runner: Runner, report: Report, repo: str, clone: Path, *,
           adding: bool = False) -> list[_workflows.Job] | None:
-    """Whether repo is set up to run its jobs here: private, served, able to call the pick workflow, and (read
-    in clone, a local clone of it) each job's runs-on taken from the pick job. It only reports. Returns the
-    workflows' jobs, or None when clone isn't a clone of repo. adding: for repo add, where no pick job yet is
-    what it's there to fix, not a failure."""
+    """Whether repo is set up to run its jobs here: private, served, and (read in clone, a local clone of it)
+    jobs that run on runshed's runners, each system's as its fallback says: a plain runs-on with runshed's label
+    when it's off, the pick job's answer when it's on. Where the pick job is used or needed, also whether the repo
+    can call it. It only reports. Returns the workflows' jobs, or None when clone isn't a clone of repo. adding: for
+    repo add, where no job running here yet is what it's there to fix, not a failure."""
+    fallback, served = fallbacks(settings)
+    jobs, unread = _clone_jobs(runner, repo, clone)
+    # The pick job matters where the workflows call it, or repo add would add it; without them, where a system
+    # served here has the fallback on
+    pick = (any(fallback[s] for s in served) if jobs is None else
+            any(j.runs in (_workflows.Runs.PICK, _workflows.Runs.PICKED) or
+                (j.runs is _workflows.Runs.GITHUB and _workflows.route(j, fallback, served) == "pick")
+                for j in jobs))
     report.section(f"Repo {repo}")
     installed = github.installed_repos()
     name = next((n for n in installed if n.lower() == repo.lower()), None)
@@ -39,22 +48,36 @@ def check(github: GitHub, settings: Settings, runner: Runner, report: Report, re
         else:
             report.good(f"{name}: private, and served here")
         check_org_runners(report, github, name)
-        check_actions_policy(report, github, name)
-    check_pick_access(report, github)
+        if pick:
+            check_actions_policy(report, github, name)
+    if pick:
+        check_pick_access(report, github)
     report.section("Workflows")
-    return _check_workflows(runner, report, repo, clone, adding=adding)
+    if jobs is None:
+        report.warn(f"workflows not checked: {unread}")
+        return None
+    _check_workflows(report, repo, clone, jobs, fallback, adding=adding)
+    return jobs
+
+
+def fallbacks(settings: Settings) -> tuple[dict[str, bool], list[str]]:
+    """Each system's fallback setting, and the systems this computer serves."""
+    return {s.value: settings.fallback(s) for s in System}, [s.value for s in settings.serve]
 
 
 
 def add(github: GitHub, settings: Settings, runner: Runner, report: Report, repo: str, clone: Path) -> str:
-    """repo check, then what to change in clone's workflows for their jobs to run here: the pick job, pinned
-    to the commit its other workflows use (else runshed's main now, from git: the App can't read commits), and
-    each job's needs and runs-on. It edits nothing; "" when there's nothing to change."""
+    """repo check, then what to change in clone's workflows for their jobs to run here: each job's runs-on, and
+    for a system whose fallback is on its needs and the pick job, pinned to the commit its other workflows use
+    (else runshed's main now, from git: the App can't read commits). It edits nothing; "" when there's nothing to
+    change."""
     jobs = check(github, settings, runner, report, repo, clone, adding=True)
     if not jobs:
         return ""
+    fallback, served = fallbacks(settings)
     uses = next((j.uses for j in jobs if j.runs is _workflows.Runs.PICK), None)
-    if uses is None:
+    needed = any(j.runs is _workflows.Runs.GITHUB and _workflows.route(j, fallback, served) == "pick" for j in jobs)
+    if uses is None and needed:
         try:
             heads = runner.run(["git", "ls-remote", f"https://github.com/{PICK_REPO}.git",
                                       "refs/heads/main"], check=False, timeout=60,
@@ -64,7 +87,7 @@ def add(github: GitHub, settings: Settings, runner: Runner, report: Report, repo
         sha = next((line.split()[0] for line in heads.splitlines() if line.endswith("refs/heads/main")), None)
         ref = f"{sha} # main" if sha else "<commit>  # a commit of its main"
         uses = f"{PICK_REPO}/.github/workflows/pick.yml@{ref}"
-    return _workflows.changes(jobs, uses)
+    return _workflows.changes(jobs, uses or "", fallback, served)
 
 
 
@@ -172,26 +195,28 @@ def check_pick_access(report: Report, github: GitHub) -> None:
 
 
 
-def _check_workflows(runner: Runner, report: Report, repo: str, clone: Path, *, adding: bool
-                     ) -> list[_workflows.Job] | None:
+def _clone_jobs(runner: Runner, repo: str, clone: Path) -> tuple[list[_workflows.Job] | None, str]:
+    """The jobs of the workflows in clone, or None and why they can't be read: git isn't there, or clone isn't a
+    clone of repo."""
     try:
         remotes = runner.run(["git", "-C", str(clone), "remote", "-v"], check=False).stdout
     except RunshedError as e:
-        report.warn(f"workflows not checked: git isn't there ({e})")
-        return None
+        return None, f"git isn't there ({e})"
     if not _workflows.clone_of(remotes, repo):
-        report.warn(f"workflows not checked: {clone} isn't a clone of {repo} (run it in one, or give --path)")
-        return None
-    jobs = _workflows.read(clone)
+        return None, f"{clone} isn't a clone of {repo} (run it in one, or give --path)"
+    return _workflows.read(clone), ""
+
+
+def _check_workflows(report: Report, repo: str, clone: Path, jobs: list[_workflows.Job],
+                     fallback: dict[str, bool], *, adding: bool) -> None:
     if not jobs:
         report.bad(f"no workflow jobs in {clone / '.github' / 'workflows'}")
-        return jobs
-    if not any(j.runs is _workflows.Runs.PICK for j in jobs):
+        return
+    if not any(j.runs in (_workflows.Runs.PICKED, _workflows.Runs.RUNSHED) for j in jobs):
         if adding:
-            report.say("no workflow calls the pick job yet, so every job runs on GitHub's runners")
+            report.say("no job runs here yet")
         else:
-            report.bad("no workflow calls the pick job, so every job runs on GitHub's runners: runshed repo "
-                       f"add {repo} prints what to add")
+            report.bad(f"no job runs on runshed's runners: runshed repo add {repo} prints what to change")
     for job in jobs:
         where = f"{job.workflow}: {job.name}"
         match job.runs:
@@ -199,12 +224,14 @@ def _check_workflows(runner: Runner, report: Report, repo: str, clone: Path, *, 
                 report.good(f"{where} is the pick job")
             case _workflows.Runs.PICKED:
                 report.good(f"{where} runs where the pick job says")
+            case _workflows.Runs.RUNSHED if job.system is not None and fallback[job.system]:
+                report.say(f"{where} always waits for runshed's runners ({job.runs_on}), though [{job.system}] "
+                           "fallback is on: the pick job would send it to GitHub's runners while they're off")
             case _workflows.Runs.RUNSHED:
-                report.say(f"{where} always waits for runshed's runners ({job.runs_on})")
+                report.good(f"{where} runs on runshed's runners ({job.runs_on})")
             case _workflows.Runs.OTHER:
                 report.warn(f"{where} always waits for a self-hosted runner that isn't runshed's ({job.runs_on})")
             case _workflows.Runs.CALLS:
                 report.say(f"{where} calls another workflow, whose jobs pick their own runners")
             case _workflows.Runs.GITHUB:
                 report.say(f"{where} always runs on GitHub's runners ({job.runs_on or 'no runs-on'})")
-    return jobs

@@ -155,7 +155,7 @@ class Runshed:
         Returns True when a reboot is needed before the rest.
         elevate: ask for the rights a step needs (Windows' permission prompt; sudo on a Mac or Linux, which asks for
         the password) instead of saying what to run. keep_going: a system that can't be set up is reported and the
-        others are set up all the same (its jobs go to GitHub's runners)."""
+        others are set up all the same (its jobs wait, or go to GitHub's runners with the fallback on)."""
         if not self.settings.serve:
             raise RunshedError("this computer serves no system: runshed runs Windows and Linux jobs on Windows, "
                                  "macOS jobs on a Mac, Linux jobs on an x64 Linux computer")
@@ -167,7 +167,7 @@ class Runshed:
             except RunshedError as e:
                 if not keep_going:
                     raise
-                report.bad(f"{' and '.join(off)} jobs can't run here yet, so they go to GitHub's runners: {e}")
+                report.bad(f"{' and '.join(off)} jobs can't run here yet, so they {self._meanwhile(*off)}: {e}")
                 skip = off
         steps: list[tuple[System, Callable[[Report, bool], bool]]] = [
             (System.WINDOWS, lambda report, elevate: _windows.setup(
@@ -184,7 +184,7 @@ class Runshed:
             except RunshedError as e:
                 if not keep_going:
                     raise
-                report.bad(f"{system} jobs can't run here yet, so they go to GitHub's runners: {e}")
+                report.bad(f"{system} jobs can't run here yet, so they {self._meanwhile(system)}: {e}")
         return False
 
     # ---- the GitHub App ----
@@ -301,7 +301,7 @@ class Runshed:
                 "hour")
         if writes > APP_CALLS_AN_HOUR / 2:
             report.warn(f"{said}, which your other machines share: raise [service] heartbeat_seconds (jobs then "
-                        f"take longer to go to GitHub's runners after a crash)")
+                        f"take longer to go to GitHub's runners after a crash, with the fallback on)")
         else:
             report.good(said)
 
@@ -310,13 +310,20 @@ class Runshed:
         False makes them wait."""
         return {s.value: self.settings.fallback(s) for s in self.settings.serve}
 
+    def _meanwhile(self, *systems: System) -> str:
+        """What the systems' jobs do while this computer doesn't run them, in words."""
+        ways = {self.settings.fallback(s) for s in systems}
+        if len(ways) > 1:
+            return "wait or go to GitHub's runners, as each one's fallback says"
+        return "go to GitHub's runners" if ways == {True} else "wait"
+
     def fallback_words(self) -> str:
         """Where the served systems' jobs go while this computer is off, in words."""
         return fallback_words(self.fallback())
 
     def _can_start(self) -> dict[System, str]:
         """What start would stop on: no App, or no system ready. Returns why each system that isn't ready isn't: the
-        service runs the others, and the pick job sends its jobs to GitHub's runners until it is."""
+        service runs the others, and its jobs wait until it is (or go to GitHub's runners, with the fallback on)."""
         self.github()  # the App is there
         why = {system: reason for system, backend in self.backends().items()
                if (reason := backend.ready()) is not None}
@@ -338,7 +345,7 @@ class Runshed:
         task = self._service()
         report.section("Service")
         for system, why in self._can_start().items():
-            report.warn(f"not serving {system} jobs, which go to GitHub's runners: {why}")
+            report.warn(f"not serving {system} jobs, which {self._meanwhile(system)}: {why}")
         if (Path(sys.prefix) / "pyvenv.cfg").is_file() and (Path(sys.prefix).parent / "pyproject.toml").is_file():
             report.warn("running from a checkout: the task runs this checkout's environment (uv tool install the "
                         "package for a service that doesn't change with the checkout)")
@@ -387,7 +394,7 @@ class Runshed:
         for _ in range(90):
             state = _service.read_state(folder)
             if state and not state.get("running"):
-                report.good("stopped: heartbeat off (jobs go to GitHub's runners), VMs deleted")
+                report.good(f"stopped, VMs deleted: {self.fallback_words()}")
                 return
             self._sleep(1)
         if task is None:
@@ -456,7 +463,7 @@ class Runshed:
         if not chosen.repos:
             pages = ", ".join(f"{i.owner}'s at {_github.install_url(i.slug)}" for i in infos)
             report.bad(f"no repos to serve: install the App on your private repos ({pages})")
-        if chosen.repos:
+        if chosen.repos and any(self.fallback().values()):   # the pick job is only for the fallback
             _repos.check_pick_access(report, github)
         per_owner = Counter(repo.split("/")[0] for repo in chosen.repos)
         for owner, count in per_owner.items():

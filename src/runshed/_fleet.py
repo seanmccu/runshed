@@ -284,7 +284,7 @@ class Fleet:
 
     def _systems_up(self) -> list[System]:
         """Systems that can run jobs now: ready, and not waiting after a failure. A long wait stops the heartbeat,
-        so new jobs go to GitHub's runners meanwhile."""
+        so with the fallback on, new jobs go to GitHub's runners meanwhile."""
         now = self._clock()
         return [s for s, why in self.ready.items() if why is None and self.paused_until.get(s, 0) <= now]
 

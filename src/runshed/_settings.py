@@ -173,7 +173,7 @@ class Settings:
         return self.heartbeat_seconds * STALE_BEATS
 
     def fallback(self, system: System) -> bool:
-        """Whether this system's jobs go to GitHub's runners while this computer is off (the default), or wait."""
+        """Whether this system's jobs go to GitHub's runners while this computer is off, or wait (the default)."""
         return {System.WINDOWS: self.windows.fallback, System.LINUX: self.linux.fallback,
                 System.MACOS: self.macos.fallback}[system]
 

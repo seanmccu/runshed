@@ -53,9 +53,13 @@ runshed config                  # the settings it reads, checked, as config.toml
 
 - **`test`** checks a fresh VM on each system against [isolation.md](isolation.md). `--no-probe` skips the VMs.
   `--workflow` also runs the probe workflow and the languages workflow in `[github] probe_repo`, in a real job.
-- **`repo check`** checks the repo is private, served here and can call the pick workflow (its Actions policy too), that
-  its organization lets it have its own runners, and that each job's `runs-on` comes from the pick job. `--path CLONE`:
-  the repo's clone (default: this folder). `repo add` takes it too. More: [workflows.md](workflows.md).
+- **`repo check`** checks the repo is private and served here, that its organization lets it have its own runners,
+  and that its jobs run here: for a system whose `fallback` is off, a plain `runs-on: [self-hosted, runshed-<system>]`;
+  for one whose `fallback` is on, the pick job's answer. Where the pick job is used or needed, it also checks the repo
+  can call the pick workflow (its Actions policy too). `--path CLONE`: the repo's clone (default: this folder).
+- **`repo add`** prints those `runs-on` lines, and the pick job only for a system whose `fallback` is on. A job for a
+  system this computer doesn't serve, with its `fallback` off, is left for the computer that serves it: run
+  `repo add` there. It takes `--path` too. More: [workflows.md](workflows.md).
 - **`config`** has `--json`: the same, with `files` (the defaults and your `config.toml`).
 
 ## For scripts
@@ -84,7 +88,7 @@ Every command takes these, before its name (`runshed --quiet test`):
 | `phase` | while running: `starting` until its first pass over the repos ends, then `serving`; else `null` |
 | `task`, `service` | the state of the scheduled task, LaunchAgent or systemd service, and which of the three; both `null` where there is none, as in a container |
 | `heartbeat_seconds_ago` | how old its heartbeat is |
-| `stale_seconds` | older than this, jobs go to GitHub's runners |
+| `stale_seconds` | older than this, the heartbeat counts as off |
 | `systems` | the systems it serves |
 | `repos` | the repos it serves now |
 | `repos_filter` | `[github] repos`; empty: all |

@@ -1,11 +1,13 @@
 """Reads a repo's workflow files, in a local clone, for where each job runs: from the pick job's answer, on
-runshed's runners always, or on GitHub's runners always. runshed has no YAML parser (standard library only), so this
-reads the few keys it needs by their indentation, as GitHub's workflow files are written: a job under jobs:, its
-runs-on:, uses: and needs. Anything it can't follow is reported as such, never guessed."""
+runshed's runners always, or on GitHub's runners always; and says what to change for a job to run here. runshed has
+no YAML parser (standard library only), so this reads the few keys it needs by their indentation, as GitHub's
+workflow files are written: a job under jobs:, its runs-on:, uses: and needs. Anything it can't follow is reported
+as such, never guessed."""
 
 from __future__ import annotations
 
 import re
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
@@ -13,11 +15,13 @@ from pathlib import Path
 # The pick workflow, as a job calls it: uses: <owner>/runshed/.github/workflows/pick.yml@<ref>
 PICK_USES = re.compile(r"^[\w.-]+/runshed/\.github/workflows/pick\.yml@\S+$")
 _KEY = re.compile(r"^(\s*)([\w-]+):\s*(.*?)\s*$")
+# runshed's label in a runs-on: runshed-<system>, or runshed-${{ <expression> }} (a matrix naming each entry's system)
+_RUNSHED = re.compile(r"\brunshed-((windows|linux|macos)\b|\$\{\{)")
 
 
 class Runs(Enum):
     PICKED = "picked"          # runs-on comes from the pick job's answer
-    RUNSHED = "runshed"        # always waits for runshed's runners ([self-hosted, runshed-<system>])
+    RUNSHED = "runshed"        # always runs on runshed's runners ([self-hosted, runshed-<system>])
     OTHER = "other"            # always waits for a self-hosted runner that isn't runshed's
     GITHUB = "github"          # always on GitHub's runners
     CALLS = "calls"            # calls another workflow: its jobs pick their own runners
@@ -35,8 +39,8 @@ class Job:
 
     @property
     def system(self) -> str | None:
-        """The system a job on GitHub's runners runs, from its runs-on: linux, windows or macos; None when
-        runs-on doesn't say (an expression, a matrix, a label of its own)."""
+        """The system a job runs, from its runs-on: linux, windows or macos; None when runs-on doesn't say (an
+        expression, a matrix, a label of its own)."""
         text = self.runs_on.lower()
         if "${{" in text:
             return None
@@ -113,7 +117,7 @@ def jobs(workflow: str, text: str) -> list[Job]:
         from_pick = from_pick or ("matrix." in runs_on and any(f"needs.{p}.outputs" in whole for p in picks))
         if from_pick:
             runs = Runs.PICKED
-        elif re.search(r"\brunshed-(windows|linux|macos)\b", runs_on):
+        elif _RUNSHED.search(runs_on):
             runs = Runs.RUNSHED
         elif re.search(r"\bself-hosted\b", runs_on):
             runs = Runs.OTHER
@@ -146,33 +150,56 @@ PICK_JOB = """\
       vars: ${{{{ toJSON(vars) }}}}"""
 
 
-def changes(found: list[Job], uses: str) -> str:
-    """What to change, file by file, for each job on GitHub's runners to run where the pick job says: the pick job
-    to add (uses: the pick workflow at its pinned ref) where a workflow has none, then each job's needs and runs-on.
-    "" when there's nothing to change."""
+def route(job: Job, fallback: Mapping[str, bool], served: Collection[str]) -> str:
+    """How a job on GitHub's runners would run here: "pick", where the pick job says, for a system whose fallback is
+    on; "plain", always on runshed's runners, for a system served here with the fallback off; "skip" for a system
+    with the fallback off that this computer doesn't serve, whose jobs would wait for a computer that may not be
+    there. A job whose system runs-on doesn't say goes through the pick job when any system served here has the
+    fallback on. fallback: each system's setting; served: the systems this computer serves."""
+    if job.system is None:
+        return "pick" if any(fallback.get(s, False) for s in served) else "plain"
+    if fallback.get(job.system, False):
+        return "pick"
+    return "plain" if job.system in served else "skip"
+
+
+def changes(found: list[Job], uses: str, fallback: Mapping[str, bool], served: Collection[str]) -> str:
+    """What to change, file by file, for each job on GitHub's runners to run here (route): for a system whose
+    fallback is off, a plain runs-on with runshed's label; for one whose fallback is on, where the pick job says,
+    with the pick job to add (uses: the pick workflow at its pinned ref) where a workflow has none. "" when there's
+    nothing to change."""
     out: list[str] = []
     for workflow in dict.fromkeys(j.workflow for j in found):
         here = [j for j in found if j.workflow == workflow]
-        moving = [j for j in here if j.runs is Runs.GITHUB]
+        moving = [(j, route(j, fallback, served)) for j in here if j.runs is Runs.GITHUB]
         if not moving:
             continue
         pick = next((j.name for j in here if j.runs is Runs.PICK), None)
         out.append(f".github/workflows/{workflow}:")
-        if pick is None:
+        if pick is None and any(how == "pick" for _, how in moving):
             pick = "pick" if "pick" not in {j.name for j in here} else "runshed-pick"
             job_text = PICK_JOB.format(uses=uses).replace("  pick:", f"  {pick}:", 1)
             out += ["  Add the pick job under jobs:", "", job_text, ""]
         out.append("  Then, in each job that should run here:")
-        for job in moving:
-            needs = job.needs if pick in job.needs else (*job.needs, pick)
+        for job, how in moving:
             matrix = "matrix." in job.runs_on
-            output = "[matrix.system]" if matrix else f".{job.system or '<linux, windows or macos>'}"
-            out += ["", f"  {job.name}:   # now runs-on: {job.runs_on or '(none)'}",
-                    f"    needs: {needs[0] if len(needs) == 1 else '[' + ', '.join(needs) + ']'}",
-                    f"    runs-on: ${{{{ fromJSON(needs.{pick}.outputs{output}) }}}}"]
+            out += ["", f"  {job.name}:   # now runs-on: {job.runs_on or '(none)'}"]
+            if how == "skip":
+                out.append(f"    # this computer doesn't serve {job.system} jobs, and their fallback is off: run "
+                           "runshed repo add on the computer that does, or leave the job on GitHub's runners")
+                continue
+            if how == "pick" and pick is not None:
+                needs = job.needs if pick in job.needs else (*job.needs, pick)
+                output = "[matrix.system]" if matrix else f".{job.system or '<linux, windows or macos>'}"
+                out += [f"    needs: {needs[0] if len(needs) == 1 else '[' + ', '.join(needs) + ']'}",
+                        f"    runs-on: ${{{{ fromJSON(needs.{pick}.outputs{output}) }}}}"]
+            else:
+                label = ("${{ matrix.system }}" if matrix else job.system or "<linux, windows or macos>")
+                out.append(f"    runs-on: [self-hosted, \"runshed-{label}\"]" if matrix else
+                           f"    runs-on: [self-hosted, runshed-{label}]")
             if matrix:
                 out.append("    # with the matrix naming each entry's system: system: [linux, windows] (as in "
-                           "runshed's examples/using-pick.yml)")
+                           f"runshed's {'examples/using-pick.yml' if how == 'pick' else 'docs/workflows.md'})")
             elif job.system is None:
                 out.append("    # runshed can't tell this job's system from its runs-on: name it")
         out.append("")

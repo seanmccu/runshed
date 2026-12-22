@@ -175,7 +175,8 @@ enforced outside it, as agent sandboxes in sbx have, and doesn't touch WSL.
 ## Falling back to GitHub's runners
 
 Decided 2026-12-12: when a machine is off, asleep or broken, its jobs run on GitHub's runners instead of waiting. A
-job can't be moved once it's queued, so where it runs is chosen before it's queued.
+job can't be moved once it's queued, so where it runs is chosen before it's queued. From 2026-12-21 (#132) this is a
+setting, off by default ([below](#off-by-default)); the rest of this section is how it works when it's on.
 
 - **The heartbeat:** while the service runs, it writes the time into a variable in each repo it serves, every
   minute: `RUNSHED_WINDOWS_SEEN`, `RUNSHED_LINUX_SEEN` and `RUNSHED_MACOS_SEEN`. A personal account has no
@@ -212,9 +213,8 @@ job can't be moved once it's queued, so where it runs is chosen before it's queu
   pace. The default stays 60: at a few repos it takes a small share of the limit, and it notices a crash within 3
   minutes. `runshed test` warns past half the limit.
 - **Turning the fallback off** (runshed#21): `[<system>] fallback = false` makes a system's jobs wait for its machine
-  instead, for someone who would rather wait than pay, or whose jobs only work on their own machines. The default
-  stays on: an update changes nothing, and CI never sits waiting for a machine that's asleep with nothing on the PR
-  but a comment. The service writes the setting to each repo it serves as `RUNSHED_<SYSTEM>_FALLBACK` (only when
+  instead, for someone who would rather wait than pay, or whose jobs only work on their own machines. It was a
+  setting with the default on, until #132 turned it off. The service writes the setting to each repo it serves as `RUNSHED_<SYSTEM>_FALLBACK` (only when
   it's off; the variable is deleted otherwise), once per repo while it runs, so the pick job reads it through the
   same `toJSON(vars)` and callers' workflows don't change. An organization can set it once as an organization
   variable instead. Per system, because each `config.toml` belongs to one machine, so machines serving different
@@ -224,6 +224,32 @@ job can't be moved once it's queued, so where it runs is chosen before it's queu
   rescue above skips a system whose variable is false, since a re-run would only wait again. A repo that leaves
   the served list gets the variable deleted along with its heartbeat set to 0, so it never waits for a machine
   that no longer serves it. The PR comment says the jobs are waiting, and when they're back.
+
+### Off by default
+
+Decided 2026-12-21 (#132): `[<system>] fallback` is `false` by default. runshed exists so that CI doesn't need
+GitHub's paid runners, yet with the fallback on every workflow run starts with the pick job on GitHub's `ubuntu-slim`
+runner, and every job of a machine that's off runs on GitHub's runners: a served repo never stopped paying. With the
+fallback off, a job's `runs-on` is plainly `[self-hosted, runshed-<system>]`, with no pick job, and the repo uses no
+Actions minutes. A job then waits while every machine serving its system is off (GitHub cancels it after 24 hours),
+and nothing on the PR says so: a check that sits queued is the sign.
+
+- **`repo add` and `repo check` follow each system's setting:** a plain `runs-on` where the fallback is off, the pick
+  job where it's on. `repo add` prints a plain `runs-on` only for a system the computer it runs on serves, since a
+  job for a system no computer serves would wait until GitHub cancels it; the pick job would have sent it to GitHub.
+  The pick workflow's own checks (the Actions policy, pick access) run only where the workflows call it or would.
+- **The heartbeat stays on** with the fallback off. It costs API calls, not Actions minutes. A repo that still calls
+  the pick job reads it: with the fallback variable `false`, the pick job sends the jobs to runshed's runner either
+  way, and the heartbeat lets it tell a machine that's on from one that's off, so it doesn't report every run as
+  waiting. Dropping it would have meant changing `pick.yml`, which callers get only when they move their pin.
+- **Stranded jobs aren't moved** with the fallback off: the rescue already skipped a system whose variable is
+  `false`, since a re-run would wait for the same machine.
+- **Upgrading:** each machine writes its setting to the repos it serves, so a machine on a release from before this
+  (on by default) and one after (off) that serve the same system overwrite each other, and `runshed test` warns.
+  Machines serving one system are upgraded together, or have `fallback` set in their `config.toml` first.
+- **Not done:** a fallback that survives a crash without the pick job, where runshed would write each system's
+  `runs-on` to a repo variable ahead of time and another machine would flip it when the heartbeat goes stale. Left
+  for later.
 
 ## Several computers serving one system
 
@@ -254,7 +280,7 @@ while another serves. There's no lock or leader between them; each one's service
   which computer ran a job.
 - **The heartbeat stays as it is**, one variable per system, written by every computer serving it: the last write
   wins, and it means what the pick job needs, that some computer serves the system. A computer that stops writes
-  `0`, so jobs go to GitHub's runners for up to a heartbeat until another writes. Dropping the heartbeat for a
+  `0`, so with the fallback on, jobs go to GitHub's runners for up to a heartbeat until another writes. Dropping the heartbeat for a
   fallback after a job waits a few minutes was weighed and rejected: GitHub can't move a queued job and a workflow's
   token can't list runners, so with every computer off, something on GitHub's side would have to cancel and re-run
   each run, and every job would wait first.
@@ -318,8 +344,9 @@ so a new runner leaves 49 days to update. Nothing updated the pins but someone r
 - **The service stops in time.** A job queued for a runner GitHub won't use waits. Every 6 hours, the service looks
   for the first runner release after its pin (the first, not the newest: GitHub's clock starts when the pin stops
   being the newest). 61 days after it, two days before GitHub stops, every system it serves counts as not ready: the
-  heartbeat stops, so the pick job sends new jobs to GitHub's runners, and jobs already queued are moved there after
-  5 minutes, as for a quiet machine. `runshed test` warns from 40 days and fails from 61.
+  heartbeat stops, so with the fallback on, the pick job sends new jobs to GitHub's runners, and jobs already queued
+  are moved there after 5 minutes, as for a quiet machine; with it off, they wait for an update. `runshed test` warns
+  from 40 days and fails from 61.
 
 ## Repos, not organization-level runners
 
@@ -359,7 +386,7 @@ single-use runners, a heartbeat per repo, through an App the organization owns.
   when GitHub answers, and otherwise says where to look.
 - **The repo's Actions policy.** A repo that allows only its own account's actions, or only selected ones, can't call
   the pick workflow unless it's allowed. `repo check` reads the repo's policy (Administration, which the App has)
-  and says so.
+  and says so, where the repo uses the pick job or would.
 - **Not yet:** organization-level runners, or the heartbeat as one organization variable instead of one per repo.
   Both need organization permissions; repo-level keeps one App's permissions the same on any account.
 
