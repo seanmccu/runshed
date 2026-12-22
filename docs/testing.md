@@ -98,7 +98,8 @@ what it checks. A new feature, or a change to how the service or a VM behaves, a
 request: [live-test](../.agents/skills/live-test/SKILL.md) has the steps, and how to run it.
 
 A whole run takes about 15 to 18 minutes on a computer that serves Windows and Linux. Most scenarios take a minute or
-two, `quiet` about 4.5 (a job has to wait past the time after which runshed would move it), `languages` about 6.5
-(a fresh VM installs Java, .NET and Rust), and `obsolete-run` and `conflicted-run` 3 to 4 each on Linux (a job keeps
-the one VM busy for 2 minutes while other runs queue behind it). So while working on a change, run the scenario that covers it, on one
+two, `quiet` about 4.5 (a job has to wait past the time after which runshed would move it), `queue-timeout` about 7
+(a job has to wait 2 minutes behind another that keeps the VM), `languages` about 6.5 (a fresh VM installs Java,
+.NET and Rust), and `obsolete-run` and `conflicted-run` 3 to 4 each on Linux (a job keeps the one VM busy for 2
+minutes while other runs queue behind it). So while working on a change, run the scenario that covers it, on one
 system, and the whole run before the last pull request of a change or a release.

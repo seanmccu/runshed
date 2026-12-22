@@ -186,6 +186,13 @@ failing gets no new VM for a while (`no new VM for ... s after ... failed in a r
 GitHub cancels a job that has waited 24 hours ([workflows.md](workflows.md#when-your-machine-is-off)). A job for a
 system that no computer serving the repo has waits too: `runshed status` on each says which systems it serves.
 
+**A run was cancelled after a long wait, and nobody cancelled it.** One of its jobs waited for a runner longer than
+`[service] queue_timeout_minutes` on a computer serving its system, whose log (`logs/serve.log` in the home folder) says
+so: `run ...: job "..." waited ... minutes for a runshed-<system> runner, ...: cancelled`. The line also says why the
+job waited: all the system's VMs were busy (raise the limit, or `[<system>] max`, or add a computer), or the system
+can't run jobs there (the reason is in the line, and in `runshed status`). Re-run the run on GitHub: runshed doesn't
+([workflows.md](workflows.md#when-your-machine-is-off)).
+
 **A run was cancelled before it started, and nobody cancelled it.** The service cancels a queued run that a newer
 push to the same pull request or branch replaced, or whose pull request has a merge conflict. Its log says which
 run and why: `run ... cancelled before it started: run ... is newer`, or `the PR has a merge conflict`. Push again, or

@@ -37,6 +37,19 @@ A job waits in GitHub's queue until a machine serving its system takes it: anoth
 ([setup.md](setup.md#several-computers-per-system)), or yours when it's back. GitHub cancels a job that has waited 24
 hours. A job that had started on a machine that went off fails, and runs again when you re-run it.
 
+To have CI fail sooner when a computer is on but busy, or can't run jobs, lower `[service] queue_timeout_minutes`
+([configuration.md](configuration.md)): the service cancels the run of a job that has waited longer for a runner, and
+its log says how long the job waited and why. Set it above your longest normal wait, such as 240: one slow job can
+hold the next for `job_timeout_minutes`, and a cancel takes the whole run with it, its jobs on other systems too.
+
+- **It doesn't shorten the wait for a computer that is off.** Only a running computer that serves the job's system
+  cancels its run. While none runs, GitHub's 24 hours hold.
+- **A computer coming back runs what's queued.** A job's wait counts from when it was queued, or from when the
+  service started or the Mac woke, whichever is later. So the jobs left from a night it was off run when it comes
+  back, and one is cancelled only if it then waits past the limit again.
+- **Only where the fallback is off.** With it on, a job goes to GitHub's runners instead.
+- **The run isn't started again.** Re-run it on GitHub, or push again.
+
 ## Runs cancelled before they start
 
 When several people or agents push to one repo, many queued runs are pointless by the time a VM is free. The service

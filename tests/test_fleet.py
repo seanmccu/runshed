@@ -610,6 +610,108 @@ def test_a_dropped_run_that_never_finishes_is_forgotten_after_ten_minutes() -> N
     assert len(h.github.made) == 1
 
 
+def expiring(**values: str) -> Harness:
+    """A fleet that cancels a run whose job waited more than 2 minutes, in a repo whose variable says the Windows
+    fallback is off, as the service wrote it."""
+    h = Harness(make_settings(RUNSHED_SERVICE_QUEUE_TIMEOUT_MINUTES="2", **values))
+    h.github.seen = {("me/one", "RUNSHED_WINDOWS_FALLBACK"): "false", ("me/one", "RUNSHED_MACOS_FALLBACK"): "false"}
+    return h
+
+
+def waiting(n: int = 7, age: float = 0, label: str = "runshed-windows") -> QueuedJob:
+    """A job of run n * 10, queued age seconds before the service started."""
+    return QueuedJob("me/one", n, n * 10, "test", ("self-hosted", label), 10_000.0 - age)
+
+
+def test_a_run_whose_job_waited_too_long_behind_a_busy_vm_is_cancelled_once_and_not_re_run() -> None:
+    h = expiring()
+    h.github.jobs["me/one"] = [waiting(n=1)]
+    h.fleet.tick()   # the one VM starts, for this job
+    h.github.jobs["me/one"] = [waiting(n=2)]   # the next job waits behind it
+    h.now[0] += 120
+    h.fleet.tick()
+    assert h.github.calls == []   # at the limit, not past it
+    h.now[0] += 1
+    h.fleet.tick()
+    h.fleet.tick()   # GitHub still lists the job as queued while the run cancels
+    assert h.github.calls == [("cancel", "me/one", 20)]
+    assert [text for _, text in h.logs if "run 20" in text] == [
+        'me/one: run 20: job "test" waited 2 minutes for a runshed-windows runner, with the VM busy: cancelled '
+        "(queue_timeout_minutes is 2)"]
+    h.github.statuses[20] = "completed"
+    h.github.jobs["me/one"] = []
+    h.fleet.tick()
+    h.fleet.tick()
+    assert h.github.calls == [("cancel", "me/one", 20)] and len(h.github.made) == 1   # no re-run, no VM for it
+
+
+def test_the_log_says_why_the_job_waited_and_no_vm_starts_for_it_in_the_same_tick() -> None:
+    h = expiring()
+    h.backend.why = "Windows Sandbox is off"
+    h.github.jobs["me/one"] = [waiting(n=1)]
+    h.now[0] += 121
+    h.fleet.tick()
+    assert h.said("for a runshed-windows runner, while windows jobs can't run here (Windows Sandbox is off): cancelled")
+    h.backend.why = None
+    h.fleet.paused_until[WIN] = h.now[0] + 600   # a VM failed: none is started for a while
+    h.github.jobs["me/one"] = [waiting(n=2)]
+    h.fleet.tick()
+    assert h.said('run 20: job "test" waited 2 minutes for a runshed-windows runner, while no windows VM is started '
+                  "after one failed: cancelled")
+    h.fleet.paused_until.clear()
+    h.github.jobs["me/one"] = [waiting(n=3)]   # nothing in the way now: this tick would have started its VM
+    h.fleet.tick()
+    assert h.said("run 30") and h.said("and no runner took it: cancelled")
+    assert [run for _, _, run in h.github.calls] == [10, 20, 30] and h.github.made == []
+
+
+def test_only_a_job_of_a_system_this_computer_serves_with_its_fallback_off_is_cancelled() -> None:
+    h = expiring()
+    h.backend.why = "Windows Sandbox is off"
+    hosted = QueuedJob("me/one", 2, 20, "test", ("ubuntu-24.04",))
+    h.github.jobs["me/one"] = [waiting(n=1, label="runshed-macos"), hosted]
+    h.now[0] += 100_000
+    h.fleet.tick()
+    assert h.github.calls == []   # the Mac's job is the Mac's to cancel, and GitHub's runner is GitHub's
+    on = expiring(RUNSHED_WINDOWS_FALLBACK="true")
+    on.backend.why = "Windows Sandbox is off"
+    on.github.jobs["me/one"] = [waiting(n=1)]
+    on.now[0] += 121
+    on.github.seen = {("me/one", "RUNSHED_WINDOWS_SEEN"): str(on.now[0])}   # another computer serves Windows now
+    on.fleet.tick()
+    assert on.github.calls == []   # with the fallback on, a long wait is the pick job's and the rescue's
+
+
+def test_a_jobs_wait_counts_from_when_the_service_started_or_the_computer_woke() -> None:
+    h = expiring()
+    h.backend.why = "Windows Sandbox is off"
+    h.github.jobs["me/one"] = [waiting(n=1, age=5000)]   # left from while this computer was off
+    h.fleet.tick()
+    h.now[0] += 100
+    h.fleet.tick()
+    assert h.github.calls == []
+    h.fleet.woke()   # it slept meanwhile: the wait starts again
+    h.now[0] += 120
+    h.fleet.tick()
+    assert h.github.calls == []
+    h.now[0] += 1
+    h.fleet.tick()
+    assert h.github.calls == [("cancel", "me/one", 10)] and h.said('job "test" waited 87 minutes')   # in all
+
+
+def test_by_default_a_job_is_left_to_githubs_24_hours() -> None:
+    h = Harness()
+    h.github.seen = {("me/one", "RUNSHED_WINDOWS_FALLBACK"): "false"}
+    h.backend.why = "Windows Sandbox is off"
+    h.github.jobs["me/one"] = [waiting(n=1)]
+    h.now[0] += 24 * 3600
+    h.fleet.tick()
+    assert h.github.calls == []
+    h.now[0] += 1
+    h.fleet.tick()   # GitHub cancels it about now too: cancelling a run already cancelled is fine
+    assert h.github.calls == [("cancel", "me/one", 10)]
+
+
 def test_sleep_turns_the_heartbeat_off_until_waking() -> None:
     h = Harness()
     h.fleet.tick()
