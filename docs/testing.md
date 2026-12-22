@@ -79,7 +79,8 @@ costs about 3 minutes of GitHub's `ubuntu-slim` runner: two pick jobs, and the j
 `obsolete-run` and `conflicted-run` check the runs the service cancels before they start
 ([workflows.md](workflows.md#runs-cancelled-before-they-start)). They push to branches and open pull requests in the
 run's repo, where a workflow of the test's runs for each push, and run on one system only, Linux where the computer
-serves it, since the check is the same for every system. `conflicted-run` is a `SKIP` while the installed service's
+serves it, since the check is the same for every system. Each also runs the cancelled run again by hand, and checks
+that it then passes. `conflicted-run` is a `SKIP` while the installed service's
 App has no Pull requests: Read-only permission ([setup.md](setup.md#a-permission-a-newer-runshed-asks-for)).
 
 How it stays apart from the installed service:
@@ -130,7 +131,7 @@ turn its display off and keep going, and the scenario is a `SKIP` that names the
 uv run python tests/live run --only sleep --sleep
 ```
 
-A whole run takes about 15 to 18 minutes on a computer that serves Windows and Linux, without `--paid`, and about 40
+A whole run takes about 35 minutes on a computer that serves Windows and Linux, without `--paid`, and about 40
 on a Mac with one VM at a time. Most scenarios take a minute or two, `quiet` about 4.5 (a job has to wait past the
 time after which runshed would move it), `queue-timeout` about 7 (a job has to wait 2 minutes behind another that
 keeps the VM), `languages` about 6.5 (a fresh VM installs Java, .NET and Rust), and `obsolete-run` and

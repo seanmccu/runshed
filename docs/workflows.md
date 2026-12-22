@@ -68,6 +68,7 @@ cancels two kinds while they still wait for one of its runners, so the VM goes t
 The run shows as cancelled on GitHub, and the service's log says which run and why. It isn't run again: push again,
 or re-run it on GitHub. What to know:
 
+- **A run you run again is left alone,** even while the newer run or the merge conflict is still there.
 - **The whole run stops.** GitHub can't cancel a single job. So a run with one job still waiting and others already
   running is cancelled as a whole, on GitHub's runners too.
 - **Only runs waiting for runshed.** A run whose queued jobs all wait for GitHub's runners is left alone.
@@ -155,7 +156,7 @@ pull request's comment and the run's summary: "the local runner is too far behin
 
 **Move the pin first.** A workflow pins the pick workflow to a commit, and a commit from before overflow ignores both
 variables, so its jobs keep going to your machine. In each workflow, change the commit in
-`uses: seanmccu/runshed/.github/workflows/pick.yml@<commit>` to one that has overflow: a release after 0.4.0. Nothing
+`uses: seanmccu/runshed/.github/workflows/pick.yml@<commit>` to one that has overflow: 0.5.0 or newer. Nothing
 else in the workflow changes: the pick job's inputs and outputs are the same.
 
 ## Stopping for good

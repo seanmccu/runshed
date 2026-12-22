@@ -54,12 +54,12 @@ idle_minutes = 10
 # sites = ["..."]. Apply with runshed restart.
 languages = ["python", "node", "go", "java", "dotnet", "rust"]
 # true: a queued run is cancelled when a newer run of the same workflow is queued for the same pull request or branch,
-# so only the newest push takes a VM. Never on the default branch, and never a scheduled or manually started run.
-# false: every run runs. Apply with runshed restart.
+# so only the newest push takes a VM. Never on the default branch, and never a run that was scheduled, started by hand
+# or run again. false: every run runs. Apply with runshed restart.
 cancel_obsolete_runs = true
 # true: a queued run of a pull request that has a merge conflict is cancelled, since the pull request has to be pushed
-# again anyway. Needs the App's Pull requests: Read-only permission: without it, this is skipped with a line in the
-# log. Apply with runshed restart.
+# again anyway. Never a run that was run again. Needs the App's Pull requests: Read-only permission: without it, this
+# is skipped with a line in the log. Apply with runshed restart.
 cancel_conflicted_runs = true
 
 # ---- What each language downloads, for Linux jobs ----------------------------------------------------------------

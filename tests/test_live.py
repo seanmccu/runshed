@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import argparse
 import base64
+import importlib.util
 import re
 import sys
+import tomllib
 from datetime import datetime
 from pathlib import Path
+from types import ModuleType
 from typing import Any
 
 import pytest
@@ -16,10 +20,19 @@ sys.path.insert(0, str(Path(__file__).resolve().parent / "live"))
 import github  # noqa: E402 (tests/live's modules import each other by name)
 import install  # noqa: E402
 import machines  # noqa: E402
-from scenarios import conflicted_run, every, sleep  # noqa: E402
+from scenarios import Found, Scenario, conflicted_run, every, sleep  # noqa: E402
 
 from runshed import _fleet, _macos, _service  # noqa: E402
 from runshed._settings import Names, System, load_settings  # noqa: E402
+
+
+def live_main() -> ModuleType:
+    """tests/live's command line, which can't be imported by name: it's a __main__."""
+    spec = importlib.util.spec_from_file_location("live_main", machines.ROOT / "tests" / "live" / "__main__.py")
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 def test_a_machines_config_is_valid_and_gives_it_the_tests_names(tmp_path: Path) -> None:
@@ -230,6 +243,88 @@ def test_every_run_a_push_started_is_cancelled_with_the_runs_the_test_started(
     assert repo.started == [] and repo.branches == []
 
 
+def test_a_run_that_finishes_before_its_cancel_is_fine_and_a_failed_cancel_stops_no_other(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    refused = {1: "Cannot cancel a workflow run that is completed. (HTTP 409)", 2: "Server Error (HTTP 500)"}
+    cancelled: list[int] = []
+
+    def api(path: str, method: str = "GET", body: object = None) -> object:
+        if method == "GET":
+            return {"status": "in_progress"}
+        run_id = int(path.split("/")[-2])
+        if run_id in refused:
+            raise machines.Stop(f"gh api -X POST failed: gh: {refused[run_id]}")
+        cancelled.append(run_id)
+        return None
+
+    monkeypatch.setattr(github, "api", api)
+    repo = github.Repo("me/x")
+    repo.started = [1, 3]
+    repo.cancel_started()
+    assert cancelled == [3] and repo.started == []
+    repo.started = [2, 4]
+    with pytest.raises(machines.Stop, match="couldn't cancel run 2: .*HTTP 500"):
+        repo.cancel_started()
+    assert cancelled == [3, 4] and repo.started == []   # the next scenario doesn't try run 2 again
+
+
+def test_a_run_that_is_run_again_is_waited_for_until_github_shows_its_new_attempt(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    shown = [1, 1, 1, 2]   # before the re-run, then twice the old attempt still, then the new one
+    calls: list[str] = []
+
+    def api(path: str, method: str = "GET", body: object = None) -> object:
+        if method == "POST":
+            calls.append(path)
+            return None
+        return {"status": "completed", "run_attempt": shown.pop(0) if len(shown) > 1 else shown[0]}
+
+    monkeypatch.setattr(github, "api", api)
+    monkeypatch.setattr(github.time, "sleep", lambda _: None)
+    repo = github.Repo("me/x")
+    repo.rerun(7)
+    assert calls == ["/repos/me/x/actions/runs/7/rerun"] and repo.started == [7] and shown == [2]
+    with pytest.raises(machines.Stop, match="didn't start run 7 again within 0 s"):   # still attempt 2
+        repo.rerun(7, timeout=0)
+
+
+def test_a_scenario_that_stops_in_its_last_checks_fails_and_the_next_one_runs(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    live = live_main()
+
+    class FakeRepo:
+        full_name = "me/x"
+        broken = True
+
+        @classmethod
+        def make(cls) -> FakeRepo:
+            return cls()
+
+        def cancel_started(self) -> None:
+            if self.broken:
+                self.broken = False
+                raise machines.Stop("couldn't cancel run 2: HTTP 500")
+
+        def runners(self) -> list[str]:
+            return []
+
+    ran: list[str] = []
+    found = [Found(name, "", Scenario(lambda world, systems, results, name=name: ran.append(name)))
+             for name in ("first", "second")]
+    host = machines.Host({}, "", frozenset())
+    monkeypatch.setattr(live, "Repo", FakeRepo)
+    monkeypatch.setattr(live, "TEST_HOME", tmp_path)
+    monkeypatch.setattr(live, "installed_running", lambda: False)
+    monkeypatch.setattr(live, "leftovers", lambda world, runners: [])
+    monkeypatch.setattr(live.time, "sleep", lambda _: None)
+    monkeypatch.setattr(machines.Host, "now", staticmethod(lambda: host))
+    args = argparse.Namespace(paid=False, sleep=False, keep=False)
+    assert live.test(args, found, ["linux"], machines.THIS_CHECKOUT) == 1
+    said = capsys.readouterr().out
+    assert ran == ["first", "second"] and "FAIL first stopped after its scenario: couldn't cancel run 2" in said
+    assert "| first | FAIL (it stopped in the checks after it) |" in said and "| second | PASS (0 checks) |" in said
+
+
 def test_the_conflict_scenario_knows_the_services_line_for_a_missing_permission() -> None:
     # What the scenario skips on, and the lines both scenarios look for in a machine's log
     assert conflicted_run.NO_PULLS == _fleet.NO_PULLS
@@ -361,6 +456,15 @@ def test_runshed_picks_a_release_a_wheel_or_a_git_ref(tmp_path: Path) -> None:
         "git", "a" * 40, None, "feature/live-test at aaaaaaaaaaaa")
     tag = install.source("v0.4.0", commits(**{"v0.4.0": "b" * 40}))
     assert (tag.kind, tag.release) == ("git", (0, 4, 0))   # a release's tag is that release: needs compare it
+
+
+def test_an_installed_runshed_gets_no_dependency_younger_than_this_checkout_would() -> None:
+    project = tomllib.loads((machines.ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    assert install.OLD_ENOUGH == project["tool"]["uv"]["exclude-newer"]
+    command = install.pip_install("uv", Path("python"), "runshed==0.4.0")
+    assert command[command.index("--exclude-newer") + 1] == install.OLD_ENOUGH
+    assert command[command.index("--exclude-newer-package") + 1] == "runshed=0 days"   # but any runshed
+    assert command[-1] == "runshed==0.4.0"
 
 
 def test_runshed_refuses_what_it_cant_find(tmp_path: Path) -> None:

@@ -312,8 +312,8 @@ queued run for good, before it starts a VM for it (`Fleet._drop`):
   cancel are taken out of what the rest of the pass sees. So no runner is started for a run cancelled in the same
   pass, and the stranded rescue never moves one.
 - **Once.** GitHub lists a run's jobs as queued for some seconds while it cancels. The service remembers the run
-  until GitHub says it has finished, or for 10 minutes, and meanwhile neither cancels it nor logs it again. It never
-  re-runs it: whoever wants the run again re-runs it on GitHub, or pushes.
+  until GitHub says it has finished or shows a new attempt of it, or for 10 minutes, and meanwhile neither cancels it
+  nor logs it again. It never re-runs it: whoever wants the run again re-runs it on GitHub, or pushes.
 - **Never a run the stranded rescue is moving.** That one is about to run again on GitHub's runners.
 - **Two computers** may cancel the same run. GitHub answers the second with "already cancelled", which is fine.
 - **The whole run.** GitHub has no call that cancels one job, so a run's other jobs stop with it, as in the rescue.
@@ -376,6 +376,10 @@ add it, and it does nothing about conflicts. So the service cancels two kinds of
   higher run number: a run for the same commit replaces nothing. A fork's branch of the same name is another branch.
   A run lists every open pull request from its branch without saying which one started it, so it's cancelled for a
   conflict only when each of them has one. What GitHub leaves out of a run counts as not known.
+- **Never a run that was run again** (2026-12-22, #135). Whoever re-runs a cancelled run wants its result, and the
+  newer run or the conflict that cancelled it is often still there: it would be cancelled again each time. So only a
+  first attempt (`run_attempt` 1) is ever cancelled for these two reasons. One the stranded rescue ran again is left
+  alone too.
 - **The permission is optional.** An App made before has no Pull requests permission, and GitHub refuses the read.
   The conflict check is then off for that App's account, with one line in the log, until the permission is added
   and the service restarted; `runshed test` warns, and doesn't fail. Everything else works as before.

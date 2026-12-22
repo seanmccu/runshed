@@ -300,7 +300,7 @@ def test_each_listed_run_keeps_what_says_whether_a_newer_one_replaces_it(app: _g
     http = github_http()
     http.on("GET", r"runs\?status=queued", reply(200, {"workflow_runs": [
         {"id": 1, "workflow_id": 7, "run_number": 31, "event": "pull_request", "head_branch": "feature-x",
-         "head_sha": "abc", "name": "CI", "head_repository": {"full_name": "me/one"},
+         "head_sha": "abc", "name": "CI", "head_repository": {"full_name": "me/one"}, "run_attempt": 2,
          "pull_requests": [{"number": 45, "head": {"ref": "feature-x"}}, {"number": 46}, {"id": 9}, "x"]},
         {"id": 2, "workflow_id": 7, "run_number": 32, "event": "push", "head_branch": None, "head_sha": None,
          "head_repository": None, "pull_requests": None}]}))
@@ -309,7 +309,7 @@ def test_each_listed_run_keeps_what_says_whether_a_newer_one_replaces_it(app: _g
     http.on("GET", r"runs/1/jobs", reply(200, {"jobs": [{"id": 10, "status": "queued", "labels": ["self-hosted"]}]}))
     jobs = gh(http, app).active_jobs("me/one")
     first, second, third = jobs.runs   # one that changed lists in between is there once, as it was listed last
-    assert first == _github.Run(1, 7, 31, "pull_request", "feature-x", "abc", "me/one", "CI", (45, 46))
+    assert first == _github.Run(1, 7, 31, "pull_request", "feature-x", "abc", "me/one", "CI", (45, 46), 2)
     assert second == _github.Run(2) and third == _github.Run(3)
     assert {j.run_id for j in jobs.queued} == {1}   # which of the runs has a queued job
 

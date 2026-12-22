@@ -3,18 +3,20 @@
 ## Unreleased
 
 - Features
-  - **Breaking:** the fallback to GitHub's runners is off by default: while a machine is off, its jobs wait for it, and a repo needs no pick job ([#137](https://github.com/seanmccu/runshed/pull/137))
+  - **Breaking:** the fallback to GitHub's runners is off by default: while a machine is off, its jobs wait for it, and a repo needs no pick job; `fallback = true` turns it on ([#137](https://github.com/seanmccu/runshed/pull/137))
   - `runshed repo add` prints a plain `runs-on` for a system whose fallback is off, and `repo check` takes it as right ([#137](https://github.com/seanmccu/runshed/pull/137))
   - The README has setup steps to paste for Windows, Linux and macOS ([#130](https://github.com/seanmccu/runshed/pull/130))
   - `runshed init` turns on the Windows Hypervisor Platform for Linux jobs too, with the same prompt and restart as Windows Sandbox ([#136](https://github.com/seanmccu/runshed/pull/136))
   - A new setting, `[service] queue_timeout_minutes`, cancels a run whose job has waited longer for a runner, where the fallback is off ([#154](https://github.com/seanmccu/runshed/pull/154))
-  - A queued run that a newer push to its pull request or branch replaced is cancelled before it takes a VM; `[service] cancel_obsolete_runs = false` turns it off ([#155](https://github.com/seanmccu/runshed/pull/155))
-  - A queued run of a pull request with a merge conflict is cancelled too, which needs the App's new Pull requests: Read-only permission; `[service] cancel_conflicted_runs = false` turns it off ([#155](https://github.com/seanmccu/runshed/pull/155))
+  - A queued run that a newer push to its pull request or branch replaced is cancelled before it takes a VM, unless someone ran it again; `[service] cancel_obsolete_runs = false` turns it off ([#155](https://github.com/seanmccu/runshed/pull/155), [#169](https://github.com/seanmccu/runshed/pull/169))
+  - A queued run of a pull request with a merge conflict is cancelled too, which needs the App's new Pull requests: Read-only permission; `[service] cancel_conflicted_runs = false` turns it off ([#155](https://github.com/seanmccu/runshed/pull/155), [#169](https://github.com/seanmccu/runshed/pull/169))
   - A new setting for each system, `overflow_after`: with its fallback on, new jobs go to GitHub's runners while more than that many wait for a free VM ([#156](https://github.com/seanmccu/runshed/pull/156))
+  - `runshed test` warns about an `overflow_after` that does nothing, as the system's fallback is off ([#169](https://github.com/seanmccu/runshed/pull/169))
 - Bugfixes
   - The probe workflow's Linux job no longer reports the public address reached when nothing answers ([#145](https://github.com/seanmccu/runshed/pull/145))
   - A Linux VM deleted while its runner waits for a job no longer leaves the runner registered, or its place taken, until the job's timeout ([#148](https://github.com/seanmccu/runshed/pull/148))
   - `runshed test --workflow` no longer reports Python as failed on Windows: the languages workflow sets it up with uv there ([#161](https://github.com/seanmccu/runshed/pull/161))
+  - `runshed repo add` links to the examples for a matrix, which an install from PyPI doesn't have ([#170](https://github.com/seanmccu/runshed/pull/170))
 
 ## 0.4.0 - 2026-12-17
 

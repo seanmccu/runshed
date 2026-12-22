@@ -268,6 +268,18 @@ class Repo:
         return self.start(WORKFLOW, {"label": label(system), "tag": f"{system}-{tag()}", "seconds": str(seconds),
                                      "count": json.dumps(list(range(1, count + 1)))})
 
+    def rerun(self, run_id: int, timeout: float = 60) -> None:
+        """Runs a finished run again, as Re-run on its page does, and returns once GitHub shows the new attempt:
+        until then it still answers with the old one, which is completed."""
+        before = int(self.run(run_id).get("run_attempt") or 1)
+        api(f"/repos/{self.full_name}/actions/runs/{run_id}/rerun", "POST")
+        self.started += [run_id] if run_id not in self.started else []
+        deadline = time.monotonic() + timeout
+        while int(self.run(run_id).get("run_attempt") or 1) <= before:
+            if time.monotonic() > deadline:
+                raise Stop(f"GitHub didn't start run {run_id} again within {int(timeout)} s")
+            time.sleep(2)
+
     def run(self, run_id: int) -> dict[str, Any]:
         return dict(self._of_run(f"/repos/{self.full_name}/actions/runs/{run_id}"))
 
@@ -308,14 +320,23 @@ class Repo:
 
     def cancel_started(self) -> None:
         """Cancels every run started that hasn't completed, so none waits for a machine that's gone: those the test
-        started itself, and those a push to one of its branches started."""
+        started itself, and those a push to one of its branches started. A run that finishes just before its
+        cancel is fine: GitHub refuses that with a 409, which the service takes the same way. When another cancel
+        fails, the rest are still cancelled, and then Stop says which failed."""
         for branch in self.branches:
             self.adopt(branch)
         self.branches.clear()
-        for run_id in self.started:
-            if self.run(run_id).get("status") != "completed":
-                api(f"/repos/{self.full_name}/actions/runs/{run_id}/cancel", "POST")
-        self.started.clear()
+        started, self.started = self.started, []
+        failed: list[str] = []
+        for run_id in started:
+            try:
+                if self.run(run_id).get("status") != "completed":
+                    api(f"/repos/{self.full_name}/actions/runs/{run_id}/cancel", "POST")
+            except Stop as refused:
+                if "HTTP 409" not in str(refused):
+                    failed.append(f"run {run_id}: {refused}")
+        if failed:
+            raise Stop("couldn't cancel " + "; ".join(failed))
 
     def runners(self) -> list[str]:
         return [str(r.get("name", "")) for r in api(f"/repos/{self.full_name}/actions/runners").get("runners", [])]

@@ -76,7 +76,8 @@ def preflight(systems: Sequence[str]) -> None:
 
 def scenario(found: Found, folder: Path, repo: Repo, runshed: Runshed, shared: Path, systems: Sequence[str],
              keep: bool) -> Results:
-    """Runs a scenario in a world of its own, then the checks after every scenario. Raises Skip."""
+    """Runs a scenario in a world of its own, then the checks after every scenario. Raises Skip, and Stop when
+    something after the scenario fails: this one fails then, and the next one runs."""
     print(f"\n== {found.name}: {found.about}", flush=True)
     world = World(folder / found.name, repo, runshed, shared)
     world.folder.mkdir(parents=True)
@@ -193,14 +194,18 @@ def test(args: argparse.Namespace, found: list[Found], systems: Sequence[str], r
     for each in found:
         why = each.scenario.why_not(runshed, paid=args.paid, sleep=args.sleep)
         if not why:
+            repo = repo or Repo.make()
             try:
-                repo = repo or Repo.make()
                 results = scenario(each, folder, repo, runshed, shared, systems, args.keep)
                 outcome[each.name] = (f"FAIL ({len(results.failed)} of {len(results.failed) + len(results.passed)} "
                                       "checks)" if results.failed else f"PASS ({len(results.passed)} checks)")
                 continue
             except Skip as itself:
                 why = str(itself)
+            except Stop as stopped:   # in what follows a scenario: its runs cancelled, the last checks, its folder
+                print(f"FAIL {each.name} stopped after its scenario: {stopped}", flush=True)
+                outcome[each.name] = "FAIL (it stopped in the checks after it)"
+                continue
         print(f"\nSKIP {each.name}: {why}", flush=True)
         outcome[each.name] = f"SKIP: {why}"
         unrun.append(f"{each.name} ({why})")

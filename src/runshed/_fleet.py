@@ -116,6 +116,13 @@ class Want:
     system: System
 
 
+def one_line(text: str) -> str:
+    """The text as one line of the log. A job's, a workflow's and a branch's name are what their author wrote: a line
+    break in one would pass for a line of the service's own, and a terminal acts on control characters. Each such
+    character becomes a space."""
+    return "".join(c if c.isprintable() else " " for c in text)
+
+
 def runner_prefix(host: str, ident: str) -> str:
     """The start of every runner name a computer makes: its host name, then its ID (_app.computer_id)."""
     return f"runshed-{host}-{ident}-"
@@ -151,8 +158,8 @@ class Fleet:
         self.sleeping = False
         # (repo, run): when it was cancelled, to re-run, and its attempt then (another computer's re-run adds one)
         self._cancelled_runs: dict[tuple[str, int], tuple[float, int]] = {}
-        # (repo, run): when it was dropped, which is cancelled for good and never re-run (_drop)
-        self._dropped_runs: dict[tuple[str, int], float] = {}
+        # (repo, run): when it was dropped, which is cancelled for good and never re-run (_drop), and its attempt then
+        self._dropped_runs: dict[tuple[str, int], tuple[float, int]] = {}
         self._no_pulls: set[str] = set()   # accounts whose App may not read pull requests: no conflict check there
         self._serving_since = clock()   # when this service started serving, or the computer last woke (_cancel_expired)
         self._offline_since: dict[tuple[str, int], float] = {}   # (repo, runner): another computer's, seen offline
@@ -213,8 +220,8 @@ class Fleet:
 
     def _check_runner(self, now: float) -> None:
         """GitHub stops sending jobs to a runner 63 days after a newer release; a job queued for one would wait. So
-        from a little before then, every system here counts as not ready: no heartbeat, so the pick job sends jobs to
-        GitHub's runners, and jobs already queued are moved there."""
+        from a little before then, every system here counts as not ready: no heartbeat, so with the fallback on, the
+        pick job sends jobs to GitHub's runners, and jobs already queued are moved there. With it off, they wait."""
         if self._runner_check is None or now < self._runner_next_check:
             return
         try:
@@ -237,8 +244,8 @@ class Fleet:
     def _list_repos(self, now: float) -> None:
         """Every few minutes, the repos to serve: the private ones the App is installed on, narrowed by [github]
         repos when it's set. So installing the App on a repo, or removing it, needs no restart. A repo that leaves
-        the list but can still be reached (it went public) gets its heartbeat turned off at once, so the pick job
-        sends its jobs to GitHub's runners."""
+        the list but can still be reached (it went public) gets its heartbeat turned off at once, so with the
+        fallback on, the pick job sends its jobs to GitHub's runners."""
         if now < self._repos_next:
             return
         try:
@@ -521,13 +528,14 @@ class Fleet:
         only a whole run, so its jobs that already run stop with it, as with a workflow's own concurrency and
         cancel-in-progress. Any computer serving the repo does this, for any system: nothing here depends on which
         one would run the job, and two cancelling the same run is harmless. A run with no job queued for runshed is
-        never touched. Nothing that fails here keeps the repo's other jobs from a VM."""
+        never touched, nor is one that was run again: whoever re-ran it wants its result, whatever came after it.
+        Nothing that fails here keeps the repo's other jobs from a VM."""
         check_obsolete, check_conflicted = self._settings.cancel_obsolete_runs, self._settings.cancel_conflicted_runs
         if not (check_obsolete or check_conflicted) or not jobs.runs:
             return
         labels = {self._names.label(system) for system in System}
         waiting = {j.run_id for j in jobs.queued if "self-hosted" in j.labels and labels.intersection(j.labels)}
-        runs = [run for run in jobs.runs if run.run_id in waiting]
+        runs = [run for run in jobs.runs if run.run_id in waiting and run.attempt == 1]
         if runs and check_obsolete:
             runs = self._cancel_obsolete(repo, runs, jobs.runs, now)
         if runs and check_conflicted:
@@ -594,14 +602,9 @@ class Fleet:
                            f"{repo}: looking for a merge conflict for run {run.run_id}: {e}")
 
     def _drop_pointless(self, repo: str, run: Run, what: str, why: str, now: float) -> bool:
-        """Drops a pointless run, and says which and why. A cancel that fails is logged once and tried again on the
-        next tick: until then the run counts as any other."""
+        """Drops a pointless run, and says which and why. Returns whether it's dropped."""
         text = f"{repo}: run {run.run_id} ({run.workflow or 'a workflow'}, {what}) cancelled before it started: {why}"
-        try:
-            return self._drop(repo, run.run_id, text, now)
-        except RunshedError as e:
-            self._once(f"pointless-{repo}-{run.run_id}-{e}", "error", f"{repo}: cancelling run {run.run_id}: {e}")
-            return False
+        return self._drop(repo, run.run_id, text, now)
 
     # ---- runs cancelled for good ----
 
@@ -610,14 +613,20 @@ class Fleet:
         for it. Until the run has finished, the next ticks neither cancel nor log it again, though GitHub still lists
         its jobs as queued while it cancels. Returns whether the run is dropped: never one the stranded rescue is
         moving (_move_stranded), which runs again on GitHub's runners. Another computer may have cancelled the run
-        first: cancel_run takes that as done."""
+        first: cancel_run takes that as done. A cancel that fails is logged once and tried again on the next tick:
+        until then the run counts as any other, and the repo's jobs get their VMs."""
         key = (repo, run_id)
         if key in self._cancelled_runs:
             return False
         if key not in self._dropped_runs:
-            self._github.cancel_run(repo, run_id)
-            self._dropped_runs[key] = now
-            self._log("warn", text)
+            try:
+                _, attempt = self._github.run_state(repo, run_id)
+                self._github.cancel_run(repo, run_id)
+            except RunshedError as e:
+                self._once(f"cancel-{repo}-{run_id}-{e}", "error", f"{repo}: cancelling run {run_id}: {e}")
+                return False
+            self._dropped_runs[key] = (now, attempt)
+            self._log("warn", one_line(text))
         return True
 
     def _kept(self, repo: str, jobs: ActiveJobs) -> ActiveJobs:
@@ -628,14 +637,16 @@ class Fleet:
 
     def _forget_dropped(self, now: float) -> None:
         """Forgets each dropped run once it has finished or is gone, or after RERUN_WAIT_SECONDS: one that still has
-        queued jobs then is dropped again by whatever dropped it."""
-        for (repo, run_id), since in list(self._dropped_runs.items()):
+        queued jobs then is dropped again by whatever dropped it. And once its attempt has gone up: it finished, and
+        someone ran it again before this looked, so its jobs get their VMs."""
+        for (repo, run_id), (since, attempt) in list(self._dropped_runs.items()):
+            now_attempt = attempt
             try:
-                status, _ = self._github.run_state(repo, run_id, missing_ok=True)
+                status, now_attempt = self._github.run_state(repo, run_id, missing_ok=True)
             except RunshedError as e:
                 status = "unknown"
                 self._once(f"dropped-{repo}-{run_id}", "error", f"{repo}: checking cancelled run {run_id}: {e}")
-            if status in ("completed", "") or now - since > RERUN_WAIT_SECONDS:
+            if status in ("completed", "") or now_attempt > attempt or now - since > RERUN_WAIT_SECONDS:
                 del self._dropped_runs[(repo, run_id)]
 
     def _cancel_expired(self, repo: str, jobs: list[QueuedJob], now: float) -> None:
@@ -675,8 +686,8 @@ class Fleet:
     # ---- sleep (a Mac) ----
 
     def asleep(self) -> None:
-        """The computer is about to sleep: its heartbeat goes to 0, so the pick workflow sends new jobs to GitHub's
-        runners until it wakes."""
+        """The computer is about to sleep: its heartbeat goes to 0, so with the fallback on, the pick workflow sends
+        new jobs to GitHub's runners until it wakes."""
         self.sleeping = True
         self._log("info", "going to sleep: heartbeat off")
         self._heartbeat(self._clock(), "0")
@@ -835,10 +846,10 @@ class Fleet:
                 self._log("warn", f"{repo}: looking for runners left from an earlier run: {e}")
 
     def stop(self, wait: float = 60, *, sleep: Callable[[float], None] = time.sleep) -> None:
-        """Stops taking jobs: the pick workflow sends them to GitHub's runners from now on. Then deletes every VM
-        (a job running in one fails) and waits up to wait seconds for their threads. A thread still busy then ends
-        with the service, before it removes its runner: so its runner is removed here. Its VM stays in handles, for
-        the next start to delete."""
+        """Stops taking jobs: from now on they wait, or with the fallback on, the pick workflow sends them to
+        GitHub's runners. Then deletes every VM (a job running in one fails) and waits up to wait seconds for their
+        threads. A thread still busy then ends with the service, before it removes its runner: so its runner is
+        removed here. Its VM stays in handles, for the next start to delete."""
         self.stopping = True
         self._heartbeat(self._clock(), "0")
         for slot in list(self.slots):
