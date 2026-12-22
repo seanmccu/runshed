@@ -7,7 +7,7 @@ import pytest
 from conftest import make_settings
 
 from runshed._errors import SettingsError
-from runshed._settings import DEFAULTS, System, can_serve, load_settings, tables
+from runshed._settings import DEFAULTS, Names, System, can_serve, load_settings, tables
 
 
 def test_the_defaults_load_and_serve_windows_and_linux_on_windows() -> None:
@@ -38,8 +38,37 @@ def test_a_mac_serves_macos_linux_serves_linux_and_elsewhere_nothing() -> None:
 
 
 def test_system_names() -> None:
-    assert System.WINDOWS.label == "runshed-windows"
-    assert System.MACOS.seen_variable == "RUNSHED_MACOS_SEEN"
+    names = make_settings().names
+    assert names == Names() and names.label(System.WINDOWS) == "runshed-windows"
+    assert names.seen(System.MACOS) == "RUNSHED_MACOS_SEEN"
+    assert (names.linux_template, names.linux_build) == ("runshed-linux", "runshed-build-")
+
+
+def every_name(names: Names) -> set[str]:
+    return {*(f(s) for s in System for f in (names.label, names.seen, names.stale, names.fallback)),
+            names.linux_template + ":", names.linux_build}
+
+
+def test_a_test_name_gives_a_service_names_no_other_service_has() -> None:
+    live = Names("live")
+    assert live.label(System.LINUX) == "runshed-live-linux"
+    assert (live.seen(System.MACOS), live.stale(System.LINUX), live.fallback(System.WINDOWS)) == (
+        "RUNSHED_LIVE_MACOS_SEEN", "RUNSHED_LIVE_LINUX_STALE_SECONDS", "RUNSHED_LIVE_WINDOWS_FALLBACK")
+    assert (live.linux_template, live.linux_build) == ("runshed-live-linux", "runshed-live-build-")
+    # none is another's, nor starts with another's (a template and a build sandbox are found by their start)
+    for a, b in ((Names(), live), (live, Names()), (live, Names("live2")), (Names("live2"), live)):
+        assert not [x for x in every_name(a) for y in every_name(b) if x.startswith(y)], (a, b)
+
+
+def test_the_test_name_comes_only_from_a_config_file(tmp_path: Path) -> None:
+    config = tmp_path / "config.toml"
+    config.write_text('[github]\nrepos = ["me/one"]\n[test]\nname = "live"\n', encoding="utf-8")
+    assert load_settings(config, tmp_path, environ={}).names == Names("live")
+    config.write_text('[test]\nname = "Live-1"\n', encoding="utf-8")
+    with pytest.raises(SettingsError, match="test.name: 'Live-1' is not a test's name"):
+        load_settings(config, tmp_path, environ={})
+    with pytest.raises(SettingsError, match="RUNSHED_TEST_NAME isn't one of these settings"):
+        load_settings(None, tmp_path, environ={"RUNSHED_TEST_NAME": "live"})
 
 
 @pytest.mark.parametrize(("values", "problem"), [
@@ -128,7 +157,7 @@ def test_fallback_is_off_by_default_and_can_be_turned_on_for_a_system() -> None:
     settings = make_settings(RUNSHED_LINUX_FALLBACK="true", RUNSHED_SERVICE_SYSTEMS="windows linux")
     assert not settings.fallback(System.WINDOWS) and not settings.fallback(System.MACOS)
     assert settings.fallback(System.LINUX)
-    assert System.LINUX.fallback_variable == "RUNSHED_LINUX_FALLBACK"
+    assert settings.names.fallback(System.LINUX) == "RUNSHED_LINUX_FALLBACK"
     with pytest.raises(SettingsError, match="macos.fallback must be true or false, not 'no'"):
         make_settings(RUNSHED_MACOS_FALLBACK="no")
 
@@ -136,7 +165,7 @@ def test_fallback_is_off_by_default_and_can_be_turned_on_for_a_system() -> None:
 def test_heartbeat_seconds_is_between_30_and_600_and_sets_the_stale_limit() -> None:
     assert make_settings().heartbeat_seconds == 60 and make_settings().stale_seconds == 180
     assert make_settings(RUNSHED_SERVICE_HEARTBEAT_SECONDS="120").stale_seconds == 360
-    assert System.MACOS.stale_variable == "RUNSHED_MACOS_STALE_SECONDS"
+    assert make_settings().names.stale(System.MACOS) == "RUNSHED_MACOS_STALE_SECONDS"
     for wrong in ("29", "601"):
         with pytest.raises(SettingsError, match="service.heartbeat_seconds must be a whole number of at least 30"):
             make_settings(RUNSHED_SERVICE_HEARTBEAT_SECONDS=wrong)

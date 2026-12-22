@@ -17,8 +17,9 @@ as the public interface. Run every command from the top of the repo.
    run to apply it. Look at the open pull requests (`gh pr list`): one that is nearly ready may belong in this release.
 2. **Propose the version and wait.** Give the next number and say why: what changed for users, and whether the public
    interface did. List the changes that haven't been tested on a machine, from what their pull requests say, and offer to
-   test them first ([test-on-machines](../test-on-machines/SKILL.md)). Change nothing until the maintainer has answered
-   with a number.
+   test them first ([test-on-machines](../test-on-machines/SKILL.md)). Run every scenario of the live test on this
+   computer, with `main` ([live-test](../live-test/SKILL.md)), and say what passed and which systems it didn't cover.
+   Change nothing until the maintainer has answered with a number.
 3. **Start a branch** from a fresh `main`, and change only these:
    - `uv version <version>`, which writes `pyproject.toml` and `uv.lock`. In `uv.lock` only runshed's own version may
      change.
@@ -31,7 +32,7 @@ as the public interface. Run every command from the top of the repo.
    - why this number, and that the maintainer decided it;
    - what's in it: the changelog's lines;
    - what changed in the public interface, or that nothing did;
-   - what was tested, on which systems, and what still has to be tested before the tag;
+   - what was tested, on which systems, with the live test's report, and what still has to be tested before the tag;
    - what is left after the merge: the tag `v<version>` on `main`, `publish.yml` run by hand on that tag, the GitHub
      release, and what to run on each machine, from what step 1 noted. [Updating](../../../docs/setup.md#updating) has the commands, but
      `uv tool upgrade` stays on a build that was installed from a commit: there it's

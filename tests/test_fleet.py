@@ -10,7 +10,7 @@ from conftest import make_settings
 from runshed._errors import GitHubError
 from runshed._fleet import REPOS_RETRY_SECONDS, REPOS_SECONDS, RUNNER_CHECK_SECONDS, Fleet, RunnerCheck
 from runshed._github import ActiveJobs, GitHub, Jit, QueuedJob, RunnerInfo
-from runshed._settings import Settings, System
+from runshed._settings import Names, Settings, System
 
 WIN = System.WINDOWS
 
@@ -171,6 +171,23 @@ def test_a_queued_job_gets_a_runner_in_a_new_vm() -> None:
     assert h.fleet.slots == []
 
 
+def test_a_service_with_a_test_name_takes_only_its_own_jobs_and_writes_only_its_own_variables() -> None:
+    """The live test's service and the installed one serve the same repos on one computer: neither takes the
+    other's jobs, nor writes the other's variables, nor moves the other's stranded jobs."""
+    live = Harness(replace(make_settings(), names=Names("live")))
+    live.github.jobs["me/one"] = [job(), job(label="runshed-live-windows", n=2, at=1.0)]
+    live.fleet.tick()
+    assert live.github.made == [("me/one", live.fleet.slots[0].name)] and live.fleet.slots[0].repo == "me/one"
+    assert live.github.labels == ["self-hosted", "runshed-live-windows"]
+    assert {name for _, name, _ in live.github.variables} == {"RUNSHED_LIVE_WINDOWS_SEEN"}
+    assert {name for _, name, _ in live.github.fallback} <= {"RUNSHED_LIVE_WINDOWS_FALLBACK",
+                                                             "RUNSHED_LIVE_WINDOWS_STALE_SECONDS"}
+    installed = Harness()
+    installed.github.jobs["me/one"] = [job(label="runshed-live-windows", n=2, at=1.0)]
+    installed.fleet.tick()
+    assert installed.github.made == [] and installed.github.calls == []   # not its job, nor its to move
+
+
 def test_the_heartbeat_names_each_ready_system_once_a_minute() -> None:
     h = Harness()
     h.fleet.tick()
@@ -242,7 +259,7 @@ def test_a_repo_that_goes_public_gets_its_heartbeat_turned_off_at_once() -> None
     h.now[0] += REPOS_SECONDS
     h.fleet.tick()
     assert h.fleet.repos == ("me/two",)
-    assert ("me/one", WIN.seen_variable, "0") in h.github.variables
+    assert ("me/one", "RUNSHED_WINDOWS_SEEN", "0") in h.github.variables
     assert not [v for v in h.github.variables if v[0] == "me/one" and v[2] != "0"]
 
 

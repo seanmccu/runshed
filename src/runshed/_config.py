@@ -167,11 +167,12 @@ class Values:
         if self.problems:
             raise SettingsError(self.problems)
 
-    def _get(self, path: str | Key) -> tuple[Any, str]:
-        """The value and the name to show for it: the environment variable's when one sets it."""
+    def _get(self, path: str | Key, allow_env: bool = True) -> tuple[Any, str]:
+        """The value and the name to show for it: the environment variable's when one sets it (allow_env: when
+        an environment variable may set it at all)."""
         key = key_of(path)
         self.used.add(key)
-        if self.prefix:
+        if self.prefix and allow_env:
             env = env_name(self.prefix, key)
             if env in self.environ:
                 self.env_used.add(env)
@@ -198,8 +199,8 @@ class Values:
         for env in sorted(set(self.environ) - self.env_used - reserved):
             self.problem(f"the environment variable {env} isn't one of these settings")
 
-    def text(self, path: str | Key, *, required: bool = True, default: str = "") -> str:
-        value, name = self._get(path)
+    def text(self, path: str | Key, *, required: bool = True, default: str = "", env: bool = True) -> str:
+        value, name = self._get(path, env)
         if value is MISSING:
             if required:
                 self.problem(f"{self.source} has no {name}")
@@ -231,10 +232,10 @@ class Values:
             self.problem(f"{name} is empty")
         return found
 
-    def match(self, path: str | Key, pattern: str, what: str, *, required: bool = True) -> str:
-        value = self.text(path, required=required)
+    def match(self, path: str | Key, pattern: str, what: str, *, required: bool = True, env: bool = True) -> str:
+        value = self.text(path, required=required, env=env)
         if value and not re.fullmatch(pattern, value):
-            self.problem(f"{self.name(path)}: '{value}' is not {what}")
+            self.problem(f"{self.name(path) if env else dotted(key_of(path))}: '{value}' is not {what}")
         return value
 
     def optional_integer(self, path: str | Key, *, minimum: int = 1, maximum: int | None = None) -> int | None:

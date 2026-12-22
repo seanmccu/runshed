@@ -74,4 +74,6 @@ select = ["E", "F", "W", "I", "B", "UP"]
 
 [tool.mypy]
 strict = true
-files = ["src"]
+# tests/live: the live test, whose modules import each other by name (python tests/live puts its folder first)
+files = ["src", "tests/live"]
+mypy_path = "tests/live"

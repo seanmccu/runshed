@@ -1,0 +1,154 @@
+"""The live test's own parts that need no VM, GitHub or installed service (tests/live runs the rest)."""
+
+from __future__ import annotations
+
+import re
+import sys
+from datetime import datetime
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent / "live"))
+
+import github  # noqa: E402 (tests/live's modules import each other by name)
+import install  # noqa: E402
+import machines  # noqa: E402
+from scenarios import every  # noqa: E402
+
+from runshed import _service  # noqa: E402
+from runshed._settings import Names, System, load_settings  # noqa: E402
+
+
+def test_a_machines_config_is_valid_and_gives_it_the_tests_names(tmp_path: Path) -> None:
+    config = tmp_path / "config.toml"
+    config.write_text(machines.config_toml(["me/runshed-live-test-1"], ["windows", "linux"]), encoding="utf-8")
+    settings = load_settings(config, tmp_path, platform="win32", environ={})
+    assert settings.names == Names(machines.NAME)
+    assert settings.repos == ("me/runshed-live-test-1",)
+    assert settings.serve == (System.WINDOWS, System.LINUX)
+    assert not settings.fallback(System.WINDOWS) and not settings.fallback(System.LINUX)
+    assert settings.poll_seconds == 5
+    config.write_text(machines.config_toml(["me/x"], ["macos"], fallback=True), encoding="utf-8")
+    assert load_settings(config, tmp_path, platform="darwin", environ={}).fallback(System.MACOS)
+    config.write_text(machines.config_toml(["me/x"], ["windows", "linux"], most=1), encoding="utf-8")
+    one = load_settings(config, tmp_path, platform="win32", environ={})   # Windows has no max to set: it's always 1
+    assert one.max(System.LINUX) == 1 and one.max(System.WINDOWS) == 1
+
+
+def test_the_workflows_label_and_the_templates_name_are_the_services() -> None:
+    for system in System:
+        assert github.label(system.value) == Names(machines.NAME).label(system)
+    assert machines.TEMPLATE == Names(machines.NAME).linux_template
+    assert "inputs.label" in github.WORKFLOW_TEXT and "\t" not in github.WORKFLOW_TEXT
+
+
+def test_each_run_gets_a_repo_name_of_its_own() -> None:
+    name = github.repo_name(datetime(2026, 12, 21, 9, 5), "abcd")
+    assert name == "runshed-live-test-20261221-0905-abcd"
+    assert re.fullmatch(r"runshed-live-test-\d{8}-\d{4}-[a-z]{4}", github.repo_name())
+
+
+def test_a_release_lacks_what_needs_a_later_one() -> None:
+    assert machines.THIS_CHECKOUT.lacks("after 0.4.0") is None
+    old = machines.Runshed("python", "0.4.0 from PyPI", (0, 4, 0))
+    assert old.lacks("0.4.0") is None
+    assert old.lacks("after 0.4.0") == "needs runshed after 0.4.0, and this is 0.4.0"
+    assert machines.Runshed("python", "0.5.0", (0, 5, 0)).lacks("after 0.4.0") is None
+    with pytest.raises(ValueError, match="isn't a release"):
+        machines.needed("main")
+
+
+def test_every_scenario_says_what_it_checks_and_what_it_needs() -> None:
+    found = every()
+    assert "fresh-vm" in {each.name for each in found}
+    for each in found:
+        assert each.about, each.name
+        machines.needed(each.scenario.needs)
+
+
+def test_a_folder_is_deleted_without_what_its_links_lead_to(tmp_path: Path) -> None:
+    kept = tmp_path / "kept"
+    kept.mkdir()
+    (kept / "key.pem").write_text("secret", encoding="utf-8")
+    world = tmp_path / "world"
+    (world / "pc1").mkdir(parents=True)
+    machines.link(kept, world / "pc1" / "github-app")
+    assert machines.is_link(world / "pc1" / "github-app")
+    assert (world / "pc1" / "github-app" / "key.pem").read_text(encoding="utf-8") == "secret"
+    machines.delete_folder(world)
+    assert not world.exists()
+    assert (kept / "key.pem").read_text(encoding="utf-8") == "secret"
+
+
+def test_a_machine_never_runs_the_commands_that_act_on_the_installed_service(tmp_path: Path) -> None:
+    world = machines.World(tmp_path, github.Repo("me/runshed-live-test-1"), machines.THIS_CHECKOUT, tmp_path)
+    machine = machines.Machine.__new__(machines.Machine)
+    machine.world, machine.home = world, tmp_path / "pc1"
+    for command in ("start", "stop", "restart", "init", "app"):
+        with pytest.raises(ValueError, match="never a test machine's"):
+            machine.runshed(command)
+
+
+def test_a_machine_owns_only_runners_with_its_id(tmp_path: Path) -> None:
+    machine = machines.Machine.__new__(machines.Machine)
+    machine.home = tmp_path
+    assert not machine.owns("runshed-pc-a1b2c3-linux-1")   # no ID yet: it owns nothing
+    (tmp_path / "id").write_text("a1b2c3\n", encoding="utf-8")
+    assert machine.owns("runshed-pc-a1b2c3-linux-1")
+    assert not machine.owns("runshed-pc-d4e5f6-linux-1") and not machine.owns("other-a1b2c3-1")
+
+
+def test_a_machine_is_stopped_through_the_file_runshed_stop_writes() -> None:
+    assert machines.STOP_FILE == _service.STOP
+
+
+def test_a_machine_counts_the_vms_it_started_from_its_log(tmp_path: Path) -> None:
+    # The line the service writes for each VM it starts: a change to it has to change runners_started too
+    assert 'f"{repo}: {system} runner {slot.name} for a queued job"' in (
+        machines.ROOT / "src" / "runshed" / "_fleet.py").read_text(encoding="utf-8")
+    machine = machines.Machine.__new__(machines.Machine)
+    machine.output = tmp_path / "pc1-serve.log"
+    assert machine.runners_started("linux") == []
+    machine.output.write_text(
+        "2026-12-21 20:46:10,523 INFO me/x: linux runner runshed-pc-a1b2c3-linux-1 for a queued job\n"
+        "2026-12-21 20:46:24,637 INFO runshed-pc-a1b2c3-linux-1: done after 18 s; VM and runner deleted\n"
+        "2026-12-21 20:47:10,523 INFO me/x: windows runner runshed-pc-a1b2c3-windows-2 for a queued job\n"
+        "2026-12-21 20:48:10,523 INFO me/x: linux runner runshed-pc-a1b2c3-linux-3 for a queued job\n",
+        encoding="utf-8")
+    assert machine.runners_started("linux") == ["runshed-pc-a1b2c3-linux-1", "runshed-pc-a1b2c3-linux-3"]
+
+
+def test_the_host_check_names_what_changed() -> None:
+    before = machines.Host({"config.toml": "1", "github-app/1/key.pem": "2"}, "task", frozenset({"a:1"}))
+    assert before.changes(before) == []
+    after = machines.Host({"config.toml": "1"}, "other task", frozenset({"a:1", "b:2"}))
+    changed = before.changes(after)
+    assert str(machines.INSTALLED / "github-app/1/key.pem") in changed
+    assert "the installed service's definition" in changed and "sbx template b:2" in changed
+
+
+def commits(**known: str) -> install.Resolve:
+    return lambda name: known.get(name)
+
+
+def test_runshed_picks_a_release_a_wheel_or_a_git_ref(tmp_path: Path) -> None:
+    release = install.source("0.4.0", commits())
+    assert (release.kind, release.spec, release.release) == ("release", "runshed==0.4.0", (0, 4, 0))
+    assert release.about == "0.4.0 from PyPI"
+    wheel = tmp_path / "runshed-0.5.0-py3-none-any.whl"
+    wheel.write_bytes(b"")
+    found = install.source(str(wheel), commits())
+    assert (found.kind, found.spec, found.release) == ("wheel", str(wheel.resolve()), None)
+    branch = install.source("feature/live-test", commits(**{"feature/live-test": "a" * 40}))
+    assert (branch.kind, branch.spec, branch.release, branch.about) == (
+        "git", "a" * 40, None, "feature/live-test at aaaaaaaaaaaa")
+    tag = install.source("v0.4.0", commits(**{"v0.4.0": "b" * 40}))
+    assert (tag.kind, tag.release) == ("git", (0, 4, 0))   # a release's tag is that release: needs compare it
+
+
+def test_runshed_refuses_what_it_cant_find(tmp_path: Path) -> None:
+    with pytest.raises(SystemExit, match="no such wheel"):
+        install.source(str(tmp_path / "gone.whl"), commits())
+    with pytest.raises(SystemExit, match="is no release, wheel, branch, tag or commit"):
+        install.source("no-such-branch", commits())

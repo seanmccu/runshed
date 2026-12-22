@@ -45,7 +45,6 @@ from ._report import Report
 from ._runner import Check, Completed, Runner, checks
 from ._settings import LinuxSettings, System
 
-TEMPLATE_REPO = "runshed-linux"
 REGISTRY = "docker.io/library/"  # where sbx keeps saved templates
 RUNNER = "/home/agent/actions-runner/run.sh"
 BUILD_SECONDS = 1800
@@ -82,7 +81,7 @@ def template_tag(linux: LinuxSettings) -> str:
     for part in (linux.base_image, linux.runner.version, linux.runner.sha256, linux.shellcheck.version,
                  linux.shellcheck.sha256, linux.rustup.version, linux.rustup.sha256, build_script()):
         digest.update(part.encode("utf-8") + b"\0")
-    return f"{TEMPLATE_REPO}:{digest.hexdigest()[:12]}"
+    return f"{linux.names.linux_template}:{digest.hexdigest()[:12]}"
 
 
 def _json(done: Completed, what: str) -> Any:
@@ -230,7 +229,8 @@ class SbxLinux:
             report.good(f"template {tag} built from {self._linux.base_image.split('@')[0]}")
         else:
             report.good(f"template {tag} ready")
-        for old in sorted(t for t in self.templates() if t.startswith(f"{TEMPLATE_REPO}:") and t != tag):
+        mine = f"{self._linux.names.linux_template}:"   # its own templates only: never another service's
+        for old in sorted(t for t in self.templates() if t.startswith(mine) and t != tag):
             done = self._sbx("template", "rm", "--force", REGISTRY + old, check=False, timeout=300)
             if done.ok:
                 report.good(f"removed the old template {old}")
@@ -238,7 +238,7 @@ class SbxLinux:
                 report.warn(f"couldn't remove the old template {old}: {(done.stderr or done.stdout).strip()[:200]}")
 
     def _build(self, tag: str) -> None:
-        name = f"runshed-build-{tag.rsplit(':', 1)[1]}"
+        name = self._linux.names.linux_build + tag.rsplit(':', 1)[1]
         self._sbx("rm", "-f", name, check=False)  # one a failed build left
         self._sbx("create", "--name", name, "--no-progress", "-t", self._linux.base_image, "shell",
                   timeout=BUILD_SECONDS)

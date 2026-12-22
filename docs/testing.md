@@ -39,11 +39,59 @@ The tests use fakes for programs and HTTP (`tests/fakes.py`): they never reach G
 ## On the machines
 
 CI never starts a VM, and the tests use fakes. So a change to what happens in or around a VM is tested on the
-maintainer's machines, with `runshed test` (a fresh VM on each system, checked against [isolation.md](isolation.md))
-or `runshed test --workflow` (also a real job, through GitHub). The result goes in the pull request.
-[test-on-machines](../.agents/skills/test-on-machines/SKILL.md) has the steps: which test a change needs, on which
-system, and how to test as the installed service.
+maintainer's machines, with [the live test](#the-live-test) (real jobs through the checkout's service, beside the
+installed one), `runshed test` (a fresh VM on each system, checked against [isolation.md](isolation.md)) or
+`runshed test --workflow` (also a real job, through GitHub, as the installed service). The result goes in the pull
+request. [test-on-machines](../.agents/skills/test-on-machines/SKILL.md) has the steps: which test a change needs, on
+which system, and when to test as the installed service.
 
 The checks a VM runs are in `src/runshed/payload/<system>/probe.*`, and the same checks in a job are in
 `examples/runshed-probe.yml`: a change to one goes into the other. `--workflow` runs the copy in the probe repo
 (`[github] probe_repo`), and `examples/runshed-languages.yml` after it.
+
+## The live test
+
+`tests/live` tests runshed through real jobs in real VMs, scenario by scenario, on the computer it runs on: beside
+the installed service, which keeps serving its own jobs. An agent runs it from start to end, with no steps by hand.
+pytest doesn't run it, and CI doesn't either. Only its own parts that need no VM are in `tests/test_live.py`.
+
+```sh
+uv run python tests/live list                  # each scenario, and what it checks
+uv run python tests/live run                   # every scenario, on each system this computer serves
+uv run python tests/live run --only fresh-vm   # one scenario (repeat it for more), --system linux for one system
+```
+
+It tests this checkout's runshed, or with `--runshed` another one: a release from PyPI (`--runshed 0.5.0`), a branch,
+tag or commit of this repo, or a wheel, each installed in a venv of its own that the run deletes. A scenario says the
+oldest runshed it needs, and with an older one it's a `SKIP` that names it.
+
+The `update` scenario starts a machine on the newest release on PyPI, then updates it in place to the runshed under
+test. It's a `SKIP` until a release has the test's names (0.4.0 doesn't): until then, `LIVE_UPDATE_FROM` names
+the runshed to start from, as `--runshed` names one, such as an older commit of this repo. A scenario that sends a job
+to GitHub's runners spends paid Actions minutes, and runs only with `--paid`.
+
+How it stays apart from the installed service:
+
+- **A machine is a home folder.** Each scenario makes its own, in the test's folder (`~/.runshed-live`). Each runs
+  `runshed serve` as a process of the test's, and serves only the run's repo. The test never runs `start`, `stop`,
+  `restart`, `init` or `app` there: those act on the installed service or its App.
+- **Names of its own.** A setting only the test writes gives its machines their own runner labels
+  (`runshed-live-<system>`), repo variables and Linux template, so neither service takes the other's jobs.
+- **The installed service's App,** whose key each machine reads in place through a link, never copied.
+- **A new private repo for each run,** under the account `gh` is signed in to. The run prints its name before it
+  makes it, and never deletes it: at the end it prints the command that does.
+- **Stopped as `runshed stop` stops it:** through the stop file in its home, never the installed service's task. A
+  machine that doesn't stop within 150 s is killed, and its scenario fails.
+- **Windows Sandbox runs one at a time,** so on Windows each scenario waits until none is open, and no scenario has
+  two machines that both serve Windows.
+
+After every scenario it checks that no VM is left, that no runner of its machines is left in the repo, and once the
+run ends, that the installed service's settings, App keys and definition and sbx's other templates didn't change. At
+the end it prints a report for the pull request. A scenario is a file in `tests/live/scenarios` whose docstring says
+what it checks. A new feature, or a change to how the service or a VM behaves, adds or changes one in the same pull
+request: [live-test](../.agents/skills/live-test/SKILL.md) has the steps, and how to run it.
+
+A whole run takes about 15 to 18 minutes on a computer that serves Windows and Linux. Most scenarios take a minute or
+two, `quiet` about 4.5 (a job has to wait past the time after which runshed would move it) and `languages` about 6.5
+(a fresh VM installs Java, .NET and Rust). So while working on a change, run the scenario that covers it, on one
+system, and the whole run before the last pull request of a change or a release.
