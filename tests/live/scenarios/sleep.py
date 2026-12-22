@@ -1,11 +1,14 @@
 """A Mac that goes to sleep: the service turns its heartbeat off first, and on again once it wakes, and a job that
 waited while the Mac slept gets its whole wait again. Meanwhile the service leaves jobs alone.
 
-One machine serves macOS with a limit of 2 minutes on a job's wait. A job is queued just after the service looked for
-jobs, and the Mac goes to sleep before it looks again. The Mac wakes 4 minutes later. The heartbeat in the repo is
-still 0, as the service left it, then fresh again. The job waited longer than the limit, but nearly all of it asleep:
-it isn't cancelled, and passes on the machine in its first attempt. A sleeping Mac usually wakes for some seconds now
-and then (a dark wake), and the service runs then: it must neither cancel the job nor start its VM.
+One machine serves macOS with a limit of 2 minutes on a job's wait. A job is queued some seconds before the service
+looks for jobs again, and the Mac goes to sleep before it does. The Mac wakes 4 minutes later. The heartbeat in the
+repo is still 0, as the service left it, then fresh again. The job waited longer than the limit, but nearly all of it
+asleep: it isn't cancelled, and passes on the machine in its first attempt.
+
+A sleeping Mac usually wakes for some seconds now and then (a dark wake), and the service runs then: it must neither
+cancel the job nor start its VM. Its look for jobs is timed to come due in the first one. macOS decides whether there
+is one, so the scenario says how many there were.
 
 It puts the whole computer to sleep, the installed service included, so it runs only with --sleep, and only on a Mac.
 Waking it needs root: run it from a terminal on the Mac's desktop, where sudo asks for the password when the scenario
@@ -31,6 +34,7 @@ from scenarios import Scenario
 SYSTEM = "macos"
 LIMIT = 2             # the machine's queue_timeout_minutes
 POLL = 60             # its poll_seconds: long enough to queue a job and go to sleep between two looks for jobs
+DUE = 20              # how long before its next look the job is queued: some seconds into the first dark wake
 SERVICE = {"poll_seconds": POLL, "queue_timeout_minutes": LIMIT}
 ASLEEP = 240          # from scheduling the wake to the wake: well past the limit
 NOTICE_SECONDS = 40   # to fall asleep: macOS gives programs 30 seconds to answer its notice
@@ -76,6 +80,12 @@ def between(log: str, start: str, end: str) -> str | None:
 def handled(log: str) -> list[str]:
     """The lines of a machine's log that say it started a job's VM, or cancelled a run."""
     return [line for line in log.splitlines() if re.search(r" runner \S+ for a queued job$|\bcancelled\b", line)]
+
+
+def dark_wakes(log: str, since: datetime) -> int:
+    """How often the Mac woke for some seconds without waking up, since a time, from what pmset -g log printed."""
+    found = re.findall(r"^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) \S+ DarkWake\s", log, re.MULTILINE)
+    return sum(datetime.fromisoformat(when) >= since for when in found)
 
 
 def wait_until(ok: Callable[[], bool], timeout: float) -> bool:
@@ -131,10 +141,10 @@ def run(world: World, systems: Sequence[str], results: Results) -> None:
     pc.start()
     if not wait_until(lambda: pc.heartbeat() > 0, 2 * POLL):
         raise Stop("pc1 wrote no heartbeat")
-    time.sleep(1)
+    time.sleep(POLL - DUE)   # the service has just looked for jobs: it looks again in POLL seconds
     if running_macos_vms(world.shared):
         raise Stop("a macOS VM started meanwhile: the Mac isn't put to sleep under a job")
-    run_id = world.github.dispatch(SYSTEM)   # the service has just looked for jobs: it looks again in POLL seconds
+    run_id = world.github.dispatch(SYSTEM)
     queued = time.time()
     seen = variable(SYSTEM, "SEEN")
     keep_awake(False)
@@ -147,6 +157,11 @@ def run(world: World, systems: Sequence[str], results: Results) -> None:
     while left is None and time.time() < woke + POLL / 2:
         left = world.github.variable(seen)
     results.check("the heartbeat was off in the repo while the Mac slept", left == "0", f"{seen} is {left or 'unset'}")
+    power_log = subprocess.run(["pmset", "-g", "log"], capture_output=True, encoding="utf-8", errors="replace",
+                               check=False).stdout
+    short = dark_wakes(power_log, datetime.fromtimestamp(int(queued)))
+    without = "" if short else ". So this run doesn't show that the service leaves jobs alone in one"
+    print(f"     dark wakes during the sleep: {short}{without}", flush=True)
     asleep = between(pc.log(), OFF, ON)
     results.check("the service heard the Mac go to sleep, turned the heartbeat off, and heard it wake",
                   asleep is not None and "heartbeat:" not in asleep,

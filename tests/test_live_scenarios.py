@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import sys
+from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -122,6 +123,17 @@ def test_the_sleep_scenario_sees_a_job_handled_while_the_mac_slept() -> None:
            f"ERROR me/x: heartbeat: HTTP 500\nINFO {sleep.ON}\nINFO me/x: macos runner after for a queued job\n")
     assert sleep.handled(sleep.between(log, sleep.OFF, sleep.ON) or "") == [cancelled, started]
     assert sleep.handled("") == []
+
+
+def test_the_sleep_scenario_counts_the_dark_wakes_of_its_own_sleep() -> None:
+    log = """2026-12-22 14:58:21 -0600 DarkWake            \tDarkWake from Deep Idle [CDNP] : due to enet lan0/ 25 secs
+2026-12-22 15:51:33 -0600 Wake                \tDarkWake to FullWake from Deep Idle [CDNVA] : due to HID Activity
+2026-12-22 16:05:58 -0600 Sleep               \tEntering Sleep state due to 'Software Sleep pid=1808' 15 secs
+2026-12-22 16:06:13 -0600 DarkWake            \tDarkWake from Deep Idle [CDNP] : due to ARPT/ 25 secs
+2026-12-22 16:09:53 -0600 Wake                \tWake from Deep Idle [CDNVA] : due to rtc/HID Activity
+"""
+    assert sleep.dark_wakes(log, datetime(2026, 12, 22, 16, 5, 51)) == 1
+    assert sleep.dark_wakes(log, datetime(2026, 12, 22, 14, 56, 20)) == 2 and sleep.dark_wakes("", datetime.min) == 0
 
 
 def test_the_sleep_scenario_names_what_keeps_a_mac_from_sleeping() -> None:
