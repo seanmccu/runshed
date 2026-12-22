@@ -31,7 +31,7 @@ by that site, for jobs on this computer. Run `runshed restart` after a change.
 ## Checking them
 
 Copy `examples/runshed-languages.yml` to `.github/workflows/` in your probe repo (`[github] probe_repo`). It has a
-job per language that sets it up with the usual action and builds something with a package from its registry.
+job per language that sets it up as in the table below and builds something with a package from its registry.
 `runshed test --workflow` runs it on each system served, with your languages, and says how long each one's setup
 took. Started by hand with `runner: github`, it runs the same jobs on GitHub's hosted runners, to compare.
 
@@ -42,7 +42,7 @@ With the usual setup steps, from that workflow's runs in December 2026 (the timi
 
 | Language | Linux | Windows | macOS |
 |---|---|---|---|
-| Python | `actions/setup-python` | **`setup-python` fails**: its installer needs an administrator, and jobs run as a standard user. uv is on the PATH: `uv python install`, or `astral-sh/setup-uv` with `python-version` | `actions/setup-python` |
+| Python | `actions/setup-python` | **`setup-python` fails**: its installer needs an administrator, and jobs run as a standard user. Use `astral-sh/setup-uv` with `python-version`, and `activate-environment: true` when steps call `python`. uv itself is on the PATH too, for `uv python install` | `actions/setup-python` |
 | Node | `actions/setup-node` | `actions/setup-node` (Node.js 22 is there already) | `actions/setup-node` |
 | Go | `actions/setup-go` | `actions/setup-go` | `actions/setup-go` |
 | Java | `actions/setup-java` and `gradle/actions/setup-gradle`. No Maven: a Maven project builds with its wrapper (`mvnw`) | same as Linux | same as Linux |
