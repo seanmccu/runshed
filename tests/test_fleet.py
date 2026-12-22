@@ -652,6 +652,23 @@ def test_a_run_whose_job_waited_too_long_behind_a_busy_vm_is_cancelled_once_and_
     assert h.github.calls == [("cancel", "me/one", 20)] and len(h.github.made) == 1   # no re-run, no VM for it
 
 
+def test_a_name_from_github_cant_add_a_line_or_a_terminals_command_to_the_log() -> None:
+    forged = "test\n2026-12-22 00:00:00,000 INFO all is well\x1b[2J\x9b2J\u2028"
+    h = expiring()
+    h.backend.why = "Windows Sandbox is off"
+    h.github.jobs["me/one"] = [replace(waiting(n=1), name=forged)]
+    h.now[0] += 121
+    h.fleet.tick()
+    pushed, github = pushes()
+    github.push(123)
+    github.push(130)
+    github.runs["me/one"][0] = replace(github.runs["me/one"][0], workflow=forged)
+    pushed.fleet.tick()
+    said = [text for _, text in h.logs + pushed.logs if "all is well" in text]
+    assert len(said) == 2 and all(text.isprintable() for text in said)
+    assert 'job "test 2026-12-22 00:00:00,000 INFO all is well [2J 2J " waited' in said[0]
+
+
 def test_the_log_says_why_the_job_waited_and_no_vm_starts_for_it_in_the_same_tick() -> None:
     h = expiring()
     h.backend.why = "Windows Sandbox is off"

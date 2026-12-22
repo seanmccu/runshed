@@ -116,6 +116,13 @@ class Want:
     system: System
 
 
+def one_line(text: str) -> str:
+    """The text as one line of the log. A job's, a workflow's and a branch's name are what their author wrote: a line
+    break in one would pass for a line of the service's own, and a terminal acts on control characters. Each such
+    character becomes a space."""
+    return "".join(c if c.isprintable() else " " for c in text)
+
+
 def runner_prefix(host: str, ident: str) -> str:
     """The start of every runner name a computer makes: its host name, then its ID (_app.computer_id)."""
     return f"runshed-{host}-{ident}-"
@@ -617,7 +624,7 @@ class Fleet:
         if key not in self._dropped_runs:
             self._github.cancel_run(repo, run_id)
             self._dropped_runs[key] = now
-            self._log("warn", text)
+            self._log("warn", one_line(text))
         return True
 
     def _kept(self, repo: str, jobs: ActiveJobs) -> ActiveJobs:
