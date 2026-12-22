@@ -31,10 +31,14 @@ sites for: give them as `[languages.<name>] sites` ([languages.md](languages.md#
 
 ## Setup on Windows
 
-**"Windows Sandbox is off. Turning it on needs an elevated terminal".** Run `runshed setup` in a terminal opened with
-Run as administrator, then reboot. `runshed init` asks for the rights itself.
+**"Windows Sandbox is off. Turning it on needs an elevated terminal"** (or the Windows Hypervisor Platform, or both).
+Run `runshed setup` in a terminal opened with Run as administrator, then reboot. `runshed init` asks for the rights
+itself.
 
-**"Windows Sandbox turned on: reboot".** Reboot, then run `runshed init` (or `setup`) again: it picks up from there.
+**"... turned on: reboot".** Reboot, then run `runshed init` (or `setup`) again: it picks up from there.
+
+**"... wasn't turned on (was the prompt declined?)".** Windows' permission prompt was declined or failed. Run
+`runshed init` again and allow it, or run `runshed setup` in a terminal opened with Run as administrator.
 
 **"Windows Sandbox is on, but not the version with the wsb command".** Open Windows Sandbox once from the Start menu:
 it updates itself from the Microsoft Store in a minute or two. Close it, then run `runshed setup` again.
@@ -48,13 +52,9 @@ it updates itself from the Microsoft Store in a minute or two. Close it, then ru
 [Ubuntu](setup.md#a-linux-computer)), sign in with `sbx login`, and run `sbx policy init balanced`. If you just
 installed it, open a new terminal. On Windows, to serve Windows jobs only, set `[service] systems = ["windows"]`.
 
-**"the Windows Hypervisor Platform is unavailable".** sbx says this on Windows when that feature is off. In PowerShell
-opened with Run as administrator, run the command below, restart, then run `runshed init` again. If the feature is on,
-Windows itself runs in a VM without nested virtualization, where sbx can't start a sandbox.
-
-```powershell
-Enable-WindowsOptionalFeature -Online -All -FeatureName HypervisorPlatform
-```
+**"the Windows Hypervisor Platform is unavailable".** sbx says this on Windows when that feature is off. Run
+`runshed init` again: it turns the feature on, then asks you to restart. If the feature is on, Windows itself runs in
+a VM without nested virtualization, where sbx can't start a sandbox.
 
 **"sbx isn't signed in to Docker".** Run `sbx login`. Docker can end a sign-in, and then Linux jobs go to GitHub's
 runners until you sign in again. On a headless machine, sign in with an access token

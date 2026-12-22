@@ -15,12 +15,15 @@ what is missing, so you can run it again at any time.
 
 Two Windows features have to be on, and turning one on takes a restart:
 
-- **Windows Sandbox** (`Containers-DisposableClientVM`), for Windows jobs. `setup` turns it on if it's off (elevated,
-  once; then a reboot).
-- **Windows Hypervisor Platform** (`HypervisorPlatform`), which sbx needs for Linux jobs. `setup` doesn't turn it on.
+- **Windows Sandbox** (`Containers-DisposableClientVM`), for Windows jobs.
+- **Windows Hypervisor Platform** (`HypervisorPlatform`), which sbx needs for Linux jobs.
 
 The [README](../README.md#on-windows)'s first command turns on both, so there is one restart, before `init`. To serve
 Windows jobs only, leave `HypervisorPlatform` out of it, skip sbx, and set `[service] systems = ["windows"]`.
+
+`setup` checks the features of the systems this computer serves, which needs no administrator rights, and turns on
+all those that are off with one command: one permission prompt (with `init`) and one restart. Without those rights,
+`setup` says what to run.
 
 For Linux jobs, install sbx in a normal terminal. It installs for your user only and adds itself to your `PATH`, so
 open a new terminal after it:

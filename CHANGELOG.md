@@ -4,6 +4,7 @@
 
 - Features
   - The README has setup steps to paste for Windows, Linux and macOS ([#130](https://github.com/seanmccu/runshed/pull/130))
+  - `runshed init` turns on the Windows Hypervisor Platform for Linux jobs too, with the same prompt and restart as Windows Sandbox ([#136](https://github.com/seanmccu/runshed/pull/136))
 
 ## 0.4.0 - 2026-12-17
 

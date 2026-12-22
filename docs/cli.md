@@ -14,9 +14,10 @@ runshed app                     # create runshed's GitHub App in your browser, o
 - **`init`** runs `setup`, `app`, `start` and `test`. Run it again after the reboot it asks for, or to pick up where it
   stopped. `--join`: another computer, using the App one of yours made. `--port PORT`: the port of the page that
   creates the App, for an SSH tunnel ([setup.md](setup.md#with-an-ssh-tunnel)); default: any free one.
-- **`setup`** gets what this computer needs: Windows Sandbox and the tools; the Linux template (on a Linux computer,
-  KVM, the `kvm` group and lingering first; in a container, it only checks that it can open `/dev/kvm`); Tart and the
-  macOS base VM. What it does on each system: [setup.md](setup.md#what-setup-does).
+- **`setup`** gets what this computer needs: on Windows, the features its systems need first (Windows Sandbox, and
+  the Hypervisor Platform for Linux jobs), then the tools; the Linux template (on a Linux computer, KVM, the `kvm`
+  group and lingering first; in a container, it only checks that it can open `/dev/kvm`); Tart and the macOS base
+  VM. What it does on each system: [setup.md](setup.md#what-setup-does).
 - **`app`** creates runshed's GitHub App in your browser. One App serves one account: yours, or an organization's
   ([setup.md](setup.md#repos-in-an-organization)). `--app-id ID --key PEM`: store an App you have, with this
   computer's key. `--name NAME`: the new App's name (default `[github] app_name`). `--org ORGANIZATION`: create the
