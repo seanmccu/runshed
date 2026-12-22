@@ -18,7 +18,7 @@ import install  # noqa: E402
 import machines  # noqa: E402
 from scenarios import conflicted_run, every  # noqa: E402
 
-from runshed import _fleet, _service  # noqa: E402
+from runshed import _fleet, _macos, _service  # noqa: E402
 from runshed._settings import Names, System, load_settings  # noqa: E402
 
 
@@ -53,6 +53,44 @@ def test_a_machine_can_be_given_an_overflow_limit(tmp_path: Path) -> None:
                       encoding="utf-8")
     settings = load_settings(config, tmp_path, platform="linux", environ={})
     assert settings.overflow_after(System.LINUX) == 1 and settings.max(System.LINUX) == 1
+
+
+def test_a_macs_machines_get_the_vm_size_the_installed_service_has(tmp_path: Path) -> None:
+    assert machines.installed_vm_size(tmp_path) == {}   # no config.toml: the defaults
+    (tmp_path / "config.toml").write_text("[macos]\nmax = 2\nmemory_mb = 4096\n", encoding="utf-8")
+    size = machines.installed_vm_size(tmp_path)
+    assert size == {"memory_mb": 4096}   # not max, which each scenario chooses
+    config = tmp_path / "machine.toml"
+    config.write_text(machines.config_toml(["me/x"], ["macos"], macos=size), encoding="utf-8")
+    settings = load_settings(config, tmp_path, platform="darwin", environ={})
+    assert settings.macos.memory_mb == 4096 and settings.max(System.MACOS) == 1
+    config.write_text(machines.config_toml(["me/x"], ["macos"], macos=size, each={"memory_mb": 5120}),
+                      encoding="utf-8")   # a scenario's own setting wins
+    assert load_settings(config, tmp_path, platform="darwin", environ={}).macos.memory_mb == 5120
+    config.write_text(machines.config_toml(["me/x"], ["linux"], macos=size), encoding="utf-8")
+    assert "memory_mb" not in config.read_text(encoding="utf-8")
+
+
+def test_a_run_waits_for_the_macos_vms_that_run() -> None:
+    listed = '[{"Name": "base", "Running": false}, {"Name": "job", "Running": true, "State": "running"}]'
+    assert machines.running_in(listed) == ["job"]
+    assert machines.running_in("") == [] and machines.running_in("tart: failed") == []
+
+
+def test_the_sudo_commands_name_the_shared_softnet_not_a_machines_link(tmp_path: Path) -> None:
+    home, shared = tmp_path / "prepare-1" / "mac", tmp_path / "shared"
+    softnet = home / "macos" / "softnet-1.0" / "softnet"
+    said = "FAIL softnet must be owned by root. Run these:\nFAIL   " + "\nFAIL   ".join(
+        _macos.setuid_commands(softnet))
+    commands = machines.sudo_commands(said, home, shared)
+    assert [command.split()[1] for command in commands] == ["chown", "chmod"]
+    assert all(str(shared / "macos" / "softnet-1.0" / "softnet") in command for command in commands)
+    assert machines.sudo_commands("FAIL no space left", home, shared) == []
+
+
+def test_the_pins_the_machines_share_are_read_from_a_runsheds_own_defaults() -> None:
+    pins = machines.macos_pins(machines.THIS_CHECKOUT)
+    assert set(pins) == {"image", "tart", "softnet"} and "@sha256:" in str(pins["image"])
 
 
 def test_the_variables_the_test_reads_are_the_ones_its_machines_write() -> None:

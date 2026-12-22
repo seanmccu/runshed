@@ -4,8 +4,9 @@ and after, each in a fresh VM on its own runner.
 The machine runs the newest release on PyPI, set up and serving, and a job for each system passes on it. Then it's
 stopped as runshed stop stops it, put on the runshed under test in the same home, set up again, as after an update of
 the installed tool, and started: a job for each system passes on it again. Skipped while the last release has no test
-names (0.4.0 and older), and when the runshed under test is that release. LIVE_UPDATE_FROM updates from another
-runshed instead, named as --runshed names one: a release, a git ref or a wheel."""
+names (0.4.0 and older), when the runshed under test is that release, and on a Mac when the two pin another Tart,
+softnet or image: each setup would delete the other's from the folder the machines share, and a new softnet needs sudo.
+LIVE_UPDATE_FROM updates from another runshed instead, named as --runshed names one: a release, a git ref or a wheel."""
 
 from __future__ import annotations
 
@@ -14,7 +15,7 @@ import time
 from collections.abc import Sequence
 
 from install import install, last_release, source
-from machines import Machine, Results, Runshed, World
+from machines import Machine, Results, Runshed, Skip, World, macos_pins
 
 from scenarios import NAMES, Scenario
 
@@ -50,6 +51,8 @@ def skip(runshed: Runshed) -> str | None:
 def run(world: World, systems: Sequence[str], results: Results) -> None:
     last = start()
     old = install(last, world.folder)
+    if "macos" in systems and macos_pins(old) != macos_pins(world.runshed):
+        raise Skip(f"{last} pins another Tart, softnet or macOS image, which the machines share")
     pc = world.machine("pc1", systems)
     pc.use(old)
     pc.setup()
