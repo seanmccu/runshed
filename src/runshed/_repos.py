@@ -174,8 +174,8 @@ def check_shared_settings(report: Report, github: GitHub, settings: Settings, re
     stale = None if settings.stale_seconds == STALE_DEFAULT else str(settings.stale_seconds)
     for system in settings.serve:
         wants: list[tuple[str, str | None, str]] = [
-            (system.fallback_variable, None if settings.fallback(system) else "false", f"[{system}] fallback"),
-            (system.stale_variable, stale, "[service] heartbeat_seconds")]
+            (settings.names.fallback(system), None if settings.fallback(system) else "false", f"[{system}] fallback"),
+            (settings.names.stale(system), stale, "[service] heartbeat_seconds")]
         for name, want, setting in wants:
             have = github.variable(repo, name)
             if have != want:

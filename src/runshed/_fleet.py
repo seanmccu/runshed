@@ -123,6 +123,7 @@ class Fleet:
                  log: Log, *, ident: str, clock: Callable[[], float] = time.time, spawn: Spawn = thread_spawn,
                  runner_check: RunnerCheck | None = None, progress: Progress = lambda: True) -> None:
         self._settings = settings
+        self._names = settings.names   # its labels and repo variables
         self._github = github
         self._backends = {s: b for s, b in backends.items() if s in settings.serve}
         self._host = host
@@ -246,9 +247,9 @@ class Fleet:
             if repo not in chosen.repos and repo in installed:
                 for system in self._backends:
                     try:
-                        self._github.set_variable(repo, system.seen_variable, "0")
-                        self._github.delete_variable(repo, system.fallback_variable)   # not served: never wait
-                        self._github.delete_variable(repo, system.stale_variable)
+                        self._github.set_variable(repo, self._names.seen(system), "0")
+                        self._github.delete_variable(repo, self._names.fallback(system))   # not served: never wait
+                        self._github.delete_variable(repo, self._names.stale(system))
                     except RunshedError as e:
                         self._log("error", f"{repo}: heartbeat: {e}")
             if repo not in chosen.repos:
@@ -270,13 +271,13 @@ class Fleet:
             try:
                 for system in self._backends:
                     if self._settings.fallback(system):
-                        self._github.delete_variable(repo, system.fallback_variable)
+                        self._github.delete_variable(repo, self._names.fallback(system))
                     else:
-                        self._github.set_variable(repo, system.fallback_variable, "false")
+                        self._github.set_variable(repo, self._names.fallback(system), "false")
                     if stale == STALE_DEFAULT:
-                        self._github.delete_variable(repo, system.stale_variable)
+                        self._github.delete_variable(repo, self._names.stale(system))
                     else:
-                        self._github.set_variable(repo, system.stale_variable, str(stale))
+                        self._github.set_variable(repo, self._names.stale(system), str(stale))
             except RunshedError as e:
                 self._once(f"settings-{repo}-{e}", "error", f"{repo}: writing this computer's settings: {e}")
                 continue
@@ -307,7 +308,7 @@ class Fleet:
         for repo in self._each():
             for system in systems:
                 try:
-                    self._github.set_variable(repo, system.seen_variable, value or str(int(now)))
+                    self._github.set_variable(repo, self._names.seen(system), value or str(int(now)))
                 except RunshedError as e:
                     self._log("error", f"{repo}: heartbeat: {e}")
         self.last_heartbeat = now
@@ -320,7 +321,7 @@ class Fleet:
         as queued until the runner starts it, which can take a minute."""
         up = self._systems_up()
         mine = [s for s in self.slots if s.repo == repo]
-        if not mine and not any(system.label in j.labels for j in jobs.queued for system in up):
+        if not mine and not any(self._names.label(system) in j.labels for j in jobs.queued for system in up):
             return []
         listed = self._github.runners(repo)
         by_id = {r.runner_id: r for r in listed}
@@ -332,9 +333,9 @@ class Fleet:
 
         def short(jobs: ActiveJobs) -> dict[System, int]:
             handed = [r for r in listed if r.busy and r.name.startswith("runshed-") and r.name not in jobs.running]
-            return {system: sum(1 for j in jobs.queued if system.label in j.labels)
+            return {system: sum(1 for j in jobs.queued if self._names.label(system) in j.labels)
                     - sum(1 for s in mine if s.system is system and s.covering)
-                    - sum(1 for r in others + handed if system.label in r.labels) for system in up}
+                    - sum(1 for r in others + handed if self._names.label(system) in r.labels) for system in up}
 
         missing = short(jobs)
         if any(n > 0 for n in missing.values()):
@@ -347,7 +348,7 @@ class Fleet:
             if missing[system] <= 0:
                 continue
             # What covers a job isn't tied to it: count the oldest as covered, and the newest as the ones short
-            queued = sorted(j.queued_at or now for j in jobs.queued if system.label in j.labels)
+            queued = sorted(j.queued_at or now for j in jobs.queued if self._names.label(system) in j.labels)
             wants += [Want(at, repo, system) for at in queued[-missing[system]:]]
         return wants
 
@@ -408,7 +409,7 @@ class Fleet:
         for job in jobs:
             if not job.queued_at or "self-hosted" not in job.labels:
                 continue
-            system = next((s for s in System if s.label in job.labels), None)
+            system = next((s for s in System if self._names.label(s) in job.labels), None)
             if system is None or (repo, job.run_id) in self._cancelled_runs:
                 continue
             if system not in limits:
@@ -416,7 +417,7 @@ class Fleet:
             if now - job.queued_at < limits[system]:
                 continue
             if system not in waits:   # the fallback is off for it: the job waits for its machine, as asked
-                waits[system] = self._github.variable(repo, system.fallback_variable) == "false"
+                waits[system] = self._github.variable(repo, self._names.fallback(system)) == "false"
             if waits[system]:
                 continue
             if system not in beats:
@@ -434,13 +435,13 @@ class Fleet:
     def _stranded_after(self, repo: str, system: System) -> float:
         """Seconds after which a job left on a quiet machine of this system is moved: STRANDED_BEATS of its
         heartbeats, from the stale limit its machine wrote to the repo (the default when there's none)."""
-        value = self._github.variable(repo, system.stale_variable)
+        value = self._github.variable(repo, self._names.stale(system))
         stale = int(value) if value and value.isdigit() and int(value) > 0 else STALE_DEFAULT
         return stale * STRANDED_BEATS / STALE_BEATS
 
     def _seen(self, repo: str, system: System) -> float | None:
         """When the system's machine last said it runs jobs (its heartbeat), or None: never, or it stopped."""
-        value = self._github.variable(repo, system.seen_variable)
+        value = self._github.variable(repo, self._names.seen(system))
         try:
             seen = float(value or 0)
         except ValueError:
@@ -508,7 +509,7 @@ class Fleet:
         # The runner first: a slot made before it, when GitHub refuses one, would never start, yet pass for warm
         name = warm.name if warm else self._slot_name(system)
         # A JIT runner gets only the labels it's given: without self-hosted, runs-on: [self-hosted, ...] never matches
-        jit = self._github.jit_runner(repo, name, ["self-hosted", system.label])
+        jit = self._github.jit_runner(repo, name, ["self-hosted", self._names.label(system)])
         slot = warm or self._new_slot(system, now, start=False, name=name)
         slot.repo, slot.runner_id, slot.assigned_at = repo, jit.runner_id, now
         slot.jit.put(jit.config)

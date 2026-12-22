@@ -4,6 +4,7 @@ import json
 import socket
 import time
 from collections.abc import Sequence
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -27,6 +28,7 @@ from runshed._linux import (
 from runshed._listener import HostListener
 from runshed._report import Report
 from runshed._runner import Completed
+from runshed._settings import Names
 
 LINUX = make_settings(RUNSHED_SERVICE_SYSTEMS="windows linux").linux
 TAG = template_tag(LINUX)
@@ -118,6 +120,29 @@ def test_build_makes_the_template_in_a_throwaway_sandbox_and_removes_old_ones() 
     assert not any(c[:3] == ("sbx", "template", "rm") and "other:1" in c[-1] for c in fake.calls)
     assert texts(report) == [f"template {TAG} built from docker.io/sbx/shell-docker-image",
                              "removed the old template runshed-linux:old"]
+
+
+def test_a_service_with_a_test_name_builds_and_removes_only_its_own_templates() -> None:
+    """sbx's templates are the computer's: the live test's setup never removes the installed service's template, nor
+    its build sandbox, and the installed service's never removes the live test's."""
+    live = replace(LINUX, names=Names("live"))
+    tag = template_tag(live)
+    assert tag.startswith("runshed-live-linux:") and tag.split(":")[1] == TAG.split(":")[1]
+    made: list[str] = []
+    listed = ("runshed-linux:old", "runshed-live-linux:old", TAG)
+    fake = (runner(*listed)
+            .on(["sbx", "exec"], done("... template ready\n"))
+            .on(["sbx", "--no-input", "template", "save"], lambda args: made.append(args[-1]) or done())
+            .on(["sbx", "template", "ls"],
+                lambda _: done(templates(*listed, *(t.removeprefix(REGISTRY) for t in made)))))
+    SbxLinux(fake, live).build(Report())
+    build = f"runshed-live-build-{tag.split(':')[1]}"
+    assert [c for c in fake.calls if c[:2] == ("sbx", "create")][0][3] == build
+    assert {c[-1] for c in fake.calls if c[:2] == ("sbx", "rm")} == {build}
+    assert [c[-1] for c in fake.calls if c[:3] == ("sbx", "template", "rm")] == [REGISTRY + "runshed-live-linux:old"]
+    installed = runner(TAG, "runshed-live-linux:old")
+    SbxLinux(installed, LINUX).build(Report())
+    assert not [c for c in installed.calls if c[:3] == ("sbx", "template", "rm")]
 
 
 def test_build_skips_a_template_that_is_there_and_warns_about_another_sbx() -> None:
