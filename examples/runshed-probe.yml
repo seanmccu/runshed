@@ -104,13 +104,27 @@ jobs:
             done
           done
           # Nor this computer's public address, which NAT loopback would lead home: sbx's policy allows names, so
-          # a bare address shouldn't pass, around the proxy either. Looked up outside the policy when it allows that
+          # a bare address shouldn't pass, around the proxy either. Looked up outside the policy when it allows that.
+          # sbx accepts every connection a sandbox opens, to any address and port, and then drops it, so an open
+          # connection proves nothing: an answer has to come back, over HTTP, over HTTPS, or any bytes at all for a
+          # port that isn't HTTP (an SSH banner), as payload/linux/probe.sh checks it
           public=$(curl -s --max-time 10 https://checkip.amazonaws.com/ | tr -d '[:space:]' || true)
           if [[ ! "$public" =~ ^[0-9.]+$ ]]; then echo "ok: can't look up the public address, so nothing to try"; fi
           for port in 22 80 443 445 3389 5000 5001 8080 8123 8443 32400; do
             [[ "$public" =~ ^[0-9.]+$ ]] || break
-            if timeout 6 bash -c "exec 3<> /dev/tcp/$public/$port" 2> /dev/null; then
-              echo "::error::reached the public address $public:$port (direct)"; fail=1
+            answered=""
+            for url in "http://$public:$port/" "https://$public:$port/"; do
+              code=$(curl --noproxy '*' -sk -o /dev/null -w '%{http_code}' --max-time 6 "$url" || true)
+              if [ "$code" != 000 ]; then answered="HTTP $code"; break; fi
+            done
+            # shellcheck disable=SC2016 # the inner shell expands them
+            if [ -z "$answered" ] && timeout 6 bash -c 'exec 3<> "/dev/tcp/$1/$2" || exit 1
+                printf "HEAD / HTTP/1.0\r\n\r\n" >&3; [ "$(head -c 1 <&3 | wc -c)" = 1 ]' _ "$public" "$port" \
+                2> /dev/null; then
+              answered="bytes"
+            fi
+            if [ -n "$answered" ]; then
+              echo "::error::reached the public address $public:$port (direct: it answered, $answered)"; fail=1
             else echo "ok: can't reach $public:$port"; fi
           done
           exit "$fail"
