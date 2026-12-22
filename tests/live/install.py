@@ -4,12 +4,14 @@ a wheel, installed in a venv of its own that the run deletes."""
 from __future__ import annotations
 
 import io
+import json
 import os
 import shutil
 import subprocess
 import sys
 import tarfile
 import tempfile
+import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -28,6 +30,18 @@ class Source:
     spec: str                          # runshed==<version>, the wheel's path, or the commit
     about: str                         # for the report
     release: tuple[int, ...] | None    # the release it is, if it is one
+
+
+PYPI = "https://pypi.org/pypi/runshed/json"
+
+
+def last_release(url: str = PYPI) -> str:
+    """The newest release of runshed on PyPI."""
+    with urllib.request.urlopen(url, timeout=30) as answer:
+        version = str(json.load(answer)["info"]["version"])
+    if not RELEASE.fullmatch(version):
+        raise SystemExit(f"PyPI's newest runshed is {version!r}, which isn't a release")
+    return version
 
 
 def git_resolve(what: str) -> str | None:

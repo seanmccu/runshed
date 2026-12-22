@@ -120,6 +120,8 @@ def main() -> int:
     parser.add_argument("--system", action="append", choices=can_serve() or None,
                         help="run on this system only; repeatable (default: each one this computer serves)")
     parser.add_argument("--keep", action="store_true", help="keep each scenario's folder, also if it passed")
+    parser.add_argument("--paid", action="store_true",
+                        help="also run the scenarios that send a job to GitHub's runners, which costs Actions minutes")
     parser.add_argument("--runshed", metavar="WHAT",
                         help="the runshed the machines run, instead of this checkout's: a release from PyPI, such as "
                              "0.5.0, a branch, tag or commit of this repo, or a wheel. A scenario that needs a later "
@@ -165,8 +167,7 @@ def test(args: argparse.Namespace, found: list[Found], systems: Sequence[str], r
     outcome: dict[str, str] = {}
     unrun: list[str] = []
     for each in found:
-        why = runshed.lacks(each.scenario.needs) or ("it spends paid minutes: --paid runs it"
-                                                     if each.scenario.paid else None)
+        why = each.scenario.why_not(runshed, paid=args.paid)
         if not why:
             try:
                 repo = repo or Repo.make()
