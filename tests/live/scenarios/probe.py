@@ -5,6 +5,7 @@ examples/runshed-probe.yml goes into the run's repo with the test's labels, and 
 
 from __future__ import annotations
 
+import time
 from collections.abc import Sequence
 
 from machines import Results, World
@@ -19,9 +20,10 @@ def run(world: World, systems: Sequence[str], results: Results) -> None:
     pc = world.machine("pc1", systems)
     pc.setup()
     pc.start()
-    for system in systems:   # one at a time, as runshed test --workflow does
-        run_id = world.github.start(WORKFLOW, {"system": system})
-        done = world.github.wait(run_id, timeout=1200)
+    runs = {system: world.github.start(WORKFLOW, {"system": system}) for system in systems}   # all at once
+    deadline = time.monotonic() + 1200
+    for system, run_id in runs.items():
+        done = world.github.wait(run_id, timeout=max(10, deadline - time.monotonic()))
         job = next((j for j in world.github.jobs(run_id) if j.get("name") == system), {})
         failed = [str(s.get("name")) for s in job.get("steps") or [] if s.get("conclusion") == "failure"]
         results.check(f"{system}: the probe passed", job.get("conclusion") == "success",

@@ -8,6 +8,7 @@ them. Not checked: Python on Windows, whose setup-python needs an administrator 
 from __future__ import annotations
 
 import json
+import time
 from collections.abc import Sequence
 
 from machines import Results, World
@@ -24,13 +25,16 @@ def run(world: World, systems: Sequence[str], results: Results) -> None:
     pc = world.machine("pc1", systems)
     pc.setup()
     pc.start()
-    for system in systems:
+    runs: dict[str, tuple[int, list[str]]] = {}
+    for system in systems:   # all at once: each system's VMs are its own
         wanted = [name for name in LANGUAGES if name not in KNOWN.get(system, ())]
         if left := KNOWN.get(system):
             print(f"     {system}: not checked: {', '.join(left)} (a known limitation, docs/languages.md)", flush=True)
-        run_id = world.github.start(WORKFLOW, {"system": system, "runner": "runshed",
-                                               "languages": json.dumps(wanted)})
-        world.github.wait(run_id, timeout=3600)
+        runs[system] = (world.github.start(WORKFLOW, {"system": system, "runner": "runshed",
+                                                      "languages": json.dumps(wanted)}), wanted)
+    deadline = time.monotonic() + 3600
+    for system, (run_id, wanted) in runs.items():
+        world.github.wait(run_id, timeout=max(10, deadline - time.monotonic()))
         jobs = {str(j.get("name")): j for j in world.github.jobs(run_id)}
         for name in wanted:
             job = jobs.get(name, {})

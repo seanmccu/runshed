@@ -83,3 +83,8 @@ After every scenario it checks that no VM is left, that no runner of its machine
 run ends, that the installed service's settings, App keys and definition and sbx's other templates didn't change. At
 the end it prints a report for the pull request. A scenario is a file in `tests/live/scenarios` whose docstring says
 what it checks.
+
+A whole run takes about 15 to 18 minutes on a computer that serves Windows and Linux. Most scenarios take a minute or
+two, `quiet` about 4.5 (a job has to wait past the time after which runshed would move it) and `languages` about 6.5
+(a fresh VM installs Java, .NET and Rust). So while working on a change, run the scenario that covers it, on one
+system, and the whole run before the last pull request of a change or a release.
