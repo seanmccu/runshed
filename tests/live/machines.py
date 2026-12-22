@@ -38,6 +38,7 @@ RELEASE = re.compile(r"\d+(\.\d+)+")
 GUID = re.compile(r"[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}")
 SERVE_START_SECONDS = 180
 SERVE_STOP_SECONDS = 150   # stop waits 90 s for the VMs; a little more for the process to end
+STOP_FILE = "stop-requested"   # what serve watches for in its home, as runshed stop writes it (_service.STOP)
 
 
 class Stop(Exception):
@@ -171,6 +172,7 @@ class Machine:
             link(world.shared / shared, self.home / shared)
         self.process: subprocess.Popen[bytes] | None = None
         self.output = world.folder / f"{name}-serve.log"
+        self.stuck = False   # stop had to kill serve: it didn't stop as runshed stop stops it
 
     @property
     def env(self) -> dict[str, str]:
@@ -248,13 +250,14 @@ class Machine:
         if self.process is None:
             return True
         if self.process.poll() is None:
-            (self.home / "stop").write_text("stop\n", encoding="utf-8")
+            (self.home / STOP_FILE).write_text("stop\n", encoding="utf-8")
             try:
                 self.process.wait(SERVE_STOP_SECONDS)
             except subprocess.TimeoutExpired:
                 self.process.kill()
                 self.process.wait(30)
                 self.process = None
+                self.stuck = True
                 return False
         self.process = None
         return True
@@ -413,8 +416,8 @@ def wait_for_windows_sandbox(timeout: float = 1800) -> None:
 
 def leftovers(world: World, runners: Sequence[str]) -> Iterator[tuple[str, bool, str]]:
     """The checks after every scenario, whatever it did: (what, passed, why)."""
-    stuck = [m.name for m in world.machines if m.serving]
-    yield "every machine's serve stopped", not stuck, ", ".join(stuck)
+    stuck = [m.name for m in world.machines if m.serving or m.stuck]
+    yield "every machine's serve stopped as runshed stop stops it", not stuck, f"killed: {', '.join(stuck)}"
     left = {m.name: m.state().get("handles") for m in world.machines if m.state().get("handles")}
     yield "no machine has a VM left in its state", not left, json.dumps(left)
     left_vms = [vm for m in world.machines for vm in m.vms()]

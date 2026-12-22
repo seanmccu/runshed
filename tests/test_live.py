@@ -16,6 +16,7 @@ import install  # noqa: E402
 import machines  # noqa: E402
 from scenarios import every  # noqa: E402
 
+from runshed import _service  # noqa: E402
 from runshed._settings import Names, System, load_settings  # noqa: E402
 
 
@@ -93,6 +94,10 @@ def test_a_machine_owns_only_runners_with_its_id(tmp_path: Path) -> None:
     (tmp_path / "id").write_text("a1b2c3\n", encoding="utf-8")
     assert machine.owns("runshed-pc-a1b2c3-linux-1")
     assert not machine.owns("runshed-pc-d4e5f6-linux-1") and not machine.owns("other-a1b2c3-1")
+
+
+def test_a_machine_is_stopped_through_the_file_runshed_stop_writes() -> None:
+    assert machines.STOP_FILE == _service.STOP
 
 
 def test_the_host_check_names_what_changed() -> None:
