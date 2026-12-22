@@ -10,7 +10,7 @@ import pkgutil
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
-from machines import Results, World
+from machines import NAME, ROOT, Results, World
 
 # The oldest runshed with [test] name, which keeps the test's machines apart from the installed service
 NAMES = "after 0.4.0"
@@ -39,3 +39,11 @@ def every() -> list[Found]:
         about = " ".join((loaded.__doc__ or "").split("\n\n")[0].split())
         found.append(Found(module.name.replace("_", "-"), about, loaded.SCENARIO))
     return sorted(found, key=lambda each: each.name)
+
+
+def example_workflow(name: str) -> str:
+    """A workflow from examples/, with the test's labels in place of runshed's: runshed-live-<system>."""
+    text = (ROOT / "examples" / name).read_text(encoding="utf-8")
+    for system in ("windows", "linux", "macos"):
+        text = text.replace(f"runshed-{system}]", f"runshed-{NAME}-{system}]")
+    return text.replace('"runshed-{0}"', f'"runshed-{NAME}-{{0}}"')
