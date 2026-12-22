@@ -84,6 +84,17 @@ class Names:
         """The repo variable that turns the fallback to GitHub's runners off for this system ("false")."""
         return self._variable(system, "FALLBACK")
 
+    def overflow_after(self, system: System) -> str:
+        """The repo variable with this system's overflow limit ([<system>] overflow_after), there only while it's
+        set and the fallback is on."""
+        return self._variable(system, "OVERFLOW_AFTER")
+
+    def waiting(self, system: System) -> str:
+        """The repo variable written beside the heartbeat, for a system with an overflow limit: how many of its
+        jobs this computer has no free VM for. The pick job sends the system's jobs to GitHub's runners while it's
+        over the limit."""
+        return self._variable(system, "WAITING")
+
     @property
     def linux_template(self) -> str:
         """The repository the Linux template is saved under in sbx, tagged with its pins' hash."""
@@ -130,6 +141,8 @@ class WindowsSettings:
     nuget: Tool
     node: Tool
     rustup: Tool        # rustup-init.exe, installed in each sandbox without a toolchain
+    # With the fallback on, more jobs than this waiting for a free VM send new ones to GitHub's runners; None: never
+    overflow_after: int | None = None
 
     @property
     def tools(self) -> tuple[Tool, ...]:
@@ -151,6 +164,7 @@ class LinuxSettings:
     rustup: Tool        # rustup-init, built into the template without a toolchain
     sites: tuple[str, ...] = ()   # what each job's sandbox is allowed besides sbx's policy: its languages' sites
     names: Names = Names()        # the template's name
+    overflow_after: int | None = None
 
 
 @dataclass(frozen=True)
@@ -165,6 +179,7 @@ class MacosSettings:
     tart: Tool
     softnet: Tool
     runner: Tool
+    overflow_after: int | None = None
 
 
 @dataclass(frozen=True)
@@ -204,6 +219,14 @@ class Settings:
         return {System.WINDOWS: self.windows.fallback, System.LINUX: self.linux.fallback,
                 System.MACOS: self.macos.fallback}[system]
 
+    def overflow_after(self, system: System) -> int | None:
+        """How many of this system's jobs may wait for a free VM before the pick job sends new ones to GitHub's
+        runners, or None for no such limit: when the setting is left out (the default), and when the system's
+        fallback is off, since its jobs then never go to GitHub's runners."""
+        limit = {System.WINDOWS: self.windows.overflow_after, System.LINUX: self.linux.overflow_after,
+                 System.MACOS: self.macos.overflow_after}[system]
+        return limit if self.fallback(system) else None
+
     def warm(self, system: System) -> int:
         return {System.WINDOWS: self.windows.warm, System.LINUX: self.linux.warm,
                 System.MACOS: self.macos.warm}[system]
@@ -211,9 +234,12 @@ class Settings:
 
 def tables(s: Settings) -> dict[str, Any]:
     """The settings as config.toml lays them out (what config --json prints), with the files they came from: a key
-    has the same name here as in the TOML."""
+    has the same name here as in the TOML. A setting with no default (overflow_after) is there only when it's set."""
     def tool(t: Tool) -> dict[str, str]:
         return {"version": t.version, "sha256": t.sha256}
+
+    def overflow(limit: int | None) -> dict[str, int]:
+        return {} if limit is None else {"overflow_after": limit}
 
     w, lx, m = s.windows, s.linux, s.macos
     return {
@@ -225,12 +251,15 @@ def tables(s: Settings) -> dict[str, Any]:
                     "idle_minutes": s.idle_minutes},
         "runner": {"version": w.runner.version, "win_x64_sha256": w.runner.sha256,
                    "linux_x64_sha256": lx.runner.sha256, "osx_arm64_sha256": m.runner.sha256},
-        "linux": {"max": lx.max, "fallback": lx.fallback, "warm": lx.warm, "memory_mb": lx.memory_mb, "cpus": lx.cpus,
+        "linux": {"max": lx.max, "fallback": lx.fallback, **overflow(lx.overflow_after), "warm": lx.warm,
+                  "memory_mb": lx.memory_mb, "cpus": lx.cpus,
                   "image": lx.base_image, "sbx": {"version": lx.sbx.version, "deb_sha256": lx.sbx.sha256},
                   "shellcheck": tool(lx.shellcheck), "rustup": tool(lx.rustup)},
-        "macos": {"max": m.max, "fallback": m.fallback, "warm": m.warm, "memory_mb": m.memory_mb, "cpus": m.cpus,
+        "macos": {"max": m.max, "fallback": m.fallback, **overflow(m.overflow_after), "warm": m.warm,
+                  "memory_mb": m.memory_mb, "cpus": m.cpus,
                   "dns": list(m.dns), "image": m.base_image, "tart": tool(m.tart), "softnet": tool(m.softnet)},
-        "windows": {"fallback": w.fallback, "warm": w.warm, "memory_mb": w.memory_mb, "dns": list(w.dns),
+        "windows": {"fallback": w.fallback, **overflow(w.overflow_after), "warm": w.warm, "memory_mb": w.memory_mb,
+                    "dns": list(w.dns),
                     "git": tool(w.git), "pwsh": tool(w.pwsh), "uv": tool(w.uv), "node": tool(w.node),
                     "nuget_provider": tool(w.nuget), "rustup": tool(w.rustup)},
         "languages": {name: {"sites": list(sites)} for name, sites in s.known.items()},
@@ -327,6 +356,7 @@ def settings_from_values(values: Mapping[Key, object], defaults: Path = DEFAULTS
     windows = WindowsSettings(
         max=1,  # Windows Sandbox runs one sandbox at a time (CO_E_APPSINGLEUSE)
         fallback=v.boolean("windows.fallback"),
+        overflow_after=v.optional_integer("windows.overflow_after"),
         warm=v.optional_integer("windows.warm", minimum=0, maximum=1) or 0,
         memory_mb=v.integer("windows.memory_mb", minimum=2048),
         dns=_dns(v, ("windows", "dns")),
@@ -342,6 +372,7 @@ def settings_from_values(values: Mapping[Key, object], defaults: Path = DEFAULTS
         max=v.integer("linux.max", minimum=1, maximum=16),
         warm=v.optional_integer("linux.warm", minimum=0, maximum=16) or 0,
         fallback=v.boolean("linux.fallback"),
+        overflow_after=v.optional_integer("linux.overflow_after"),
         memory_mb=v.integer("linux.memory_mb", minimum=1024),
         cpus=v.integer("linux.cpus", minimum=1, maximum=64),
         base_image=v.match("linux.image", _IMAGE,
@@ -357,6 +388,7 @@ def settings_from_values(values: Mapping[Key, object], defaults: Path = DEFAULTS
         max=v.integer("macos.max", minimum=1, maximum=MACOS_MAX),
         warm=v.optional_integer("macos.warm", minimum=0, maximum=MACOS_MAX) or 0,
         fallback=v.boolean("macos.fallback"),
+        overflow_after=v.optional_integer("macos.overflow_after"),
         memory_mb=v.integer("macos.memory_mb", minimum=4096),
         cpus=v.integer("macos.cpus", minimum=2, maximum=64),
         dns=_dns(v, ("macos", "dns")),

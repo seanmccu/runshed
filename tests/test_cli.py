@@ -61,6 +61,12 @@ def test_config(tmp_path: Path) -> None:
     defaults = _config.flatten(tomllib.loads(DEFAULTS.read_text(encoding="utf-8")))
     shown = _config.flatten({k: v for k, v in data.items() if k != "files"})
     assert set(shown) == set(defaults)
+    # A setting with no default is there once it's set
+    other = tmp_path / "other.toml"
+    other.write_text("[linux]\noverflow_after = 8\n", encoding="utf-8")
+    assert "[linux]\nmax = 2\nfallback = false\noverflow_after = 8\n" in run(tmp_path, "--config", str(other),
+                                                                             "config")[1]
+    assert json.loads(run(tmp_path, "--config", str(other), "config", "--json")[1])["linux"]["overflow_after"] == 8
 
 
 def test_a_named_config_that_isnt_there_fails(tmp_path: Path) -> None:
