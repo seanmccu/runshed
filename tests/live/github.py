@@ -92,34 +92,41 @@ class Repo:
            "runshed's live test: a run's throwaway repo (tests/live in seanmccu/runshed)")
         if not api(f"/repos/{repo.full_name}").get("private"):
             raise SystemExit(f"{repo.full_name} isn't private: stopped before any job")
-        content = base64.b64encode(WORKFLOW_TEXT.encode()).decode()
         api(f"/repos/{repo.full_name}/contents/.github/workflows/{WORKFLOW}", "PUT",
-            {"message": "The live test's workflow", "content": content})
+            {"message": "The live test's workflow", "content": base64.b64encode(WORKFLOW_TEXT.encode()).decode()})
         repo.branch = str(api(f"/repos/{repo.full_name}").get("default_branch") or "main")
         return repo
 
-    def dispatch(self, system: str, count: int = 1) -> int:
-        """Starts the workflow with count jobs for system's test runners; returns its run's ID."""
-        tag = f"{system}-{''.join(random.choices(string.ascii_lowercase + string.digits, k=8))}"
-        inputs = {"label": label(system), "tag": tag, "count": json.dumps(list(range(1, count + 1)))}
+    def put(self, path: str, text: str) -> None:
+        """Adds a file to the repo's default branch, such as a workflow."""
+        api(f"/repos/{self.full_name}/contents/{path}", "PUT",
+            {"message": f"The live test's {path}", "content": base64.b64encode(text.encode()).decode(),
+             "branch": self.branch})
+
+    def start(self, workflow: str, inputs: dict[str, str]) -> int:
+        """Starts a workflow and returns its run's ID: GitHub says which run (return_run_details), so no other run
+        is taken for it."""
         deadline = time.monotonic() + 120
         while True:   # a workflow just added can't be started for a few seconds
             try:
-                api(f"/repos/{self.full_name}/actions/workflows/{WORKFLOW}/dispatches", "POST",
-                    {"ref": self.branch, "inputs": inputs})
+                data = api(f"/repos/{self.full_name}/actions/workflows/{workflow}/dispatches", "POST",
+                           {"ref": self.branch, "inputs": inputs, "return_run_details": True})
                 break
             except Stop:
                 if time.monotonic() > deadline:
                     raise
                 time.sleep(5)
-        while time.monotonic() < deadline + 120:
-            runs = api(f"/repos/{self.full_name}/actions/runs?event=workflow_dispatch&per_page=50")
-            found = [r["id"] for r in runs.get("workflow_runs", []) if r.get("display_title") == tag]
-            if found:
-                self.started.append(int(found[0]))
-                return int(found[0])
-            time.sleep(3)
-        raise Stop(f"GitHub didn't show the run {tag}")
+        run_id = data.get("workflow_run_id") if isinstance(data, dict) else None
+        if not isinstance(run_id, int):
+            raise Stop(f"GitHub started {workflow} but didn't say which run")
+        self.started.append(run_id)
+        return run_id
+
+    def dispatch(self, system: str, count: int = 1) -> int:
+        """Starts the test's workflow with count jobs for system's test runners; returns its run's ID."""
+        tag = f"{system}-{''.join(random.choices(string.ascii_lowercase + string.digits, k=8))}"
+        return self.start(WORKFLOW, {"label": label(system), "tag": tag,
+                                     "count": json.dumps(list(range(1, count + 1)))})
 
     def run(self, run_id: int) -> dict[str, Any]:
         return dict(api(f"/repos/{self.full_name}/actions/runs/{run_id}"))
