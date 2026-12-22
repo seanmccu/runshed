@@ -308,14 +308,23 @@ class Repo:
 
     def cancel_started(self) -> None:
         """Cancels every run started that hasn't completed, so none waits for a machine that's gone: those the test
-        started itself, and those a push to one of its branches started."""
+        started itself, and those a push to one of its branches started. A run that finishes just before its
+        cancel is fine: GitHub refuses that with a 409, which the service takes the same way. When another cancel
+        fails, the rest are still cancelled, and then Stop says which failed."""
         for branch in self.branches:
             self.adopt(branch)
         self.branches.clear()
-        for run_id in self.started:
-            if self.run(run_id).get("status") != "completed":
-                api(f"/repos/{self.full_name}/actions/runs/{run_id}/cancel", "POST")
-        self.started.clear()
+        started, self.started = self.started, []
+        failed: list[str] = []
+        for run_id in started:
+            try:
+                if self.run(run_id).get("status") != "completed":
+                    api(f"/repos/{self.full_name}/actions/runs/{run_id}/cancel", "POST")
+            except Stop as refused:
+                if "HTTP 409" not in str(refused):
+                    failed.append(f"run {run_id}: {refused}")
+        if failed:
+            raise Stop("couldn't cancel " + "; ".join(failed))
 
     def runners(self) -> list[str]:
         return [str(r.get("name", "")) for r in api(f"/repos/{self.full_name}/actions/runners").get("runners", [])]

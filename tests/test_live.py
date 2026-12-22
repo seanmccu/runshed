@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import argparse
 import base64
+import importlib.util
 import re
 import sys
 from datetime import datetime
 from pathlib import Path
+from types import ModuleType
 from typing import Any
 
 import pytest
@@ -16,10 +19,19 @@ sys.path.insert(0, str(Path(__file__).resolve().parent / "live"))
 import github  # noqa: E402 (tests/live's modules import each other by name)
 import install  # noqa: E402
 import machines  # noqa: E402
-from scenarios import conflicted_run, every, sleep  # noqa: E402
+from scenarios import Found, Scenario, conflicted_run, every, sleep  # noqa: E402
 
 from runshed import _fleet, _macos, _service  # noqa: E402
 from runshed._settings import Names, System, load_settings  # noqa: E402
+
+
+def live_main() -> ModuleType:
+    """tests/live's command line, which can't be imported by name: it's a __main__."""
+    spec = importlib.util.spec_from_file_location("live_main", machines.ROOT / "tests" / "live" / "__main__.py")
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 def test_a_machines_config_is_valid_and_gives_it_the_tests_names(tmp_path: Path) -> None:
@@ -228,6 +240,68 @@ def test_every_run_a_push_started_is_cancelled_with_the_runs_the_test_started(
     assert [path.split("/runs/")[1] for method, path in api.calls if method == "POST" and "/cancel" in path] == [
         "1/cancel", "5/cancel", "4/cancel", "3/cancel", "6/cancel"]
     assert repo.started == [] and repo.branches == []
+
+
+def test_a_run_that_finishes_before_its_cancel_is_fine_and_a_failed_cancel_stops_no_other(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    refused = {1: "Cannot cancel a workflow run that is completed. (HTTP 409)", 2: "Server Error (HTTP 500)"}
+    cancelled: list[int] = []
+
+    def api(path: str, method: str = "GET", body: object = None) -> object:
+        if method == "GET":
+            return {"status": "in_progress"}
+        run_id = int(path.split("/")[-2])
+        if run_id in refused:
+            raise machines.Stop(f"gh api -X POST failed: gh: {refused[run_id]}")
+        cancelled.append(run_id)
+        return None
+
+    monkeypatch.setattr(github, "api", api)
+    repo = github.Repo("me/x")
+    repo.started = [1, 3]
+    repo.cancel_started()
+    assert cancelled == [3] and repo.started == []
+    repo.started = [2, 4]
+    with pytest.raises(machines.Stop, match="couldn't cancel run 2: .*HTTP 500"):
+        repo.cancel_started()
+    assert cancelled == [3, 4] and repo.started == []   # the next scenario doesn't try run 2 again
+
+
+def test_a_scenario_that_stops_in_its_last_checks_fails_and_the_next_one_runs(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    live = live_main()
+
+    class FakeRepo:
+        full_name = "me/x"
+        broken = True
+
+        @classmethod
+        def make(cls) -> FakeRepo:
+            return cls()
+
+        def cancel_started(self) -> None:
+            if self.broken:
+                self.broken = False
+                raise machines.Stop("couldn't cancel run 2: HTTP 500")
+
+        def runners(self) -> list[str]:
+            return []
+
+    ran: list[str] = []
+    found = [Found(name, "", Scenario(lambda world, systems, results, name=name: ran.append(name)))
+             for name in ("first", "second")]
+    host = machines.Host({}, "", frozenset())
+    monkeypatch.setattr(live, "Repo", FakeRepo)
+    monkeypatch.setattr(live, "TEST_HOME", tmp_path)
+    monkeypatch.setattr(live, "installed_running", lambda: False)
+    monkeypatch.setattr(live, "leftovers", lambda world, runners: [])
+    monkeypatch.setattr(live.time, "sleep", lambda _: None)
+    monkeypatch.setattr(machines.Host, "now", staticmethod(lambda: host))
+    args = argparse.Namespace(paid=False, sleep=False, keep=False)
+    assert live.test(args, found, ["linux"], machines.THIS_CHECKOUT) == 1
+    said = capsys.readouterr().out
+    assert ran == ["first", "second"] and "FAIL first stopped after its scenario: couldn't cancel run 2" in said
+    assert "| first | FAIL (it stopped in the checks after it) |" in said and "| second | PASS (0 checks) |" in said
 
 
 def test_the_conflict_scenario_knows_the_services_line_for_a_missing_permission() -> None:
