@@ -7,6 +7,7 @@ import base64
 import importlib.util
 import re
 import sys
+import tomllib
 from datetime import datetime
 from pathlib import Path
 from types import ModuleType
@@ -435,6 +436,15 @@ def test_runshed_picks_a_release_a_wheel_or_a_git_ref(tmp_path: Path) -> None:
         "git", "a" * 40, None, "feature/live-test at aaaaaaaaaaaa")
     tag = install.source("v0.4.0", commits(**{"v0.4.0": "b" * 40}))
     assert (tag.kind, tag.release) == ("git", (0, 4, 0))   # a release's tag is that release: needs compare it
+
+
+def test_an_installed_runshed_gets_no_dependency_younger_than_this_checkout_would() -> None:
+    project = tomllib.loads((machines.ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    assert install.OLD_ENOUGH == project["tool"]["uv"]["exclude-newer"]
+    command = install.pip_install("uv", Path("python"), "runshed==0.4.0")
+    assert command[command.index("--exclude-newer") + 1] == install.OLD_ENOUGH
+    assert command[command.index("--exclude-newer-package") + 1] == "runshed=0 days"   # but any runshed
+    assert command[-1] == "runshed==0.4.0"
 
 
 def test_runshed_refuses_what_it_cant_find(tmp_path: Path) -> None:
