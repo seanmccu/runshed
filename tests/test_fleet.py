@@ -617,6 +617,20 @@ def test_a_dropped_run_that_never_finishes_is_forgotten_after_ten_minutes() -> N
     assert len(h.github.made) == 1
 
 
+def test_a_dropped_run_someone_runs_again_before_the_next_look_gets_its_vm_at_once() -> None:
+    h, github = pushes()
+    github.push(123)
+    github.push(130, queued=False)
+    github.statuses[123] = "in_progress"
+    h.fleet.tick()
+    assert cancelled(github) == [123] and github.made == []
+    github.runs["me/one"][0] = replace(github.runs["me/one"][0], attempt=2)
+    github.statuses[123], github.attempts[123] = "queued", 2   # it finished and was re-run between two ticks
+    h.fleet.tick()
+    h.fleet.tick()
+    assert cancelled(github) == [123] and len(github.made) == 1
+
+
 def expiring(**values: str) -> Harness:
     """A fleet that cancels a run whose job waited more than 2 minutes, in a repo whose variable says the Windows
     fallback is off, as the service wrote it."""
