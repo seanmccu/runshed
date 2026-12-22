@@ -89,8 +89,12 @@ class FakeGitHub:
         self.calls.append(("cancel", repo, run_id))
         self.statuses[run_id] = "in_progress"
 
-    def run_state(self, repo: str, run_id: int) -> tuple[str, int]:
+    def run_state(self, repo: str, run_id: int, *, missing_ok: bool = False) -> tuple[str, int]:
+        if self.fail_state:
+            raise GitHubError("down")
         return self.statuses.get(run_id, "completed"), self.attempts.get(run_id, 1)
+
+    fail_state = False
 
     def rerun(self, repo: str, run_id: int) -> None:
         if self.rerun_error is not None:
@@ -552,6 +556,58 @@ def test_a_cancelled_run_that_never_finishes_is_left_with_an_error() -> None:
     h.now[0] += 601
     h.fleet.tick()
     assert ("rerun", "me/one", 70) not in h.github.calls and h.said("re-run it by hand")
+
+
+def test_a_dropped_run_is_cancelled_and_logged_once_and_gets_no_vm() -> None:
+    h = Harness()
+    h.github.jobs["me/one"] = [job(n=7), job(n=8)]   # runs 7 and 8, a job each
+    assert h.fleet._drop("me/one", 7, "me/one: run 7 dropped", h.now[0])
+    h.fleet.tick()
+    h.fleet.tick()   # GitHub still lists run 7's job as queued while it cancels
+    assert h.fleet._drop("me/one", 7, "me/one: run 7 dropped", h.now[0])   # what dropped it finds it again
+    assert h.github.calls == [("cancel", "me/one", 7)]
+    assert [text for _, text in h.logs].count("me/one: run 7 dropped") == 1
+    assert len(h.github.made) == 1 and not h.said("waits for a free VM")   # a runner for run 8's job only
+
+
+def test_a_dropped_run_is_never_re_run_or_moved_by_the_stranded_rescue() -> None:
+    h = Harness()
+    h.github.jobs["me/one"] = [stranded()]   # run 70: old enough for the rescue, with no heartbeat
+    h.fleet._drop("me/one", 70, "dropped", h.now[0])
+    h.fleet.tick()
+    h.github.statuses[70] = "completed"
+    h.github.jobs["me/one"] = []
+    h.fleet.tick()
+    h.fleet.tick()
+    assert h.github.calls == [("cancel", "me/one", 70)] and h.fleet._dropped_runs == {}
+
+
+def test_a_run_the_stranded_rescue_is_moving_is_never_dropped() -> None:
+    h = Harness()
+    h.github.jobs["me/one"] = [stranded()]
+    h.fleet.tick()   # the rescue cancels run 70, to run it again on GitHub's runners
+    assert not h.fleet._drop("me/one", 70, "dropped", h.now[0])
+    h.github.statuses[70] = "completed"
+    h.github.jobs["me/one"] = []
+    h.fleet.tick()
+    assert h.github.calls == [("cancel", "me/one", 70), ("rerun", "me/one", 70)] and not h.said("dropped")
+
+
+def test_a_dropped_run_that_never_finishes_is_forgotten_after_ten_minutes() -> None:
+    h = Harness()
+    h.github.jobs["me/one"] = [job(n=7)]
+    h.fleet._drop("me/one", 7, "dropped", h.now[0])
+    h.github.fail_state = True   # GitHub can't say how the run is doing: it stays dropped meanwhile
+    h.fleet.tick()
+    h.fleet.tick()
+    assert ("me/one", 7) in h.fleet._dropped_runs and h.github.made == []
+    assert [text for _, text in h.logs].count("me/one: checking cancelled run 7: down") == 1
+    h.github.fail_state = False
+    h.now[0] += 601
+    h.fleet.tick()
+    assert h.fleet._dropped_runs == {}
+    h.fleet.tick()   # nothing drops it again here, so its job gets a runner
+    assert len(h.github.made) == 1
 
 
 def test_sleep_turns_the_heartbeat_off_until_waking() -> None:

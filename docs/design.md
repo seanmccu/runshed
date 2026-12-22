@@ -254,6 +254,21 @@ and nothing on the PR says so: a check that sits queued is the sign.
   `runs-on` to a repo variable ahead of time and another machine would flip it when the heartbeat goes stale. Left
   for later.
 
+## Runs cancelled for good
+
+Decided 2026-12-21 (#138, #140). The stranded rescue cancels a run only to re-run it. The service can also cancel a
+queued run for good, before it starts a VM for it (`Fleet._drop`):
+
+- **Before any VM.** In each pass over a repo, the checks that cancel runs come first, and the jobs of a run they
+  cancel are taken out of what the rest of the pass sees. So no runner is started for a run cancelled in the same
+  pass, and the stranded rescue never moves one.
+- **Once.** GitHub lists a run's jobs as queued for some seconds while it cancels. The service remembers the run
+  until GitHub says it has finished, or for 10 minutes, and meanwhile neither cancels it nor logs it again. It never
+  re-runs it: whoever wants the run again re-runs it on GitHub, or pushes.
+- **Never a run the stranded rescue is moving.** That one is about to run again on GitHub's runners.
+- **Two computers** may cancel the same run. GitHub answers the second with "already cancelled", which is fine.
+- **The whole run.** GitHub has no call that cancels one job, so a run's other jobs stop with it, as in the rescue.
+
 ## Several computers serving one system
 
 Decided 2026-12-14 (#44): any number of computers may serve the same system, so their VMs add up and one can be off

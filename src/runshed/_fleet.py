@@ -15,7 +15,7 @@ import secrets
 import threading
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Protocol
 
 from ._errors import RunshedError
@@ -23,7 +23,8 @@ from ._github import ActiveJobs, GitHub, QueuedJob, RunnerInfo, served
 from ._runner import Check
 from ._settings import STALE_BEATS, STALE_DEFAULT, STRANDED_BEATS, Settings, System
 
-RERUN_WAIT_SECONDS = 600     # how long a cancelled run may take to finish before it's re-run
+# How long a cancelled run may take to finish: before it's re-run, or before a dropped one is forgotten
+RERUN_WAIT_SECONDS = 600
 REPOS_SECONDS = 300          # how often the App's repos (and whether each is private) are listed again
 REPOS_RETRY_SECONDS = 60     # after the list failed, when to try again
 BACKOFF_SECONDS = (60, 600)   # after a VM fails, no new one for 1 minute, doubling up to 10, until one works
@@ -147,6 +148,8 @@ class Fleet:
         self.sleeping = False
         # (repo, run): when it was cancelled, to re-run, and its attempt then (another computer's re-run adds one)
         self._cancelled_runs: dict[tuple[str, int], tuple[float, int]] = {}
+        # (repo, run): when it was dropped, which is cancelled for good and never re-run (_drop)
+        self._dropped_runs: dict[tuple[str, int], float] = {}
         self._offline_since: dict[tuple[str, int], float] = {}   # (repo, runner): another computer's, seen offline
         self._runner_check = runner_check
         self._runner_next_check = 0.0
@@ -181,12 +184,15 @@ class Fleet:
         for repo in self._each():
             try:
                 jobs = self._github.active_jobs(repo)
+                # The checks that drop runs (_drop) go here, before anything counts the queued jobs
+                jobs = self._kept(repo, jobs)
                 wants += self._fill(repo, jobs, now)
                 self._move_stranded(repo, jobs.queued, now)
             except RunshedError as e:
                 self._log("error", f"{repo}: {e}")
         self._hand_out(wants, now)
         self._rerun_cancelled(now)
+        self._forget_dropped(now)
         self._expire(now)
         self._keep_warm(now)
 
@@ -341,7 +347,7 @@ class Fleet:
         if any(n > 0 for n in missing.values()):
             # A runner may have taken a job between the two lists: busy in the runners while the job was still
             # queued in the jobs. Jobs listed after the runners say which jobs are in progress now.
-            jobs = self._github.active_jobs(repo)
+            jobs = self._kept(repo, self._github.active_jobs(repo))
             missing = short(jobs)
         wants: list[Want] = []
         for system in up:
@@ -476,6 +482,41 @@ class Fleet:
     def _rerun_by_another(self, repo: str, run_id: int) -> None:
         del self._cancelled_runs[(repo, run_id)]
         self._log("info", f"{repo}: run {run_id} runs again: another computer re-ran it")
+
+    # ---- runs cancelled for good ----
+
+    def _drop(self, repo: str, run_id: int, text: str, now: float) -> bool:
+        """Cancels a queued run for good, and logs text once, as a warning: the run isn't re-run, and no VM is started
+        for it. Until the run has finished, the next ticks neither cancel nor log it again, though GitHub still lists
+        its jobs as queued while it cancels. Returns whether the run is dropped: never one the stranded rescue is
+        moving (_move_stranded), which runs again on GitHub's runners. Another computer may have cancelled the run
+        first: cancel_run takes that as done."""
+        key = (repo, run_id)
+        if key in self._cancelled_runs:
+            return False
+        if key not in self._dropped_runs:
+            self._github.cancel_run(repo, run_id)
+            self._dropped_runs[key] = now
+            self._log("warn", text)
+        return True
+
+    def _kept(self, repo: str, jobs: ActiveJobs) -> ActiveJobs:
+        """The repo's jobs without those of a dropped run: nothing starts a runner for one, or moves it."""
+        if not any(dropped == repo for dropped, _ in self._dropped_runs):
+            return jobs
+        return replace(jobs, queued=[j for j in jobs.queued if (repo, j.run_id) not in self._dropped_runs])
+
+    def _forget_dropped(self, now: float) -> None:
+        """Forgets each dropped run once it has finished or is gone, or after RERUN_WAIT_SECONDS: one that still has
+        queued jobs then is dropped again by whatever dropped it."""
+        for (repo, run_id), since in list(self._dropped_runs.items()):
+            try:
+                status, _ = self._github.run_state(repo, run_id, missing_ok=True)
+            except RunshedError as e:
+                status = "unknown"
+                self._once(f"dropped-{repo}-{run_id}", "error", f"{repo}: checking cancelled run {run_id}: {e}")
+            if status in ("completed", "") or now - since > RERUN_WAIT_SECONDS:
+                del self._dropped_runs[(repo, run_id)]
 
     # ---- sleep (a Mac) ----
 
