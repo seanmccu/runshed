@@ -60,7 +60,8 @@ setting that says what it does and what to run after a change.
 
 Each heartbeat is a call per repo and system, and the App's limit of 5,000 calls an hour (each App's, for an
 organization's repos) is shared by all your machines: at 60 seconds, 4 repos and 2 systems take about 480 an hour;
-20 repos, 2,400. The pick job reads it: a heartbeat 3 times as old counts as off, so after a crash or a lost
+20 repos, 2,400. A system with `overflow_after` set and its fallback on takes one more call per repo each heartbeat,
+for its count of waiting jobs. The pick job reads it: a heartbeat 3 times as old counts as off, so after a crash or a lost
 network, the jobs of a system whose fallback is on go to GitHub's runners within 3 heartbeats. A slower heartbeat makes
 fewer calls and notices a crash later: at 120 seconds, the limit fits about 50 repos.
 

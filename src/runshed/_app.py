@@ -288,17 +288,20 @@ class Runshed:
         return repos_from(self.settings.repos)
 
     def _check_heartbeat_cost(self, report: Report, repos: int, owner: str = "") -> None:
-        """The heartbeat writes to every served repo, for each system, every heartbeat_seconds: past half the App's
-        limit (which the other machines share) say to slow it down. owner: the account whose App this is, when
-        there are several (each has its own limit)."""
+        """The heartbeat writes to every served repo, for each system, every heartbeat_seconds, and once more for a
+        system with an overflow limit (its count of waiting jobs): past half the App's limit (which the other
+        machines share) say to slow it down. owner: the account whose App this is, when there are several (each has
+        its own limit)."""
         if not repos:
             return
         every = self.settings.heartbeat_seconds
-        writes = round(3600 / every * repos * len(self.settings.serve))
+        counted = sum(1 for system in self.settings.serve if self.settings.overflow_after(system) is not None)
+        writes = round(3600 / every * repos * (len(self.settings.serve) + counted))
         of = f" of {owner}" if owner else ""
+        count = f", {counted} with its count of waiting jobs" if counted else ""
         said = (f"the heartbeat: about {writes} writes an hour ({repos} repos{of}, {len(self.settings.serve)} "
-                f"systems, every {every} s), of {'its' if owner else 'the'} App's {APP_CALLS_AN_HOUR} calls an "
-                "hour")
+                f"systems{count}, every {every} s), of {'its' if owner else 'the'} App's {APP_CALLS_AN_HOUR} calls "
+                "an hour")
         if writes > APP_CALLS_AN_HOUR / 2:
             report.warn(f"{said}, which your other machines share: raise [service] heartbeat_seconds (jobs then "
                         f"take longer to go to GitHub's runners after a crash, with the fallback on)")

@@ -144,7 +144,7 @@ waits while its machine is off instead of going to GitHub's runners. Take its `r
 fall back, or turn that system's `fallback` off.
 
 **"... is ..., but this computer's ... makes it ...".** Two computers serving the same system have a different
-`fallback` or `heartbeat_seconds`, or one hasn't restarted since a change. Give them the same values and run
+`fallback`, `overflow_after` or `heartbeat_seconds`, or one hasn't restarted since a change. Give them the same values and run
 `runshed restart` on each ([setup.md](setup.md#several-computers-per-system)).
 
 ## The service

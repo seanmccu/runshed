@@ -264,8 +264,8 @@ up, and while one is off the other serves. Run `runshed init --join` on each com
 the other's idle runners before starting one, so a job gets one VM; when both see a new job at the same moment it can
 get two, and the extra one takes the next job or is deleted after `idle_minutes`.
 
-Give the computers serving a system the same `fallback` and `heartbeat_seconds`: each writes them to the repos it
-serves, and `runshed test` warns when a repo's differ from this computer's. Runner names carry the computer's host
+Give the computers serving a system the same `fallback`, `heartbeat_seconds` and `overflow_after` (or none): each
+writes them to the repos it serves, and `runshed test` warns when a repo's differ from this computer's. Runner names carry the computer's host
 name and an ID made on its first start (the `id` file in the home folder), so two computers with the same host name,
 like WSL and its Windows host, never take each other's runners for their own. Don't copy a home folder from one
 computer to another.
