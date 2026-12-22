@@ -94,6 +94,11 @@ pull request.
   `world.github` starts jobs (`dispatch`, with `seconds` for jobs that keep their VM busy), waits for them (`wait`)
   and lists them (`jobs`). `results.check(what, ok, why)` records a check, and `raise Skip(why)` skips the scenario
   where this computer can't run it.
+- **Pushes and pull requests:** `world.github` also makes branches (`branch_from`), commits a file to one (`commit`,
+  which is a push), opens a pull request (`pull_request`) and finds the run a push started (`pushed`). The workflow
+  that runs for them is `pushed_text(system, seconds)`, put in the repo as `pushed_workflow(system)`: only a new pull
+  request's run waits `seconds`, so it keeps its VM busy while later pushes queue behind it. Name branches with
+  `PUSH_BRANCHES`, `PULL_BRANCHES` or `BASE_BRANCHES` and `tag()`: `obsolete_run.py` and `conflicted_run.py` show how.
 - **Never** run `start`, `stop`, `restart`, `init` or `app` with a test machine's home (the harness refuses), and never
   touch `~/.runshed` or the installed service's labels.
 - **Show that it fails** with the code it tests broken: put that bug into `src/` in the working tree, run the scenario,

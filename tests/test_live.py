@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import base64
 import re
 import sys
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -14,9 +16,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent / "live"))
 import github  # noqa: E402 (tests/live's modules import each other by name)
 import install  # noqa: E402
 import machines  # noqa: E402
-from scenarios import every  # noqa: E402
+from scenarios import conflicted_run, every  # noqa: E402
 
-from runshed import _service  # noqa: E402
+from runshed import _fleet, _service  # noqa: E402
 from runshed._settings import Names, System, load_settings  # noqa: E402
 
 
@@ -51,6 +53,101 @@ def test_the_workflows_label_and_the_templates_name_are_the_services() -> None:
     assert machines.TEMPLATE == Names(machines.NAME).linux_template
     assert "inputs.label" in github.WORKFLOW_TEXT and "\t" not in github.WORKFLOW_TEXT
     assert "inputs.seconds" in github.WORKFLOW_TEXT   # what dispatch's seconds sets
+
+
+def test_the_pushed_workflow_runs_for_the_tests_branches_only_on_the_tests_runners() -> None:
+    text = github.pushed_text("linux", 120)
+    assert '    branches: ["live-push/**"]\n  pull_request:\n' in text   # never a push to the default branch
+    assert f'runs-on: [self-hosted, "{Names(machines.NAME).label(System.LINUX)}"]' in text
+    # Only a new pull request's run waits: the runs of later pushes end at once
+    assert "run: sleep ${{ github.event.action == 'opened' && 120 || 0 }}\n" in text and "\t" not in text
+    assert github.pushed_workflow("linux") == "pushed-linux.yml"
+    assert len({github.PUSH_BRANCHES, github.PULL_BRANCHES, github.BASE_BRANCHES}) == 3
+    assert re.fullmatch(r"[a-z0-9]{8}", github.tag()) and github.tag() != github.tag()
+
+
+class FakeApi:
+    """GitHub as the harness reaches it through gh: a repo's branches and files, and the runs listed for a branch."""
+
+    def __init__(self) -> None:
+        self.heads = {"main": "c0"}
+        self.files: dict[tuple[str, str], str] = {}
+        self.listed: dict[str, list[dict[str, Any]]] = {}
+        self.calls: list[tuple[str, str]] = []
+        self.pulls: list[dict[str, Any]] = []
+
+    def __call__(self, path: str, method: str = "GET", body: dict[str, Any] | None = None) -> Any:
+        self.calls.append((method, path))
+        what = path.removeprefix("/repos/me/x")
+        if what.startswith("/git/ref/heads/"):
+            return {"object": {"sha": self.heads[what.removeprefix("/git/ref/heads/")]}}
+        if what == "/git/refs" and body:
+            self.heads[body["ref"].removeprefix("refs/heads/")] = body["sha"]
+            return {}
+        if what.startswith("/contents/") and method == "GET":
+            name, branch = what.removeprefix("/contents/").split("?ref=")
+            if (branch, name) not in self.files:
+                raise machines.Stop("gh api failed: HTTP 404")
+            return {"sha": "blob", "content": base64.encodebytes(self.files[branch, name].encode()).decode()}
+        if what.startswith("/contents/") and body:
+            self.files[body["branch"], what.removeprefix("/contents/")] = base64.b64decode(body["content"]).decode()
+            self.heads[body["branch"]] = f"c{len(self.calls)}"
+            return {"commit": {"sha": self.heads[body["branch"]]}}
+        if what == "/pulls" and body:
+            self.pulls.append(body)
+            return {"number": 40 + len(self.pulls)}
+        if what.startswith("/actions/runs?branch="):
+            return {"workflow_runs": self.listed.get(what.split("branch=")[1].split("&")[0], [])}
+        if what.startswith("/actions/runs/") and method == "GET":
+            return {"status": "queued"}
+        return None
+
+
+def test_a_push_is_a_commit_on_a_branch_and_an_unchanged_file_makes_none(monkeypatch: pytest.MonkeyPatch) -> None:
+    api = FakeApi()
+    monkeypatch.setattr(github, "api", api)
+    repo = github.Repo("me/x")
+    assert repo.branch_from("live-pr/a") == "c0" and repo.branch_from("live-pr/b", "live-pr/a") == "c0"
+    first = repo.commit("live-pr/a", "pushed.txt", "1\n")
+    assert first != "c0" and api.heads == {"main": "c0", "live-pr/a": first, "live-pr/b": "c0"}
+    assert repo.commit("live-pr/a", "pushed.txt", "1\n") == first   # the same text: no commit, so no push
+    assert repo.commit("live-pr/a", "pushed.txt", "2\n") not in (first, "c0")
+    repo.put(".github/workflows/pushed-linux.yml", "name: pushed\n")
+    repo.put(".github/workflows/pushed-linux.yml", "name: pushed\n")   # a second scenario adds the same workflow
+    assert len([c for c in api.calls if c[0] == "PUT" and "pushed-linux.yml" in c[1]]) == 1
+    assert repo.pull_request("live-pr/a") == 41 and repo.pull_request("live-pr/b", "live-pr/a") == 42
+    assert [(p["head"], p["base"]) for p in api.pulls] == [("live-pr/a", "main"), ("live-pr/b", "live-pr/a")]
+
+
+def test_every_run_a_push_started_is_cancelled_with_the_runs_the_test_started(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    api = FakeApi()
+    monkeypatch.setattr(github, "api", api)
+    monkeypatch.setattr(github.time, "sleep", lambda _: None)
+    repo = github.Repo("me/x")
+    repo.started.append(1)   # one the test started itself
+    repo.branch_from("live-push/a")
+    api.listed["live-push/a"] = [{"id": 5, "head_sha": "c9", "event": "push"},
+                                 {"id": 4, "head_sha": "c9", "event": "pull_request"},
+                                 {"id": 3, "head_sha": "c0", "event": "push"}]
+    assert repo.pushed("live-push/a", "c9", "pull_request") == 4
+    assert repo.started == [1, 5, 4, 3]   # the run asked for, and the branch's others
+    with pytest.raises(machines.Stop, match="GitHub started no push run for c7 on live-push/a within 0 s"):
+        repo.pushed("live-push/a", "c7", "push", timeout=0)
+    api.listed["live-push/a"].insert(0, {"id": 6, "head_sha": "c10", "event": "push"})   # one nobody looked for
+    repo.cancel_started()
+    assert [path.split("/runs/")[1] for method, path in api.calls if method == "POST" and "/cancel" in path] == [
+        "1/cancel", "5/cancel", "4/cancel", "3/cancel", "6/cancel"]
+    assert repo.started == [] and repo.branches == []
+
+
+def test_the_conflict_scenario_knows_the_services_line_for_a_missing_permission() -> None:
+    # What the scenario skips on, and the lines both scenarios look for in a machine's log
+    assert conflicted_run.NO_PULLS == _fleet.NO_PULLS
+    source = (machines.ROOT / "src" / "runshed" / "_fleet.py").read_text(encoding="utf-8")
+    assert 'f"{repo}: its App {NO_PULLS}, so' in source
+    assert "cancelled before it started: {why}" in source and '"the PR has a merge conflict"' in source
+    assert 'f"run {max(newer, key=lambda r: r.run_number).run_id} is newer"' in source
 
 
 def test_each_run_gets_a_repo_name_of_its_own() -> None:

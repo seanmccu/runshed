@@ -60,9 +60,50 @@ jobs:
         run: sleep "$WAIT"
 """
 
+# Where the pushed workflow's branches are: a push to one under PUSH_BRANCHES starts a run, a pull request from any
+# branch does, and no other push does (the default branch's, or a pull request's base branch under BASE_BRANCHES)
+PUSH_BRANCHES = "live-push/"
+PULL_BRANCHES = "live-pr/"
+BASE_BRANCHES = "live-base/"
+# The pushed workflow: one job on a runner with the label given, for each push to a branch under PUSH_BRANCHES and
+# for each push to a pull request. Only the run a new pull request starts waits, so it holds its VM while the runs
+# of later pushes queue behind it; those end at once. Adding the file to the default branch starts no run.
+PUSHED_TEXT = """\
+name: pushed
+on:
+  push:
+    branches: ["{branches}**"]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  job:
+    runs-on: [self-hosted, "{label}"]
+    timeout-minutes: 20
+    steps:
+      - name: wait
+        shell: bash
+        run: sleep ${{{{ github.event.action == 'opened' && {seconds} || 0 }}}}
+"""
+
 
 def label(system: str) -> str:
     return f"runshed-{NAME}-{system}"
+
+
+def pushed_workflow(system: str) -> str:
+    """The name of the pushed workflow's file for system's test runners."""
+    return f"pushed-{system}.yml"
+
+
+def pushed_text(system: str, seconds: int) -> str:
+    """The pushed workflow for system's test runners, whose first run of a pull request waits seconds."""
+    return PUSHED_TEXT.format(branches=PUSH_BRANCHES, label=label(system), seconds=int(seconds))
+
+
+def tag() -> str:
+    """A few letters and digits no other run or branch of the test has."""
+    return "".join(random.choices(string.ascii_lowercase + string.digits, k=8))
 
 
 def gh(*args: str, input: str | None = None, timeout: float = 120) -> str:
@@ -89,6 +130,7 @@ class Repo:
     def __init__(self, full_name: str, branch: str = "main") -> None:
         self.full_name, self.branch = full_name, branch
         self.started: list[int] = []   # the runs started, to cancel any still going after a scenario
+        self.branches: list[str] = []  # the branches made: a push to one may have started a run
 
     @staticmethod
     def make() -> Repo:
@@ -107,10 +149,66 @@ class Repo:
         return repo
 
     def put(self, path: str, text: str) -> None:
-        """Adds a file to the repo's default branch, such as a workflow."""
-        api(f"/repos/{self.full_name}/contents/{path}", "PUT",
-            {"message": f"The live test's {path}", "content": base64.b64encode(text.encode()).decode(),
-             "branch": self.branch})
+        """Adds a file to the repo's default branch, such as a workflow. One already there with that text stays."""
+        self.commit(self.branch, path, text)
+
+    def commit(self, branch: str, path: str, text: str) -> str:
+        """Writes a file on a branch, as a commit of its own, and returns the commit: a push to the branch. A file
+        already there with that text makes no commit, and the branch's newest one is returned."""
+        at = f"/repos/{self.full_name}/contents/{path}"
+        try:
+            had = api(f"{at}?ref={branch}")
+        except Stop:   # not there yet
+            had = None
+        body = {"message": f"The live test's {path}", "content": base64.b64encode(text.encode()).decode(),
+                "branch": branch}
+        if isinstance(had, dict):
+            if base64.b64decode(str(had.get("content", ""))).decode() == text:
+                return self.head(branch)
+            body["sha"] = str(had.get("sha", ""))
+        return str(api(at, "PUT", body)["commit"]["sha"])
+
+    def head(self, branch: str) -> str:
+        """The branch's newest commit."""
+        return str(api(f"/repos/{self.full_name}/git/ref/heads/{branch}")["object"]["sha"])
+
+    def branch_from(self, name: str, base: str | None = None) -> str:
+        """Makes the branch name at base's newest commit (base: the default branch) and returns that commit. Making
+        one under PUSH_BRANCHES is itself a push that starts the pushed workflow."""
+        sha = self.head(base or self.branch)
+        self.branches.append(name)
+        api(f"/repos/{self.full_name}/git/refs", "POST", {"ref": f"refs/heads/{name}", "sha": sha})
+        return sha
+
+    def pull_request(self, head: str, base: str | None = None) -> int:
+        """Opens a pull request from the branch head into base (the default branch) and returns its number."""
+        made = api(f"/repos/{self.full_name}/pulls", "POST",
+                   {"title": f"The live test's {head}", "head": head, "base": base or self.branch})
+        return int(made["number"])
+
+    def runs(self, branch: str) -> list[dict[str, Any]]:
+        """The runs for a branch, a pull request's from it included, newest first."""
+        listed = api(f"/repos/{self.full_name}/actions/runs?branch={branch}&per_page=100")
+        return [run for run in listed.get("workflow_runs", []) if isinstance(run, dict)]
+
+    def pushed(self, branch: str, commit: str, event: str, timeout: float = 180) -> int:
+        """The run a push started for its commit, by a push or pull_request event: GitHub takes some seconds to
+        start one. Every run of the branch found on the way counts as started, so cancel_started ends it."""
+        deadline = time.monotonic() + timeout
+        while True:
+            found = self.adopt(branch)
+            mine = [run for run in found if run.get("head_sha") == commit and run.get("event") == event]
+            if mine:
+                return int(mine[0]["id"])
+            if time.monotonic() > deadline:
+                raise Stop(f"GitHub started no {event} run for {commit[:12]} on {branch} within {int(timeout)} s")
+            time.sleep(5)
+
+    def adopt(self, branch: str) -> list[dict[str, Any]]:
+        """The branch's runs, each counted as started from now on."""
+        found = self.runs(branch)
+        self.started += [int(run["id"]) for run in found if int(run["id"]) not in self.started]
+        return found
 
     def start(self, workflow: str, inputs: dict[str, str]) -> int:
         """Starts a workflow and returns its run's ID: GitHub says which run (return_run_details), so no other run
@@ -134,8 +232,7 @@ class Repo:
     def dispatch(self, system: str, count: int = 1, seconds: int = 0) -> int:
         """Starts the test's workflow with count jobs for system's test runners, each waiting seconds before it
         ends; returns its run's ID."""
-        tag = f"{system}-{''.join(random.choices(string.ascii_lowercase + string.digits, k=8))}"
-        return self.start(WORKFLOW, {"label": label(system), "tag": tag, "seconds": str(seconds),
+        return self.start(WORKFLOW, {"label": label(system), "tag": f"{system}-{tag()}", "seconds": str(seconds),
                                      "count": json.dumps(list(range(1, count + 1)))})
 
     def run(self, run_id: int) -> dict[str, Any]:
@@ -153,8 +250,22 @@ class Repo:
                 return run
             time.sleep(10)
 
+    def running(self, run_id: int, timeout: float = 600) -> bool:
+        """Waits until a job of the run runs on a runner, and returns whether one does within timeout seconds."""
+        deadline = time.monotonic() + timeout
+        while True:
+            if any(j.get("status") == "in_progress" and j.get("runner_name") for j in self.jobs(run_id)):
+                return True
+            if self.run(run_id).get("status") == "completed" or time.monotonic() > deadline:
+                return False
+            time.sleep(5)
+
     def cancel_started(self) -> None:
-        """Cancels every run started that hasn't completed, so none waits for a machine that's gone."""
+        """Cancels every run started that hasn't completed, so none waits for a machine that's gone: those the test
+        started itself, and those a push to one of its branches started."""
+        for branch in self.branches:
+            self.adopt(branch)
+        self.branches.clear()
         for run_id in self.started:
             if self.run(run_id).get("status") != "completed":
                 api(f"/repos/{self.full_name}/actions/runs/{run_id}/cancel", "POST")
