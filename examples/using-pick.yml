@@ -1,7 +1,8 @@
 # How a private repo's workflow uses runshed's fallback to GitHub's runners ([<system>] fallback = true): a pick
 # job first, then each job's runs-on from its answer. The pick job runs on GitHub's ubuntu-slim (about $0.002 a
-# run); the others run on your machine while its heartbeat is fresh, else on GitHub's runner. Without the fallback,
-# a job needs no pick job: runs-on: [self-hosted, runshed-<system>] (see docs/workflows.md).
+# run); the others run on your machine while its heartbeat is fresh, else on GitHub's runner. With [<system>]
+# overflow_after set too, they also run on GitHub's runner while more jobs than that wait for your machine. Without
+# the fallback, a job needs no pick job: runs-on: [self-hosted, runshed-<system>] (see docs/workflows.md).
 name: CI
 on: [push, pull_request]
 permissions:

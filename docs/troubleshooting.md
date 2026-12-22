@@ -176,6 +176,14 @@ newer release, and the service stops taking them after 61. Update runshed, then 
 **Jobs go to GitHub's runners while the computer is on** (with the fallback on). `runshed status` says whether the
 service runs and how old its heartbeat is. Its log says why it skipped a system or a repo. A system whose VMs kept
 failing gets no new VM for a while (`no new VM for ... s after ... failed in a row`), and has no heartbeat meanwhile.
+When the pick job's comment or summary says "the local runner is too far behind", the system has an `overflow_after`
+and more jobs than that waited for a free VM: raise it, or take it out for no overflow
+([workflows.md](workflows.md#when-your-machine-is-too-far-behind)).
+
+**Jobs keep waiting for a busy computer though `overflow_after` is set.** Overflow needs that system's
+`fallback = true`, a `runshed restart` after the change, and in each workflow a pick job pinned to a commit that has
+overflow ([workflows.md](workflows.md#when-your-machine-is-too-far-behind)). It decides only for new runs: a job that
+is already queued stays. And the count is the jobs waiting for a free VM, not those running.
 
 **Jobs wait and never start.** A system's jobs wait for its computer while that is off, unless its `fallback` is on.
 GitHub cancels a job that has waited 24 hours ([workflows.md](workflows.md#when-your-machine-is-off)). A job for a

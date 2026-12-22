@@ -94,9 +94,21 @@ jobs:
       linux-hosted: ubuntu-24.04
       vars: '{"RUNSHED_WINDOWS_SEEN":"1000","RUNSHED_WINDOWS_STALE_SECONDS":"9999999999","RUNSHED_LINUX_SEEN":"1000","RUNSHED_MACOS_SEEN":"1000","RUNSHED_MACOS_FALLBACK":"false","RUNSHED_LINUX_FALLBACK":"true"}'
 
+  pick-overflow:
+    # The same, for a machine that is on but too far behind (overflow). Each heartbeat is from 1970, kept fresh by
+    # its stale limit.
+    name: Pick workflow, overflow
+    uses: ./.github/workflows/pick.yml
+    with:
+      # Linux: 5 jobs wait and the limit is 2, so GitHub's runner, the one passed here. Windows: 2 wait, which is the
+      # limit and not over it: the local runner. macOS: 5 wait, over its limit of 2, but its fallback is off: the
+      # local runner.
+      linux-hosted: ubuntu-24.04
+      vars: '{"RUNSHED_LINUX_SEEN":"1000","RUNSHED_LINUX_STALE_SECONDS":"9999999999","RUNSHED_LINUX_WAITING":"5","RUNSHED_LINUX_OVERFLOW_AFTER":"2","RUNSHED_WINDOWS_SEEN":"1000","RUNSHED_WINDOWS_STALE_SECONDS":"9999999999","RUNSHED_WINDOWS_WAITING":"2","RUNSHED_WINDOWS_OVERFLOW_AFTER":"2","RUNSHED_MACOS_SEEN":"1000","RUNSHED_MACOS_STALE_SECONDS":"9999999999","RUNSHED_MACOS_WAITING":"5","RUNSHED_MACOS_OVERFLOW_AFTER":"2","RUNSHED_MACOS_FALLBACK":"false"}'
+
   pick-check:
     name: Pick workflow (outputs)
-    needs: pick
+    needs: [pick, pick-overflow]
     runs-on: ubuntu-slim
     steps:
       - env:
@@ -107,6 +119,16 @@ jobs:
           echo "linux=$LINUX windows=$WINDOWS macos=$MACOS"
           [ "$WINDOWS" = '["self-hosted","runshed-windows"]' ]
           [ "$LINUX" = '"ubuntu-24.04"' ]
+          [ "$MACOS" = '["self-hosted","runshed-macos"]' ]
+      - name: Overflow
+        env:
+          LINUX: ${{ needs.pick-overflow.outputs.linux }}
+          WINDOWS: ${{ needs.pick-overflow.outputs.windows }}
+          MACOS: ${{ needs.pick-overflow.outputs.macos }}
+        run: |
+          echo "linux=$LINUX windows=$WINDOWS macos=$MACOS"
+          [ "$LINUX" = '"ubuntu-24.04"' ]
+          [ "$WINDOWS" = '["self-hosted","runshed-windows"]' ]
           [ "$MACOS" = '["self-hosted","runshed-macos"]' ]
 
   scripts:
@@ -230,7 +252,7 @@ jobs:
   # job here needs no change to the ruleset.
   all:
     name: "runshed: all checks"
-    needs: [python, scripts, linux-template, container, pick, pick-check, secrets]
+    needs: [python, scripts, linux-template, container, pick, pick-overflow, pick-check, secrets]
     if: always()
     runs-on: ubuntu-latest
     steps:

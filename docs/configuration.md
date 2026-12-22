@@ -44,7 +44,7 @@ setting that says what it does and what to run after a change.
 | `[service] languages` | python, node, go, java, dotnet, rust | the languages jobs set up; Linux jobs get their sites allowed ([languages.md](languages.md)) |
 | `[languages.<name>] sites` | each language's (the defaults) | where a language's setup action and packages come from |
 | `[windows]`, `[linux]`, `[macos] fallback` | false | while this computer is off, the system's jobs wait for it; `true`: they go to GitHub's runners, through the pick job ([workflows.md](workflows.md#the-fallback-to-githubs-runners)) |
-| `[windows]`, `[linux]`, `[macos] overflow_after` | none | only with the system's `fallback` on: once more than this many of its jobs wait for a free VM on this computer, new ones go to GitHub's runners, until no more than this many wait. Left out, they wait however many are queued. About four times the system's VMs is a place to start: 8 for Linux with `max = 2`, 4 for a system with one VM |
+| `[windows]`, `[linux]`, `[macos] overflow_after` | none | only with the system's `fallback` on: once more than this many of its jobs wait for a free VM on this computer, new ones go to GitHub's runners, until no more than this many wait. Left out, they wait however many are queued. About four times the system's VMs is a place to start: 8 for Linux with `max = 2`, 4 for a system with one VM ([workflows.md](workflows.md#when-your-machine-is-too-far-behind)) |
 | `[windows] warm` | 0 | 1 keeps the sandbox started before a job comes (a few seconds faster; holds its memory) |
 | `[windows] memory_mb` | 4096 | memory per sandbox |
 | `[windows] dns` | 1.1.1.1, 8.8.8.8 | the DNS servers jobs use |
