@@ -135,7 +135,8 @@ def test_changes_add_the_pick_job_where_a_workflow_has_none() -> None:
   matrix:   # now runs-on: ${{{{ matrix.os }}}}
     needs: [build, pick]
     runs-on: ${{{{ fromJSON(needs.pick.outputs[matrix.system]) }}}}
-    # with the matrix naming each entry's system: system: [linux, windows] (as in runshed's examples/using-pick.yml)
+    # with the matrix naming each entry's system: system: [linux, windows], as in
+    # https://github.com/seanmccu/runshed/blob/main/examples/using-pick.yml
 
   odd:   # now runs-on: my-runner
     needs: pick
@@ -189,7 +190,8 @@ def test_changes_with_the_fallback_off_give_a_plain_runs_on_and_no_pick_job() ->
 
   matrix:   # now runs-on: ${{ matrix.os }}
     runs-on: [self-hosted, "runshed-${{ matrix.system }}"]
-    # with the matrix naming each entry's system: system: [linux, windows] (as in runshed's docs/workflows.md)
+    # with the matrix naming each entry's system: system: [linux, windows], as in
+    # https://github.com/seanmccu/runshed/blob/main/docs/workflows.md
 
   odd:   # now runs-on: my-runner
     runs-on: [self-hosted, runshed-<linux, windows or macos>]

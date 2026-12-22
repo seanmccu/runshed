@@ -14,6 +14,8 @@ from pathlib import Path
 
 # The pick workflow, as a job calls it: uses: <owner>/runshed/.github/workflows/pick.yml@<ref>
 PICK_USES = re.compile(r"^[\w.-]+/runshed/\.github/workflows/pick\.yml@\S+$")
+# Where the examples are: whoever installed runshed from PyPI has no copy of them
+EXAMPLES = "https://github.com/seanmccu/runshed/blob/main"
 _KEY = re.compile(r"^(\s*)([\w-]+):\s*(.*?)\s*$")
 # runshed's label in a runs-on: runshed-<system>, or runshed-${{ <expression> }} (a matrix naming each entry's system)
 _RUNSHED = re.compile(r"\brunshed-((windows|linux|macos)\b|\$\{\{)")
@@ -198,8 +200,8 @@ def changes(found: list[Job], uses: str, fallback: Mapping[str, bool], served: C
                 out.append(f"    runs-on: [self-hosted, \"runshed-{label}\"]" if matrix else
                            f"    runs-on: [self-hosted, runshed-{label}]")
             if matrix:
-                out.append("    # with the matrix naming each entry's system: system: [linux, windows] (as in "
-                           f"runshed's {'examples/using-pick.yml' if how == 'pick' else 'docs/workflows.md'})")
+                out += ["    # with the matrix naming each entry's system: system: [linux, windows], as in",
+                        f"    # {EXAMPLES}/{'examples/using-pick.yml' if how == 'pick' else 'docs/workflows.md'}"]
             elif job.system is None:
                 out.append("    # runshed can't tell this job's system from its runs-on: name it")
         out.append("")

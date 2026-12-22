@@ -220,8 +220,8 @@ class Fleet:
 
     def _check_runner(self, now: float) -> None:
         """GitHub stops sending jobs to a runner 63 days after a newer release; a job queued for one would wait. So
-        from a little before then, every system here counts as not ready: no heartbeat, so the pick job sends jobs to
-        GitHub's runners, and jobs already queued are moved there."""
+        from a little before then, every system here counts as not ready: no heartbeat, so with the fallback on, the
+        pick job sends jobs to GitHub's runners, and jobs already queued are moved there. With it off, they wait."""
         if self._runner_check is None or now < self._runner_next_check:
             return
         try:
@@ -244,8 +244,8 @@ class Fleet:
     def _list_repos(self, now: float) -> None:
         """Every few minutes, the repos to serve: the private ones the App is installed on, narrowed by [github]
         repos when it's set. So installing the App on a repo, or removing it, needs no restart. A repo that leaves
-        the list but can still be reached (it went public) gets its heartbeat turned off at once, so the pick job
-        sends its jobs to GitHub's runners."""
+        the list but can still be reached (it went public) gets its heartbeat turned off at once, so with the
+        fallback on, the pick job sends its jobs to GitHub's runners."""
         if now < self._repos_next:
             return
         try:
@@ -686,8 +686,8 @@ class Fleet:
     # ---- sleep (a Mac) ----
 
     def asleep(self) -> None:
-        """The computer is about to sleep: its heartbeat goes to 0, so the pick workflow sends new jobs to GitHub's
-        runners until it wakes."""
+        """The computer is about to sleep: its heartbeat goes to 0, so with the fallback on, the pick workflow sends
+        new jobs to GitHub's runners until it wakes."""
         self.sleeping = True
         self._log("info", "going to sleep: heartbeat off")
         self._heartbeat(self._clock(), "0")
@@ -846,10 +846,10 @@ class Fleet:
                 self._log("warn", f"{repo}: looking for runners left from an earlier run: {e}")
 
     def stop(self, wait: float = 60, *, sleep: Callable[[float], None] = time.sleep) -> None:
-        """Stops taking jobs: the pick workflow sends them to GitHub's runners from now on. Then deletes every VM
-        (a job running in one fails) and waits up to wait seconds for their threads. A thread still busy then ends
-        with the service, before it removes its runner: so its runner is removed here. Its VM stays in handles, for
-        the next start to delete."""
+        """Stops taking jobs: from now on they wait, or with the fallback on, the pick workflow sends them to
+        GitHub's runners. Then deletes every VM (a job running in one fails) and waits up to wait seconds for their
+        threads. A thread still busy then ends with the service, before it removes its runner: so its runner is
+        removed here. Its VM stays in handles, for the next start to delete."""
         self.stopping = True
         self._heartbeat(self._clock(), "0")
         for slot in list(self.slots):

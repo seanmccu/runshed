@@ -37,8 +37,8 @@ runshed serve                   # the service itself, in the foreground
 
 - **`start`** starts the service now and at every sign-in (a scheduled task on Windows, a LaunchAgent on a Mac) or boot
   (a systemd user service on Linux). On Linux without systemd, as in a container, it fails: run `serve` instead.
-- **`stop`** stops it, or a `serve` that runs in the foreground. The heartbeat goes off, so jobs go to GitHub's
-  runners, and its VMs are deleted: a job running in one fails.
+- **`stop`** stops it, or a `serve` that runs in the foreground. The heartbeat goes off, so new jobs wait, or go to
+  GitHub's runners with the fallback on, and its VMs are deleted: a job running in one fails.
 - **`restart`** is `stop`, then `start`. A service that couldn't start again keeps running.
 - **`serve`** is what `start` runs in the background, and a container's command. It logs to standard output as well as
   its file. It stops on SIGTERM, Ctrl+C or `runshed stop`, after it clears its heartbeat and deletes its VMs, which can

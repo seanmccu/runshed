@@ -56,8 +56,8 @@ installed it, open a new terminal. On Windows, to serve Windows jobs only, set `
 `runshed init` again: it turns the feature on, then asks you to restart. If the feature is on, Windows itself runs in
 a VM without nested virtualization, where sbx can't start a sandbox.
 
-**"sbx isn't signed in to Docker".** Run `sbx login`. Docker can end a sign-in, and then Linux jobs go to GitHub's
-runners until you sign in again. On a headless machine, sign in with an access token
+**"sbx isn't signed in to Docker".** Run `sbx login`. Docker can end a sign-in, and then Linux jobs wait, or go to
+GitHub's runners with the fallback on, until you sign in again. On a headless machine, sign in with an access token
 ([setup.md](setup.md#a-linux-computer)).
 
 **"sbx's global network policy isn't set up".** Run `sbx policy init balanced`. runshed never sets sbx's global rules.

@@ -156,7 +156,7 @@ pull request's comment and the run's summary: "the local runner is too far behin
 
 **Move the pin first.** A workflow pins the pick workflow to a commit, and a commit from before overflow ignores both
 variables, so its jobs keep going to your machine. In each workflow, change the commit in
-`uses: seanmccu/runshed/.github/workflows/pick.yml@<commit>` to one that has overflow: a release after 0.4.0. Nothing
+`uses: seanmccu/runshed/.github/workflows/pick.yml@<commit>` to one that has overflow: 0.5.0 or newer. Nothing
 else in the workflow changes: the pick job's inputs and outputs are the same.
 
 ## Stopping for good
