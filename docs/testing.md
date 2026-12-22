@@ -74,9 +74,17 @@ How it stays apart from the installed service:
 - **The installed service's App,** whose key each machine reads in place through a link, never copied.
 - **A new private repo for each run,** under the account `gh` is signed in to. The run prints its name before it
   makes it, and never deletes it: at the end it prints the command that does.
-- **Windows Sandbox runs one at a time,** so on Windows each scenario waits until none is open.
+- **Stopped as `runshed stop` stops it:** through the stop file in its home, never the installed service's task. A
+  machine that doesn't stop within 150 s is killed, and its scenario fails.
+- **Windows Sandbox runs one at a time,** so on Windows each scenario waits until none is open, and no scenario has
+  two machines that both serve Windows.
 
 After every scenario it checks that no VM is left, that no runner of its machines is left in the repo, and once the
 run ends, that the installed service's settings, App keys and definition and sbx's other templates didn't change. At
 the end it prints a report for the pull request. A scenario is a file in `tests/live/scenarios` whose docstring says
 what it checks.
+
+A whole run takes about 15 to 18 minutes on a computer that serves Windows and Linux. Most scenarios take a minute or
+two, `quiet` about 4.5 (a job has to wait past the time after which runshed would move it) and `languages` about 6.5
+(a fresh VM installs Java, .NET and Rust). So while working on a change, run the scenario that covers it, on one
+system, and the whole run before the last pull request of a change or a release.

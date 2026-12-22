@@ -16,6 +16,7 @@ import install  # noqa: E402
 import machines  # noqa: E402
 from scenarios import every  # noqa: E402
 
+from runshed import _service  # noqa: E402
 from runshed._settings import Names, System, load_settings  # noqa: E402
 
 
@@ -30,6 +31,9 @@ def test_a_machines_config_is_valid_and_gives_it_the_tests_names(tmp_path: Path)
     assert settings.poll_seconds == 5
     config.write_text(machines.config_toml(["me/x"], ["macos"], fallback=True), encoding="utf-8")
     assert load_settings(config, tmp_path, platform="darwin", environ={}).fallback(System.MACOS)
+    config.write_text(machines.config_toml(["me/x"], ["windows", "linux"], most=1), encoding="utf-8")
+    one = load_settings(config, tmp_path, platform="win32", environ={})   # Windows has no max to set: it's always 1
+    assert one.max(System.LINUX) == 1 and one.max(System.WINDOWS) == 1
 
 
 def test_the_workflows_label_and_the_templates_name_are_the_services() -> None:
@@ -93,6 +97,26 @@ def test_a_machine_owns_only_runners_with_its_id(tmp_path: Path) -> None:
     (tmp_path / "id").write_text("a1b2c3\n", encoding="utf-8")
     assert machine.owns("runshed-pc-a1b2c3-linux-1")
     assert not machine.owns("runshed-pc-d4e5f6-linux-1") and not machine.owns("other-a1b2c3-1")
+
+
+def test_a_machine_is_stopped_through_the_file_runshed_stop_writes() -> None:
+    assert machines.STOP_FILE == _service.STOP
+
+
+def test_a_machine_counts_the_vms_it_started_from_its_log(tmp_path: Path) -> None:
+    # The line the service writes for each VM it starts: a change to it has to change runners_started too
+    assert 'f"{repo}: {system} runner {slot.name} for a queued job"' in (
+        machines.ROOT / "src" / "runshed" / "_fleet.py").read_text(encoding="utf-8")
+    machine = machines.Machine.__new__(machines.Machine)
+    machine.output = tmp_path / "pc1-serve.log"
+    assert machine.runners_started("linux") == []
+    machine.output.write_text(
+        "2026-12-21 20:46:10,523 INFO me/x: linux runner runshed-pc-a1b2c3-linux-1 for a queued job\n"
+        "2026-12-21 20:46:24,637 INFO runshed-pc-a1b2c3-linux-1: done after 18 s; VM and runner deleted\n"
+        "2026-12-21 20:47:10,523 INFO me/x: windows runner runshed-pc-a1b2c3-windows-2 for a queued job\n"
+        "2026-12-21 20:48:10,523 INFO me/x: linux runner runshed-pc-a1b2c3-linux-3 for a queued job\n",
+        encoding="utf-8")
+    assert machine.runners_started("linux") == ["runshed-pc-a1b2c3-linux-1", "runshed-pc-a1b2c3-linux-3"]
 
 
 def test_the_host_check_names_what_changed() -> None:

@@ -38,6 +38,7 @@ RELEASE = re.compile(r"\d+(\.\d+)+")
 GUID = re.compile(r"[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}")
 SERVE_START_SECONDS = 180
 SERVE_STOP_SECONDS = 150   # stop waits 90 s for the VMs; a little more for the process to end
+STOP_FILE = "stop-requested"   # what serve watches for in its home, as runshed stop writes it (_service.STOP)
 
 
 class Stop(Exception):
@@ -103,16 +104,18 @@ class Results:
         return ok
 
 
-def config_toml(repos: Sequence[str], systems: Sequence[str], *, fallback: bool = False) -> str:
+def config_toml(repos: Sequence[str], systems: Sequence[str], *, fallback: bool = False,
+                most: int | None = None) -> str:
     """A machine's config.toml: only the run's repo, only the systems asked for, quick polls and heartbeats, and the
-    test's name."""
+    test's name. most: VMs at once for Linux and macOS ([<system>] max; Windows Sandbox runs one anyway)."""
     def words(items: Sequence[str]) -> str:
         return "[" + ", ".join(json.dumps(item) for item in items) + "]"
 
     lines = ["[github]", f"repos = {words(repos)}", "", "[service]", f"systems = {words(systems)}",
              "poll_seconds = 5", "heartbeat_seconds = 30", "idle_minutes = 2", ""]
     for system in systems:
-        lines += [f"[{system}]", f"fallback = {'true' if fallback else 'false'}", ""]
+        lines += [f"[{system}]", f"fallback = {'true' if fallback else 'false'}"]
+        lines += [f"max = {most}", ""] if most is not None and system != "windows" else [""]
     return "\n".join([*lines, "[test]", f'name = "{NAME}"', ""])
 
 
@@ -160,17 +163,19 @@ class Machine:
     """A throwaway machine: a home folder with its own config.toml and ID, the App's key through a link, and runshed
     serve run by the test. Its runners are named runshed-<host>-<its ID>-..."""
 
-    def __init__(self, world: World, name: str, systems: Sequence[str], *, fallback: bool = False) -> None:
+    def __init__(self, world: World, name: str, systems: Sequence[str], *, fallback: bool = False,
+                 most: int | None = None) -> None:
         self.world, self.name, self.systems = world, name, tuple(systems)
         self.home = world.folder / name
         self.home.mkdir(parents=True)
-        (self.home / "config.toml").write_text(config_toml([world.repo], systems, fallback=fallback),
+        (self.home / "config.toml").write_text(config_toml([world.repo], systems, fallback=fallback, most=most),
                                                encoding="utf-8")
         link(INSTALLED / APP_FOLDER, self.home / APP_FOLDER)
         for shared in SHARED:
             link(world.shared / shared, self.home / shared)
         self.process: subprocess.Popen[bytes] | None = None
         self.output = world.folder / f"{name}-serve.log"
+        self.stuck = False   # stop had to kill serve: it didn't stop as runshed stop stops it
 
     @property
     def env(self) -> dict[str, str]:
@@ -248,16 +253,34 @@ class Machine:
         if self.process is None:
             return True
         if self.process.poll() is None:
-            (self.home / "stop").write_text("stop\n", encoding="utf-8")
+            (self.home / STOP_FILE).write_text("stop\n", encoding="utf-8")
             try:
                 self.process.wait(SERVE_STOP_SECONDS)
             except subprocess.TimeoutExpired:
                 self.process.kill()
                 self.process.wait(30)
                 self.process = None
+                self.stuck = True
                 return False
         self.process = None
         return True
+
+    def kill(self) -> None:
+        """Ends serve at once, as a crash or a power cut would: its heartbeat isn't turned off, just goes stale. Only
+        while it has no VM (its next start deletes any it left, from its state)."""
+        if self.process is not None and self.process.poll() is None:
+            self.process.kill()
+            self.process.wait(30)
+        self.process = None
+
+    def heartbeat(self) -> float:
+        """When serve last wrote its heartbeat, from its state; 0 before the first."""
+        return float(self.state().get("last_heartbeat") or 0)
+
+    def runners_started(self, system: str) -> list[str]:
+        """The runners serve started a VM for, for system, from its log: one per VM."""
+        found = re.findall(rf": {re.escape(system)} runner (\S+) for a queued job$", self.log(), re.MULTILINE)
+        return [str(name) for name in found]
 
     def log(self) -> str:
         try:
@@ -280,8 +303,9 @@ class World:
     def repo(self) -> str:
         return self.github.full_name
 
-    def machine(self, name: str, systems: Sequence[str], *, fallback: bool = False) -> Machine:
-        made = Machine(self, name, systems, fallback=fallback)
+    def machine(self, name: str, systems: Sequence[str], *, fallback: bool = False,
+                most: int | None = None) -> Machine:
+        made = Machine(self, name, systems, fallback=fallback, most=most)
         self.machines.append(made)
         return made
 
@@ -413,8 +437,8 @@ def wait_for_windows_sandbox(timeout: float = 1800) -> None:
 
 def leftovers(world: World, runners: Sequence[str]) -> Iterator[tuple[str, bool, str]]:
     """The checks after every scenario, whatever it did: (what, passed, why)."""
-    stuck = [m.name for m in world.machines if m.serving]
-    yield "every machine's serve stopped", not stuck, ", ".join(stuck)
+    stuck = [m.name for m in world.machines if m.serving or m.stuck]
+    yield "every machine's serve stopped as runshed stop stops it", not stuck, f"killed: {', '.join(stuck)}"
     left = {m.name: m.state().get("handles") for m in world.machines if m.state().get("handles")}
     yield "no machine has a VM left in its state", not left, json.dumps(left)
     left_vms = [vm for m in world.machines for vm in m.vms()]
