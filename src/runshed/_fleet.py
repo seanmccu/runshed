@@ -528,13 +528,14 @@ class Fleet:
         only a whole run, so its jobs that already run stop with it, as with a workflow's own concurrency and
         cancel-in-progress. Any computer serving the repo does this, for any system: nothing here depends on which
         one would run the job, and two cancelling the same run is harmless. A run with no job queued for runshed is
-        never touched. Nothing that fails here keeps the repo's other jobs from a VM."""
+        never touched, nor is one that was run again: whoever re-ran it wants its result, whatever came after it.
+        Nothing that fails here keeps the repo's other jobs from a VM."""
         check_obsolete, check_conflicted = self._settings.cancel_obsolete_runs, self._settings.cancel_conflicted_runs
         if not (check_obsolete or check_conflicted) or not jobs.runs:
             return
         labels = {self._names.label(system) for system in System}
         waiting = {j.run_id for j in jobs.queued if "self-hosted" in j.labels and labels.intersection(j.labels)}
-        runs = [run for run in jobs.runs if run.run_id in waiting]
+        runs = [run for run in jobs.runs if run.run_id in waiting and run.attempt == 1]
         if runs and check_obsolete:
             runs = self._cancel_obsolete(repo, runs, jobs.runs, now)
         if runs and check_conflicted:

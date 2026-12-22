@@ -2,9 +2,10 @@
 
 One machine serves one system, one VM at a time. A new pull request's run keeps that VM busy while two more pushes to
 the pull request queue a run each: the service cancels the middle one, which never gets a runner, and the last one
-passes once the VM is free. The same for pushes to a branch with no pull request: only the newest push's run gets a
-VM. The pull request's first run, whose job had started, runs to its end. On one system only, Linux where the computer
-serves it: the check doesn't depend on which system the jobs are for."""
+passes once the VM is free. The middle one is then run again by hand, while the last one still waits: the service
+leaves it alone, and it passes too. The same for pushes to a branch with no pull request: only the newest push's run
+gets a VM. The pull request's first run, whose job had started, runs to its end. On one system only, Linux where the
+computer serves it: the check doesn't depend on which system the jobs are for."""
 
 from __future__ import annotations
 
@@ -52,13 +53,19 @@ def run(world: World, systems: Sequence[str], results: Results) -> None:
     results.check(f"{system}: the pull request's middle push was cancelled before it got a runner", ok, why)
     said = f"run {middle} (pushed, {pull}) cancelled before it started: run {last} is newer"
     results.check("the service's log says which run replaced it", said in pc.log(), f"no line with: {said}")
+    if ok:   # only a finished run can be run again
+        repo.rerun(middle)
+        waits = repo.run(last).get("status") != "completed"
+        results.check(f"{system}: the middle push's run was run again while the newer one still waited", waits,
+                      f"run {last} had finished: this shows nothing")
     older = [int(each["id"]) for each in repo.runs(branch) if int(each["id"]) != newest]
     checked = [never_ran(run_id) for run_id in older]
     results.check(f"{system}: each older push to a branch was cancelled before it got a runner",
                   len(older) >= 2 and all(ok for ok, _ in checked),
                   "; ".join(why for ok, why in checked if not ok) or f"{len(older)} older runs, not 2 or more")
     for what, run_id in (("the pull request's last push", last), ("the branch's newest push", newest),
-                         ("the pull request's first run, which had started,", first)):
+                         ("the pull request's first run, which had started,", first),
+                         ("the middle push's run, run again by hand,", middle)):
         done = repo.wait(run_id, timeout=RUN_SECONDS)
         jobs = repo.jobs(run_id)
         results.check(f"{system}: {what} passed on the machine's runner",
@@ -66,7 +73,7 @@ def run(world: World, systems: Sequence[str], results: Results) -> None:
                       and all(pc.owns(str(j.get("runner_name") or "")) for j in jobs),
                       f"run {run_id} is {done.get('status')}, {done.get('conclusion')}")
     started = pc.runners_started(system)
-    results.check(f"{system}: the machine started a VM only for the three runs that were left", len(started) == 3,
+    results.check(f"{system}: the machine started a VM only for the four runs that were left", len(started) == 4,
                   f"it started {len(started)}")
 
 

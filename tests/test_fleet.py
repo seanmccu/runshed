@@ -1273,11 +1273,11 @@ class Pushes(FakeGitHub):
 
     def push(self, run_id: int, *, event: str = "pull_request", branch: str = "feature-x", workflow: int = 7,
              sha: str | None = None, head: str = "me/one", pulls: tuple[int, ...] = (45,), queued: bool = True,
-             label: str = "runshed-windows") -> None:
+             label: str = "runshed-windows", attempt: int = 1) -> None:
         """A run of me/one, numbered as its ID, for a commit of its own unless sha says otherwise. queued: it has a
-        queued job, with label; else its jobs all run."""
+        queued job, with label; else its jobs all run. attempt: above 1, someone ran it again."""
         self.runs.setdefault("me/one", []).append(Run(run_id, workflow, run_id, event, branch,
-                                                      sha or f"commit-{run_id}", head, "CI", pulls))
+                                                      sha or f"commit-{run_id}", head, "CI", pulls, attempt))
         if queued:
             self.jobs.setdefault("me/one", []).append(QueuedJob("me/one", run_id, run_id, "test",
                                                                 ("self-hosted", label), 0.0))
@@ -1385,7 +1385,7 @@ def test_a_run_with_no_job_queued_for_this_services_runners_is_never_cancelled()
 def test_a_run_the_stranded_rescue_is_moving_isnt_cancelled_as_replaced_or_conflicted() -> None:
     h, github = pushes()
     github.seen = {("me/one", "RUNSHED_MACOS_SEEN"): "9000"}
-    github.runs["me/one"] = [Run(70, 7, 70, "pull_request", "feature-x", "commit-70", "me/one", "CI", (45,))]
+    github.runs["me/one"] = [Run(70, 7, 70, "pull_request", "feature-x", "commit-70", "me/one", "CI", (45,), 1)]
     github.jobs["me/one"] = [stranded()]
     h.fleet.tick()   # the rescue cancels run 70, to run it again on GitHub's runners
     github.push(80, label="runshed-macos", pulls=())   # a newer push, and then a conflict
@@ -1397,6 +1397,20 @@ def test_a_run_the_stranded_rescue_is_moving_isnt_cancelled_as_replaced_or_confl
     github.jobs["me/one"] = github.jobs["me/one"][1:]
     h.fleet.tick()
     assert github.calls == [("cancel", "me/one", 70), ("rerun", "me/one", 70)]
+
+
+@pytest.mark.parametrize("attempt", [2, 3, 0])   # 0: GitHub didn't say
+def test_a_run_someone_ran_again_is_never_cancelled_as_replaced_or_conflicted(attempt: int) -> None:
+    h, github = pushes()
+    github.push(123, attempt=attempt)   # its first attempt was cancelled when run 130 came, and for the conflict
+    github.push(130, queued=False)
+    github.pulls[45] = "dirty"
+    h.fleet.tick()
+    h.fleet.tick()
+    assert cancelled(github) == [] and len(github.made) == 1   # it gets its VM
+    github.push(131)
+    h.fleet.tick()
+    assert cancelled(github) == [131]   # a first attempt still goes: the pull request has the conflict
 
 
 def test_a_run_already_dropped_isnt_cancelled_or_read_again() -> None:
