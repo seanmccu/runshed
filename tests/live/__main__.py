@@ -13,6 +13,7 @@ is deleted once it passes, and what its machines share between runs (the Windows
   uv run python tests/live run --keep                 keep each scenario's folder, also if it passed
   uv run python tests/live run --runshed 0.5.0        test that release instead (or a branch, tag, commit or wheel)
   uv run python tests/live run --paid                 also the scenarios that cost Actions minutes on GitHub's runners
+  uv run python tests/live run --only sleep --sleep   the scenario that puts this Mac to sleep: from a terminal on it
 
 The steps, and what goes in a pull request: .agents/skills/live-test/SKILL.md"""
 
@@ -43,7 +44,10 @@ from machines import (
     can_serve,
     delete_folder,
     installed_running,
+    keep_awake,
     leftovers,
+    prepare_macos,
+    wait_for_macos_vms,
     wait_for_windows_sandbox,
 )
 from scenarios import Found, every
@@ -80,6 +84,8 @@ def scenario(found: Found, folder: Path, repo: Repo, runshed: Runshed, shared: P
     try:
         if "windows" in systems:
             wait_for_windows_sandbox()
+        if "macos" in systems:
+            wait_for_macos_vms(shared)
         found.scenario.run(world, systems, results)
     except Skip:
         world.close()
@@ -99,6 +105,17 @@ def scenario(found: Found, folder: Path, repo: Repo, runshed: Runshed, shared: P
     else:
         delete_folder(world.folder)
     return results
+
+
+def ready_mac(runshed: Runshed, shared: Path) -> None:
+    """Keeps the Mac awake until the run ends (runshed does only while a VM runs), and sets up what its machines
+    share."""
+    keep_awake(True)
+    folder = Path(tempfile.mkdtemp(prefix="prepare-", dir=TEST_HOME))
+    try:
+        prepare_macos(World(folder, Repo("prepare/no-repo"), runshed, shared))
+    finally:
+        delete_folder(folder)
 
 
 def report(runshed: Runshed, systems: Sequence[str], outcome: dict[str, str], unrun: Sequence[str]) -> None:
@@ -123,6 +140,9 @@ def main() -> int:
     parser.add_argument("--keep", action="store_true", help="keep each scenario's folder, also if it passed")
     parser.add_argument("--paid", action="store_true",
                         help="also run the scenarios that send a job to GitHub's runners, which costs Actions minutes")
+    parser.add_argument("--sleep", action="store_true",
+                        help="also run the scenario that puts this Mac to sleep for 4 minutes, the installed service "
+                             "included. It needs you at the Mac: sudo asks for your password")
     parser.add_argument("--runshed", metavar="WHAT",
                         help="the runshed the machines run, instead of this checkout's: a release from PyPI, such as "
                              "0.5.0, a branch, tag or commit of this repo, or a wheel. A scenario that needs a later "
@@ -133,7 +153,8 @@ def main() -> int:
     found = every()
     if args.what == "list":
         for each in found:
-            print(f"{each.name} (runshed {each.scenario.needs}{', paid' if each.scenario.paid else ''})\n"
+            print(f"{each.name} (runshed {each.scenario.needs}{', paid' if each.scenario.paid else ''}"
+                  f"{', sleeps' if each.scenario.sleeps else ''})\n"
                   f"  {each.about}")
         return 0
     if args.only:
@@ -163,12 +184,14 @@ def test(args: argparse.Namespace, found: list[Found], systems: Sequence[str], r
     shared = TEST_HOME / "shared"
     for name in ("windows-tools", "downloads", "tart", "macos"):
         (shared / name).mkdir(parents=True, exist_ok=True)
+    if "macos" in systems:
+        ready_mac(runshed, shared)
     folder = Path(tempfile.mkdtemp(prefix=time.strftime("run-%Y%m%d-%H%M%S-"), dir=TEST_HOME))
     repo: Repo | None = None   # made when the first scenario runs: a run that skips them all makes none
     outcome: dict[str, str] = {}
     unrun: list[str] = []
     for each in found:
-        why = each.scenario.why_not(runshed, paid=args.paid)
+        why = each.scenario.why_not(runshed, paid=args.paid, sleep=args.sleep)
         if not why:
             try:
                 repo = repo or Repo.make()

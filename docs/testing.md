@@ -94,6 +94,8 @@ How it stays apart from the installed service:
   makes it, and never deletes it: at the end it prints the command that does.
 - **Stopped as `runshed stop` stops it:** through the stop file in its home, never the installed service's task. A
   machine that doesn't stop within 150 s is killed, and its scenario fails.
+- **Apple allows two macOS VMs at once on a Mac,** so there each scenario waits until none runs. A job the installed
+  service takes in the middle of `two-machines`, which needs both, can still make it fail: run it again.
 - **Windows Sandbox runs one at a time,** so on Windows each scenario waits until none is open, and no scenario has
   two machines that both serve Windows.
 
@@ -103,10 +105,36 @@ the end it prints a report for the pull request. A scenario is a file in `tests/
 what it checks. A new feature, or a change to how the service or a VM behaves, adds or changes one in the same pull
 request: [live-test](../.agents/skills/live-test/SKILL.md) has the steps, and how to run it.
 
-A whole run takes about 15 to 18 minutes on a computer that serves Windows and Linux, without `--paid`. Most
-scenarios take a minute or two, `quiet` about 4.5 (a job has to wait past the time after which runshed would move it),
-`queue-timeout` about 7 (a job has to wait 2 minutes behind another that keeps the VM), `languages` about 6.5 (a
-fresh VM installs Java, .NET and Rust), and `obsolete-run` and `conflicted-run` 3 to 4 each on Linux (a job keeps the
-one VM busy for 2 minutes while other runs queue behind it). With `--paid`, `overflow` adds four jobs that each hold
-the one VM for 45 seconds, one after another. So while working on a change, run the scenario that covers it, on one
-system, and the whole run before the last pull request of a change or a release.
+On a Mac:
+
+- **softnet needs `sudo` once.** The test has its own Tart, softnet and base VM, in `~/.runshed-live/shared`, and
+  softnet has to be owned by root. The first run downloads it, stops before it makes a repo, and prints the two `sudo`
+  commands to run in a terminal. A new softnet version needs them again.
+- **The first run builds the base VM:** about 27 GB to download, with 80 GB free. Later runs use it again, until its
+  image or build script changes.
+- **The VMs get the memory and CPUs the installed service's `config.toml` gives its own,** since a VM holds all its
+  memory and two may run at once.
+- **The run keeps the Mac awake** until it ends (`caffeinate`). You have to be signed in to its desktop, as for the
+  service, but the run itself can be started over SSH.
+- **What it leaves out:** `languages` doesn't check Rust, which the base VM lacks ([languages.md](languages.md)), and
+  `update` is a `SKIP` when the release it starts from pins another Tart, softnet or image.
+
+`sleep` runs only with `--sleep`, on a Mac, and needs you there. It puts the whole Mac to sleep for 4 minutes, the
+installed service included, and checks that the service turned its heartbeat off first and on again after the wake,
+and that a job's time in the queue counts from the wake. Scheduling the wake needs root, so run it from a terminal on
+the Mac itself, where `sudo` asks for your password, and not over SSH or a remote desktop, which the sleep cuts off.
+Quit programs that keep the Mac awake first, a remote desktop's server included: with one running, the Mac may only
+turn its display off and keep going, and the scenario is a `SKIP` that names them:
+
+```sh
+uv run python tests/live run --only sleep --sleep
+```
+
+A whole run takes about 15 to 18 minutes on a computer that serves Windows and Linux, without `--paid`, and about 40
+on a Mac with one VM at a time. Most scenarios take a minute or two, `quiet` about 4.5 (a job has to wait past the
+time after which runshed would move it), `queue-timeout` about 7 (a job has to wait 2 minutes behind another that
+keeps the VM), `languages` about 6.5 (a fresh VM installs Java, .NET and Rust), and `obsolete-run` and
+`conflicted-run` 3 to 4 each on Linux (a job keeps the one VM busy for 2 minutes while other runs queue behind it).
+With `--paid`, `overflow` adds four jobs that each hold the one VM for 45 seconds, one after another. So while working
+on a change, run the scenario that covers it, on one system, and the whole run before the last pull request of a
+change or a release.

@@ -26,15 +26,17 @@ class Scenario:
     run: Callable[[World, Sequence[str], Results], None]
     needs: str = NAMES   # the oldest runshed it runs on, such as "0.4.0", or "after 0.4.0"
     paid: bool = False   # sends a job to GitHub's runners, which costs Actions minutes: runs only with --paid
+    sleeps: bool = False   # puts the whole computer to sleep: runs only with --sleep
     # Why it can't run with a runshed, asked before the run makes anything (its repo); None when it can
     skip: Callable[[Runshed], str | None] | None = None
 
-    def why_not(self, runshed: Runshed, *, paid: bool) -> str | None:
-        """Why it doesn't run with this runshed, or None when it does: too old a runshed, or paid minutes without
-        --paid."""
+    def why_not(self, runshed: Runshed, *, paid: bool, sleep: bool = False) -> str | None:
+        """Why it doesn't run with this runshed, or None when it does: too old a runshed, paid minutes without --paid,
+        or a computer put to sleep without --sleep."""
         return runshed.lacks(self.needs) or (
             "it spends paid Actions minutes on GitHub's runners: --paid runs it" if self.paid and not paid else None
-        ) or (self.skip(runshed) if self.skip else None)
+        ) or (self.skip(runshed) if self.skip else None) or (
+            "it puts this computer to sleep: --sleep runs it" if self.sleeps and not sleep else None)
 
 
 @dataclass(frozen=True)

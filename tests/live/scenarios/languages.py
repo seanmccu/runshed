@@ -3,7 +3,8 @@ the languages workflow: Python, Node.js, Go, Java, .NET and Rust.
 
 examples/runshed-languages.yml goes into the run's repo with the test's labels, and runs once for each system, with
 a job per language. Linux jobs reach each language's sites only because the machine's [service] languages lists
-them. Not checked: Python on Windows, whose setup-python needs an administrator (docs/languages.md, #139)."""
+them. Not checked: Python on Windows, whose setup-python needs an administrator (#139), and Rust on
+macOS, whose base VM has no rustup (docs/languages.md)."""
 
 from __future__ import annotations
 
@@ -17,7 +18,7 @@ from scenarios import Scenario, example_workflow
 
 WORKFLOW = "runshed-languages.yml"
 LANGUAGES = ("python", "node", "go", "java", "dotnet", "rust")
-KNOWN = {"windows": ("python",)}   # what a job on that system can't set up yet, and why: the docstring
+KNOWN = {"windows": ("python",), "macos": ("rust",)}   # what a job there can't set up yet: the docstring
 
 
 def run(world: World, systems: Sequence[str], results: Results) -> None:

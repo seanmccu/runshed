@@ -11,7 +11,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent / "live"))
 
 import install  # noqa: E402 (tests/live's modules import each other by name)
-from machines import THIS_CHECKOUT, Runshed  # noqa: E402
+from machines import ROOT, THIS_CHECKOUT, Runshed  # noqa: E402
 from scenarios import (  # noqa: E402
     PICK,
     PICK_CALLER_TEXT,
@@ -20,6 +20,7 @@ from scenarios import (  # noqa: E402
     example_workflow,
     pick_workflow,
     picked_job,
+    sleep,
 )
 from scenarios.overflow import number  # noqa: E402
 
@@ -91,6 +92,39 @@ def test_a_paid_scenario_runs_only_with_paid() -> None:
     mine = Scenario(nothing, skip=lambda runshed: "not here" if runshed is old else None)
     assert mine.why_not(THIS_CHECKOUT, paid=False) is None
     assert mine.why_not(Runshed("python", "0.5.0", (0, 5, 0)), paid=False) is None
+
+
+def test_a_scenario_that_puts_the_computer_to_sleep_runs_only_with_sleep(monkeypatch: pytest.MonkeyPatch) -> None:
+    mac_sleeps = {each.name: each.scenario for each in every()}["sleep"]
+    monkeypatch.setattr(sys, "platform", "darwin")
+    assert "--sleep" in (mac_sleeps.why_not(THIS_CHECKOUT, paid=True) or "")
+    assert mac_sleeps.why_not(THIS_CHECKOUT, paid=False, sleep=True) is None
+    monkeypatch.setattr(sys, "platform", "win32")   # and nowhere but on a Mac, whatever the switches
+    assert "only a Mac" in (mac_sleeps.why_not(THIS_CHECKOUT, paid=False, sleep=True) or "")
+
+
+def test_the_sleep_scenario_reads_the_macs_last_wake_and_the_services_log() -> None:
+    assert sleep.seconds_in("kern.waketime: { sec = 1797478146, usec = 314835 } Wed Dec 16 21:29:06 2026") == 1797478146
+    assert sleep.seconds_in("") == 0
+    log = f"INFO {sleep.OFF}\nERROR me/x: heartbeat: HTTP 500\nINFO {sleep.ON}\nINFO more\n"
+    assert "heartbeat: HTTP 500" in (sleep.between(log, sleep.OFF, sleep.ON) or "")
+    assert sleep.between(f"INFO {sleep.OFF}\n", sleep.OFF, sleep.ON) is None   # it never heard the Mac wake
+    assert sleep.between(f"INFO {sleep.ON}\n", sleep.OFF, sleep.ON) is None
+    source = (ROOT / "src" / "runshed" / "_fleet.py").read_text(encoding="utf-8")
+    assert f'"info", "{sleep.OFF}"' in source and f'"info", "{sleep.ON}"' in source
+
+
+def test_the_sleep_scenario_names_the_programs_that_keep_a_mac_from_sleeping() -> None:
+    listed = """Assertion status system-wide:
+   PreventUserIdleSystemSleep     1
+Listed by owning process:
+   pid 717(WindowServer): [0x000751fb000980eb] 00:00:22 UserIsActive named: "com.apple.iohideventsystem"
+   pid 677(RemoteApp): [0x000142410001915f] 110:29:49 PreventUserIdleSystemSleep named: "serving remote sessions"
+   pid 677(RemoteApp): [0x000753e400058291] 00:00:56 PreventUserIdleDisplaySleep named: "a client connected"
+   pid 659(powerd): [0x0007531600018264] 00:04:22 PreventUserIdleSystemSleep named: "while display is on"
+   pid 85(Some App): [0x0000000100008ea0] 00:01:15 NoIdleSleepAssertion named: "Electron"
+"""
+    assert sleep.holders(listed) == ["RemoteApp", "Some App"] and sleep.holders("") == []
 
 
 def test_the_last_release_is_pypis_newest(tmp_path: Path) -> None:

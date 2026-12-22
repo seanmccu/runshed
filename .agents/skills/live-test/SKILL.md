@@ -30,8 +30,11 @@ that the installed service kept running and that nothing of its changed.
 - **`gh`, signed in** to the account the App is on, allowed to create repos (`gh auth status`).
 - **No Windows Sandbox open** for Windows: Windows Sandbox runs one at a time, so each scenario waits until none is,
   the installed service's included.
-- **Time:** a whole run takes about 15 to 18 minutes on a computer that serves Windows and Linux. Most scenarios take a
-  minute or two.
+- **On a Mac:** the maintainer signed in to its desktop, about 80 GB free for the first run, and two `sudo` commands from
+  them for the test's own softnet: the first run stops and prints them. Never ask for their password. What else differs
+  there is in [docs/testing.md](../../../docs/testing.md#the-live-test).
+- **Time:** a whole run takes about 15 to 18 minutes on a computer that serves Windows and Linux, and about 40 on a
+  Mac. Most scenarios take a minute or two.
 
 ## Run it
 
@@ -51,6 +54,10 @@ When to run what:
 - **`--paid`** adds the scenarios that send a job to GitHub's runners, which costs Actions minutes: `list` marks them
   `paid`. Run it for a change to the fallback, the pick job or overflow, and before a release.
 
+- **`--sleep`** adds `sleep`, which puts a Mac to sleep for 4 minutes and needs the maintainer at it, for `sudo`. Never
+  run it yourself: give the maintainer the command, `uv run python tests/live run --only sleep --sleep`, for a change to
+  `_power.py` or to what the service does around a sleep.
+
 While a run uses the checkout, don't run `uv sync` or `uv run` in it: they can reinstall the package each machine's
 `serve` runs from. Use `.venv`'s Python, or a second worktree.
 
@@ -58,7 +65,7 @@ While a run uses the checkout, don't run `uv sync` or `uv run` in it: they can r
   and the run names it (`its folder:`). Each machine's log is `<machine>-serve.log` there, and its state is
   `<machine>/state.json`.
 - **`SKIP`** names a scenario that can't run, and why: the runshed under test is older than it needs, it spends paid
-  minutes and the run has no `--paid`, or this computer can't (two machines can't share Windows on one computer). It
+  minutes and the run has no `--paid`, it puts the Mac to sleep and the run has no `--sleep`, or this computer can't (two machines can't share Windows on one computer). It
   isn't a failure. `update` skips until a release has the test's names: `LIVE_UPDATE_FROM=<a commit>` runs it from
   that commit instead ([docs/testing.md](../../../docs/testing.md#the-live-test)).
 
@@ -89,7 +96,7 @@ pull request.
 - **`needs`** is the oldest runshed with what it tests: `Scenario(run, needs="after 0.5.0")` for something that isn't
   released yet, if 0.5.0 is the last release. An older runshed skips it. `skip=` gives a reason of its own, asked
   before the run makes anything, and `paid=True` marks one that sends a job to GitHub's runners: it runs only with
-  `--paid`.
+  `--paid`. `sleeps=True` marks one that puts the computer to sleep: it runs only with `--sleep`.
 - **Machines:** `world.machine("pc1", systems)` makes one, with `fallback` and `most` (its VMs at once) when the
   scenario needs them, and any other setting through `service` (for `[service]`) and `each` (for every system's own
   table); `setup()`, `start()`, `stop()` and `kill()` act on it; `owns(runner)` says whether a runner is its.

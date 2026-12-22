@@ -16,9 +16,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent / "live"))
 import github  # noqa: E402 (tests/live's modules import each other by name)
 import install  # noqa: E402
 import machines  # noqa: E402
-from scenarios import conflicted_run, every  # noqa: E402
+from scenarios import conflicted_run, every, sleep  # noqa: E402
 
-from runshed import _fleet, _service  # noqa: E402
+from runshed import _fleet, _macos, _service  # noqa: E402
 from runshed._settings import Names, System, load_settings  # noqa: E402
 
 
@@ -47,12 +47,58 @@ def test_a_machine_can_be_given_more_settings(tmp_path: Path) -> None:
     assert settings.warm(System.WINDOWS) == 1 and settings.warm(System.LINUX) == 1
 
 
+def test_a_scenarios_own_service_settings_replace_the_tests(tmp_path: Path) -> None:
+    config = tmp_path / "config.toml"
+    config.write_text(machines.config_toml(["me/x"], ["macos"], service=sleep.SERVICE), encoding="utf-8")
+    settings = load_settings(config, tmp_path, platform="darwin", environ={})
+    assert (settings.poll_seconds, settings.queue_timeout_minutes) == (sleep.POLL, sleep.LIMIT)
+    assert settings.heartbeat_seconds == 30   # the test's, which the scenario leaves
+
+
 def test_a_machine_can_be_given_an_overflow_limit(tmp_path: Path) -> None:
     config = tmp_path / "config.toml"
     config.write_text(machines.config_toml(["me/x"], ["linux"], fallback=True, most=1, each={"overflow_after": 1}),
                       encoding="utf-8")
     settings = load_settings(config, tmp_path, platform="linux", environ={})
     assert settings.overflow_after(System.LINUX) == 1 and settings.max(System.LINUX) == 1
+
+
+def test_a_macs_machines_get_the_vm_size_the_installed_service_has(tmp_path: Path) -> None:
+    assert machines.installed_vm_size(tmp_path) == {}   # no config.toml: the defaults
+    (tmp_path / "config.toml").write_text("[macos]\nmax = 2\nmemory_mb = 4096\n", encoding="utf-8")
+    size = machines.installed_vm_size(tmp_path)
+    assert size == {"memory_mb": 4096}   # not max, which each scenario chooses
+    config = tmp_path / "machine.toml"
+    config.write_text(machines.config_toml(["me/x"], ["macos"], macos=size), encoding="utf-8")
+    settings = load_settings(config, tmp_path, platform="darwin", environ={})
+    assert settings.macos.memory_mb == 4096 and settings.max(System.MACOS) == 1
+    config.write_text(machines.config_toml(["me/x"], ["macos"], macos=size, each={"memory_mb": 5120}),
+                      encoding="utf-8")   # a scenario's own setting wins
+    assert load_settings(config, tmp_path, platform="darwin", environ={}).macos.memory_mb == 5120
+    config.write_text(machines.config_toml(["me/x"], ["linux"], macos=size), encoding="utf-8")
+    assert "memory_mb" not in config.read_text(encoding="utf-8")
+
+
+def test_a_run_waits_for_the_macos_vms_that_run() -> None:
+    listed = '[{"Name": "base", "Running": false}, {"Name": "job", "Running": true, "State": "running"}]'
+    assert machines.running_in(listed) == ["job"]
+    assert machines.running_in("") == [] and machines.running_in("tart: failed") == []
+
+
+def test_the_sudo_commands_name_the_shared_softnet_not_a_machines_link(tmp_path: Path) -> None:
+    home, shared = tmp_path / "prepare-1" / "mac", tmp_path / "shared"
+    softnet = home / "macos" / "softnet-1.0" / "softnet"
+    said = "FAIL softnet must be owned by root. Run these:\nFAIL   " + "\nFAIL   ".join(
+        _macos.setuid_commands(softnet))
+    commands = machines.sudo_commands(said, home, shared)
+    assert [command.split()[1] for command in commands] == ["chown", "chmod"]
+    assert all(str(shared / "macos" / "softnet-1.0" / "softnet") in command for command in commands)
+    assert machines.sudo_commands("FAIL no space left", home, shared) == []
+
+
+def test_the_pins_the_machines_share_are_read_from_a_runsheds_own_defaults() -> None:
+    pins = machines.macos_pins(machines.THIS_CHECKOUT)
+    assert set(pins) == {"image", "tart", "softnet"} and "@sha256:" in str(pins["image"])
 
 
 def test_the_variables_the_test_reads_are_the_ones_its_machines_write() -> None:
@@ -75,6 +121,8 @@ def test_the_pushed_workflow_runs_for_the_tests_branches_only_on_the_tests_runne
     text = github.pushed_text("linux", 120)
     assert '    branches: ["live-push/**"]\n  pull_request:\n' in text   # never a push to the default branch
     assert f'runs-on: [self-hosted, "{Names(machines.NAME).label(System.LINUX)}"]' in text
+    # A pull request that isn't the test's, such as one Renovate opens in the run's repo, gets no runner
+    assert "    if: github.event_name == 'push' || startsWith(github.head_ref, 'live-pr/')\n" in text
     # Only a new pull request's run waits: the runs of later pushes end at once
     assert "run: sleep ${{ github.event.action == 'opened' && 120 || 0 }}\n" in text and "\t" not in text
     assert github.pushed_workflow("linux") == "pushed-linux.yml"
@@ -133,6 +181,31 @@ def test_a_push_is_a_commit_on_a_branch_and_an_unchanged_file_makes_none(monkeyp
     assert len([c for c in api.calls if c[0] == "PUT" and "pushed-linux.yml" in c[1]]) == 1
     assert repo.pull_request("live-pr/a") == 41 and repo.pull_request("live-pr/b", "live-pr/a") == 42
     assert [(p["head"], p["base"]) for p in api.pulls] == [("live-pr/a", "main"), ("live-pr/b", "live-pr/a")]
+
+
+def test_a_commit_github_refuses_for_a_stale_answer_is_made_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    class Stale(FakeApi):
+        behind = 2   # the reads that still show the branch from before its last commit
+
+        def __call__(self, path: str, method: str = "GET", body: dict[str, Any] | None = None) -> Any:
+            if "/contents/" in path and method == "GET" and self.behind and ("live-push/a", "pushed.txt") in self.files:
+                self.behind -= 1
+                raise machines.Stop("gh api failed: HTTP 404")
+            if "/contents/" in path and body and (body["branch"], "pushed.txt") in self.files and "sha" not in body:
+                raise machines.Stop('gh api -X PUT failed: gh: Invalid request.\n\n"sha" wasn\'t supplied. (HTTP 422)')
+            return super().__call__(path, method, body)
+
+    api = Stale()
+    monkeypatch.setattr(github, "api", api)
+    monkeypatch.setattr(github.time, "sleep", lambda _: None)
+    repo = github.Repo("me/x")
+    repo.branch_from("live-push/a")
+    first = repo.commit("live-push/a", "pushed.txt", "1\n")
+    assert repo.commit("live-push/a", "pushed.txt", "2\n") != first
+    assert api.files["live-push/a", "pushed.txt"] == "2\n" and api.behind == 0
+    api.behind = 1
+    with pytest.raises(machines.Stop, match="wasn't supplied"):   # not for ever
+        repo.commit("live-push/a", "pushed.txt", "3\n", patience=-1)
 
 
 def test_every_run_a_push_started_is_cancelled_with_the_runs_the_test_started(
