@@ -14,6 +14,7 @@
 - Bugfixes
   - The probe workflow's Linux job no longer reports the public address reached when nothing answers ([#145](https://github.com/seanmccu/runshed/pull/145))
   - A Linux VM deleted while its runner waits for a job no longer leaves the runner registered, or its place taken, until the job's timeout ([#148](https://github.com/seanmccu/runshed/pull/148))
+  - `runshed test --workflow` no longer reports Python as failed on Windows: the languages workflow sets it up with uv there ([#161](https://github.com/seanmccu/runshed/pull/161))
 
 ## 0.4.0 - 2026-12-17
 
