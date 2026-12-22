@@ -11,6 +11,7 @@ is deleted once it passes, and what its machines share between runs (the Windows
   uv run python tests/live run --only fresh-vm        one scenario (repeat it for more)
   uv run python tests/live run --system linux         on one system
   uv run python tests/live run --keep                 keep each scenario's folder, also if it passed
+  uv run python tests/live run --runshed 0.5.0        test that release instead (or a branch, tag, commit or wheel)
 
 The steps, and what goes in a pull request: .agents/skills/live-test/SKILL.md"""
 
@@ -26,6 +27,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from github import Repo
+from install import install
 from machines import (
     APP_FOLDER,
     INSTALLED,
@@ -118,6 +120,10 @@ def main() -> int:
     parser.add_argument("--system", action="append", choices=can_serve() or None,
                         help="run on this system only; repeatable (default: each one this computer serves)")
     parser.add_argument("--keep", action="store_true", help="keep each scenario's folder, also if it passed")
+    parser.add_argument("--runshed", metavar="WHAT",
+                        help="the runshed the machines run, instead of this checkout's: a release from PyPI, such as "
+                             "0.5.0, a branch, tag or commit of this repo, or a wheel. A scenario that needs a later "
+                             "one is skipped")
     args = parser.parse_args()
     if isinstance(sys.stdout, io.TextIOWrapper):   # an agent's console that can't show every character
         sys.stdout.reconfigure(errors="backslashreplace")
@@ -135,8 +141,18 @@ def main() -> int:
     systems = tuple(args.system or can_serve())
     if not systems:
         raise SystemExit("this computer serves no system runshed runs jobs for")
-    runshed = THIS_CHECKOUT
     preflight(systems)
+    TEST_HOME.mkdir(exist_ok=True)
+    installed = Path(tempfile.mkdtemp(prefix="install-", dir=TEST_HOME)) if args.runshed else None
+    try:
+        runshed = install(args.runshed, installed) if installed else THIS_CHECKOUT
+        return test(args, found, systems, runshed)
+    finally:
+        if installed:
+            delete_folder(installed)
+
+
+def test(args: argparse.Namespace, found: list[Found], systems: Sequence[str], runshed: Runshed) -> int:
     before = Host.now()
     was_running = installed_running()
     print(f"Testing runshed {runshed.about} ({commit()}) on {', '.join(systems)}", flush=True)
@@ -145,7 +161,7 @@ def main() -> int:
     for name in ("windows-tools", "downloads", "tart", "macos"):
         (shared / name).mkdir(parents=True, exist_ok=True)
     folder = Path(tempfile.mkdtemp(prefix=time.strftime("run-%Y%m%d-%H%M%S-"), dir=TEST_HOME))
-    repo = Repo.make()
+    repo: Repo | None = None   # made when the first scenario runs: a run that skips them all makes none
     outcome: dict[str, str] = {}
     unrun: list[str] = []
     for each in found:
@@ -153,6 +169,7 @@ def main() -> int:
                                                      if each.scenario.paid else None)
         if not why:
             try:
+                repo = repo or Repo.make()
                 results = scenario(each, folder, repo, runshed, shared, systems, args.keep)
                 outcome[each.name] = (f"FAIL ({len(results.failed)} of {len(results.failed) + len(results.passed)} "
                                       "checks)" if results.failed else f"PASS ({len(results.passed)} checks)")
@@ -174,9 +191,10 @@ def main() -> int:
     else:
         print(f"\nThe run's folder: {folder}")
     report(runshed, systems, outcome, unrun)
-    print(f"\nThe run's repo: https://github.com/{repo.full_name} (settings: "
-          f"https://github.com/{repo.full_name}/settings). The run doesn't delete it; once you're done with it:\n"
-          f"  gh repo delete {repo.full_name}")
+    if repo is not None:
+        print(f"\nThe run's repo: https://github.com/{repo.full_name} (settings: "
+              f"https://github.com/{repo.full_name}/settings). The run doesn't delete it; once you're done with it:\n"
+              f"  gh repo delete {repo.full_name}")
     failed = [name for name, result in outcome.items() if result.startswith("FAIL")]
     print(f"\nFailed: {'; '.join(failed)}" if failed else "\nrunshed passed")
     return 1 if failed else 0
