@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import sys
+from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -114,7 +115,28 @@ def test_the_sleep_scenario_reads_the_macs_last_wake_and_the_services_log() -> N
     assert f'"info", "{sleep.OFF}"' in source and f'"info", "{sleep.ON}"' in source
 
 
-def test_the_sleep_scenario_names_the_programs_that_keep_a_mac_from_sleeping() -> None:
+def test_the_sleep_scenario_sees_a_job_handled_while_the_mac_slept() -> None:
+    cancelled = ('2026-12-22 14:58:43,894 WARNING me/x: run 7: job "job (1)" waited 2 minutes for a runshed-live-macos '
+                 "runner, and no runner took it: cancelled (queue_timeout_minutes is 2)")   # a real one, in a dark wake
+    started = "2026-12-22 14:58:43,894 INFO me/x: macos runner runshed-mac-ab12-macos-cd34 for a queued job"
+    log = (f"INFO me/x: macos runner before for a queued job\nINFO {sleep.OFF}\n{cancelled}\n{started}\n"
+           f"ERROR me/x: heartbeat: HTTP 500\nINFO {sleep.ON}\nINFO me/x: macos runner after for a queued job\n")
+    assert sleep.handled(sleep.between(log, sleep.OFF, sleep.ON) or "") == [cancelled, started]
+    assert sleep.handled("") == []
+
+
+def test_the_sleep_scenario_counts_the_dark_wakes_of_its_own_sleep() -> None:
+    log = """2026-12-22 14:58:21 -0600 DarkWake            \tDarkWake from Deep Idle [CDNP] : due to enet lan0/ 25 secs
+2026-12-22 15:51:33 -0600 Wake                \tDarkWake to FullWake from Deep Idle [CDNVA] : due to HID Activity
+2026-12-22 16:05:58 -0600 Sleep               \tEntering Sleep state due to 'Software Sleep pid=1808' 15 secs
+2026-12-22 16:06:13 -0600 DarkWake            \tDarkWake from Deep Idle [CDNP] : due to ARPT/ 25 secs
+2026-12-22 16:09:53 -0600 Wake                \tWake from Deep Idle [CDNVA] : due to rtc/HID Activity
+"""
+    assert sleep.dark_wakes(log, datetime(2026, 12, 22, 16, 5, 51)) == 1
+    assert sleep.dark_wakes(log, datetime(2026, 12, 22, 14, 56, 20)) == 2 and sleep.dark_wakes("", datetime.min) == 0
+
+
+def test_the_sleep_scenario_names_what_keeps_a_mac_from_sleeping() -> None:
     listed = """Assertion status system-wide:
    PreventUserIdleSystemSleep     1
 Listed by owning process:
@@ -124,7 +146,11 @@ Listed by owning process:
    pid 659(powerd): [0x0007531600018264] 00:04:22 PreventUserIdleSystemSleep named: "while display is on"
    pid 85(Some App): [0x0000000100008ea0] 00:01:15 NoIdleSleepAssertion named: "Electron"
 """
-    assert sleep.holders(listed) == ["RemoteApp", "Some App"] and sleep.holders("") == []
+    assert sleep.holders(listed) == [] and sleep.holders("") == []   # these only stop the sleep of an idle Mac
+    listed += ('   pid 659(powerd): [0x00079a2b0011890f] 00:25:03 NetworkClientActive named: '
+               '"com.apple.powermanagement.ttyassertion"  \n'
+               '   pid 96(caffeinate): [0x00079a2b00118910] 00:00:03 PreventSystemSleep named: "caffeinate"\n')
+    assert sleep.holders(listed) == ["an open SSH session", "caffeinate"]
 
 
 def test_the_last_release_is_pypis_newest(tmp_path: Path) -> None:

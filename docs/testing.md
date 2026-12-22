@@ -120,12 +120,13 @@ On a Mac:
 - **What it leaves out:** `languages` doesn't check Rust, which the base VM lacks ([languages.md](languages.md)), and
   `update` is a `SKIP` when the release it starts from pins another Tart, softnet or image.
 
-`sleep` runs only with `--sleep`, on a Mac, and needs you there. It puts the whole Mac to sleep for 4 minutes, the
-installed service included, and checks that the service turned its heartbeat off first and on again after the wake,
-and that a job's time in the queue counts from the wake. Scheduling the wake needs root, so run it from a terminal on
-the Mac itself, where `sudo` asks for your password, and not over SSH or a remote desktop, which the sleep cuts off.
-Quit programs that keep the Mac awake first, a remote desktop's server included: with one running, the Mac may only
-turn its display off and keep going, and the scenario is a `SKIP` that names them:
+`sleep` runs only with `--sleep`, on a Mac, and needs you: scheduling the wake needs root, so `sudo` asks for your
+password. It puts the whole Mac to sleep for 4 minutes, the installed service included, and checks that the service
+turned its heartbeat off first and on again after the wake, that it left jobs alone in between, and that a job's time
+in the queue counts from the wake. Run it from a terminal on the Mac's desktop. For a Mac without a screen, a remote
+desktop will do: it may freeze or disconnect during the sleep, and the test goes on. Close every SSH session to the
+Mac first: while one is open, the Mac only turns its display off and keeps running, and the scenario is a `SKIP` that
+says so.
 
 ```sh
 uv run python tests/live run --only sleep --sleep
