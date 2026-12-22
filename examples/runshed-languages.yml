@@ -2,9 +2,9 @@
 # names, beside the probe workflow. runshed test --workflow starts it for each system this computer serves, after the
 # probe, with the languages in [service] languages, and reports each job and how long its setup (the steps named
 # Install) took. Each job is written as for GitHub's runners: it sets its language up with the usual action (rustup
-# for Rust) and builds something with one package from the language's registry, so on Linux it needs that language's
-# sites. Starting it by hand with runner: github runs the same jobs on GitHub's hosted runners, to compare (a private
-# repo pays for their minutes).
+# for Rust, and uv for Python on Windows) and builds something with one package from the language's registry, so on
+# Linux it needs that language's sites. Starting it by hand with runner: github runs the same jobs on GitHub's hosted
+# runners, to compare (a private repo pays for their minutes).
 name: runshed languages
 on:
   workflow_dispatch:
@@ -41,9 +41,20 @@ jobs:
     timeout-minutes: 20
     steps:
       - name: Install python
+        if: inputs.system != 'windows'
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.13"
+      # On Windows setup-python's installer needs an administrator, and runshed's jobs run as a standard user
+      # (docs/languages.md, What works where)
+      - name: Install python with uv
+        if: inputs.system == 'windows'
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          python-version: "3.13"
+          activate-environment: true   # puts this python on the PATH, as setup-python does
+          enable-cache: false
+          ignore-empty-workdir: true   # no checkout here: without this, a warning on every run
       - name: Build
         run: |
           python -m venv app
