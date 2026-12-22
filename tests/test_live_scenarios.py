@@ -6,9 +6,12 @@ import re
 import sys
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parent / "live"))
 
-from machines import THIS_CHECKOUT, Runshed  # noqa: E402 (tests/live's modules import each other by name)
+import install  # noqa: E402 (tests/live's modules import each other by name)
+from machines import THIS_CHECKOUT, Runshed  # noqa: E402
 from scenarios import Scenario, example_workflow  # noqa: E402
 
 from runshed._settings import Names, System  # noqa: E402
@@ -41,3 +44,11 @@ def test_a_paid_scenario_runs_only_with_paid() -> None:
     assert mine.why_not(THIS_CHECKOUT, paid=False) is None
     assert mine.why_not(Runshed("python", "0.5.0", (0, 5, 0)), paid=False) is None
 
+
+def test_the_last_release_is_pypis_newest(tmp_path: Path) -> None:
+    answer = tmp_path / "runshed.json"
+    answer.write_text('{"info": {"version": "0.5.0"}}', encoding="utf-8")
+    assert install.last_release(answer.as_uri()) == "0.5.0"
+    answer.write_text('{"info": {"version": "<html>"}}', encoding="utf-8")
+    with pytest.raises(SystemExit, match="isn't a release"):
+        install.last_release(answer.as_uri())

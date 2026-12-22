@@ -40,6 +40,7 @@ uv run python tests/live run                                   every scenario, o
 uv run python tests/live run --only stopped --system linux     one scenario (--only repeats), on one system
 uv run python tests/live run --keep                            keep each scenario's folder, also when it passed
 uv run python tests/live run --runshed 0.5.0                   another runshed: a release, a git ref or a wheel
+uv run python tests/live run --paid                            also the scenarios that spend paid Actions minutes
 ```
 
 When to run what:
@@ -54,8 +55,10 @@ While a run uses the checkout, don't run `uv sync` or `uv run` in it: they can r
 - **`PASS` and `FAIL`** are about runshed. A `FAIL` is a bug, in runshed or in the test: the scenario's folder stays,
   and the run names it (`its folder:`). Each machine's log is `<machine>-serve.log` there, and its state is
   `<machine>/state.json`.
-- **`SKIP`** names a scenario that can't run, and why: the runshed under test is older than it needs, or this computer
-  can't (two machines can't share Windows on one computer). It isn't a failure.
+- **`SKIP`** names a scenario that can't run, and why: the runshed under test is older than it needs, it spends paid
+  minutes and the run has no `--paid`, or this computer can't (two machines can't share Windows on one computer). It
+  isn't a failure. `update` skips until a release has the test's names: `LIVE_UPDATE_FROM=<a commit>` runs it from
+  that commit instead ([docs/testing.md](../../../docs/testing.md#the-live-test)).
 
 The test covers the systems this computer serves. A change to the others is tested on their computers: ask the
 maintainer, and say in the pull request what wasn't run.
@@ -82,7 +85,9 @@ pull request.
   paragraph. It ends with `SCENARIO = Scenario(run)`, where `run(world, systems, results)` gets the systems to run on.
   `fresh_vm.py` is the smallest.
 - **`needs`** is the oldest runshed with what it tests: `Scenario(run, needs="after 0.5.0")` for something that isn't
-  released yet, if 0.5.0 is the last release. An older runshed skips it.
+  released yet, if 0.5.0 is the last release. An older runshed skips it. `skip=` gives a reason of its own, asked
+  before the run makes anything, and `paid=True` marks one that sends a job to GitHub's runners: it runs only with
+  `--paid`.
 - **Machines:** `world.machine("pc1", systems)` makes one, with `fallback` and `most` (its VMs at once) when the
   scenario needs them; `setup()`, `start()`, `stop()` and `kill()` act on it; `owns(runner)` says whether a runner is
   its. `world.github` starts jobs (`dispatch`), waits for them (`wait`) and lists them (`jobs`). `results.check(what,

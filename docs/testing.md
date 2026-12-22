@@ -65,6 +65,11 @@ It tests this checkout's runshed, or with `--runshed` another one: a release fro
 tag or commit of this repo, or a wheel, each installed in a venv of its own that the run deletes. A scenario says the
 oldest runshed it needs, and with an older one it's a `SKIP` that names it.
 
+The `update` scenario starts a machine on the newest release on PyPI, then updates it in place to the runshed under
+test. It's a `SKIP` until a release has the test's names (0.4.0 doesn't): until then, `LIVE_UPDATE_FROM` names
+the runshed to start from, as `--runshed` names one, such as an older commit of this repo. A scenario that sends a job
+to GitHub's runners spends paid Actions minutes, and runs only with `--paid`.
+
 How it stays apart from the installed service:
 
 - **A machine is a home folder.** Each scenario makes its own, in the test's folder (`~/.runshed-live`). Each runs

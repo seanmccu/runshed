@@ -176,6 +176,7 @@ class Machine:
         self.process: subprocess.Popen[bytes] | None = None
         self.output = world.folder / f"{name}-serve.log"
         self.stuck = False   # stop had to kill serve: it didn't stop as runshed stop stops it
+        self.uses = world.runshed   # the runshed it runs: the run's, until use() puts it on another
 
     @property
     def env(self) -> dict[str, str]:
@@ -185,7 +186,14 @@ class Machine:
     def runshed(self, *args: str, timeout: float = 120) -> subprocess.CompletedProcess[str]:
         if args[:1] and args[0] in ("start", "stop", "restart", "init", "app"):
             raise ValueError(f"runshed {args[0]} acts on the installed service or its App, never a test machine's")
-        return run_quietly([*self.world.runshed.command, *args], env=self.env, timeout=timeout)
+        return run_quietly([*self.uses.command, *args], env=self.env, timeout=timeout)
+
+    def use(self, runshed: Runshed) -> None:
+        """Puts the machine on another runshed, as updating the installed tool does: its home stays. Only while its
+        serve is stopped; setup() then does what an update asks for."""
+        if self.serving:
+            raise ValueError(f"{self.name}: stop it before it changes runshed")
+        self.uses = runshed
 
     def setup(self) -> None:
         done = self.runshed("setup", timeout=3600)
@@ -231,7 +239,7 @@ class Machine:
         if self.serving:
             return
         with self.output.open("ab") as out:
-            self.process = subprocess.Popen([*self.world.runshed.command, "serve"], env=self.env, stdout=out,
+            self.process = subprocess.Popen([*self.uses.command, "serve"], env=self.env, stdout=out,
                                             stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
         deadline = time.monotonic() + SERVE_START_SECONDS
         while time.monotonic() < deadline:
