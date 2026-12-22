@@ -113,6 +113,8 @@ def test_the_pushed_workflow_runs_for_the_tests_branches_only_on_the_tests_runne
     text = github.pushed_text("linux", 120)
     assert '    branches: ["live-push/**"]\n  pull_request:\n' in text   # never a push to the default branch
     assert f'runs-on: [self-hosted, "{Names(machines.NAME).label(System.LINUX)}"]' in text
+    # A pull request that isn't the test's, such as one Renovate opens in the run's repo, gets no runner
+    assert "    if: github.event_name == 'push' || startsWith(github.head_ref, 'live-pr/')\n" in text
     # Only a new pull request's run waits: the runs of later pushes end at once
     assert "run: sleep ${{ github.event.action == 'opened' && 120 || 0 }}\n" in text and "\t" not in text
     assert github.pushed_workflow("linux") == "pushed-linux.yml"
