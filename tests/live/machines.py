@@ -110,8 +110,8 @@ def config_toml(repos: Sequence[str], systems: Sequence[str], *, fallback: bool 
                 each: Mapping[str, object] | None = None, macos: Mapping[str, object] | None = None) -> str:
     """A machine's config.toml: only the run's repo, only the systems asked for, quick polls and heartbeats, and the
     test's name. most: VMs at once for Linux and macOS ([<system>] max; Windows Sandbox runs one anyway). service:
-    more [service] settings, by name; each: more settings for every system's own table; macos: for [macos] only, unless
-    each has them."""
+    more [service] settings, by name, which win over the test's; each: more settings for every system's own table;
+    macos: for [macos] only, unless each has them."""
     def words(items: Sequence[str]) -> str:
         return "[" + ", ".join(json.dumps(item) for item in items) + "]"
 
@@ -119,7 +119,7 @@ def config_toml(repos: Sequence[str], systems: Sequence[str], *, fallback: bool 
         return [f"{name} = {json.dumps(value)}" for name, value in (settings or {}).items()]   # JSON's are TOML's
 
     lines = ["[github]", f"repos = {words(repos)}", "", "[service]", f"systems = {words(systems)}",
-             "poll_seconds = 5", "heartbeat_seconds = 30", "idle_minutes = 2", *more(service), ""]
+             *more({"poll_seconds": 5, "heartbeat_seconds": 30, "idle_minutes": 2, **(service or {})}), ""]
     for system in systems:
         lines += [f"[{system}]", f"fallback = {'true' if fallback else 'false'}",
                   *more({**(macos or {}), **(each or {})} if system == "macos" else each)]

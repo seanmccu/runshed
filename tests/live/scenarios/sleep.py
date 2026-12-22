@@ -26,6 +26,7 @@ from scenarios import Scenario
 SYSTEM = "macos"
 LIMIT = 2             # the machine's queue_timeout_minutes
 POLL = 60             # its poll_seconds: long enough to queue a job and go to sleep between two looks for jobs
+SERVICE = {"poll_seconds": POLL, "queue_timeout_minutes": LIMIT}
 ASLEEP = 240          # from scheduling the wake to the wake: well past the limit
 AWAKE_SECONDS = 120   # past the wake, for macOS to run this again
 RUN_SECONDS = 600     # for the job to start after the wake (a poll, a VM) and pass
@@ -87,7 +88,7 @@ def run(world: World, systems: Sequence[str], results: Results) -> None:
     print("     this Mac sleeps for about 4 minutes. Waking it needs root: sudo may ask for your password", flush=True)
     if not root("-v", ask=sys.stdin.isatty()):
         raise Skip("sudo, which schedules the wake, got no password: run it from a terminal on the Mac")
-    pc = world.machine("pc1", [SYSTEM], service={"poll_seconds": POLL, "queue_timeout_minutes": LIMIT})
+    pc = world.machine("pc1", [SYSTEM], service=SERVICE)
     pc.setup()
     pc.start()
     if not wait_until(lambda: pc.heartbeat() > 0, 2 * POLL):

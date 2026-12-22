@@ -16,7 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent / "live"))
 import github  # noqa: E402 (tests/live's modules import each other by name)
 import install  # noqa: E402
 import machines  # noqa: E402
-from scenarios import conflicted_run, every  # noqa: E402
+from scenarios import conflicted_run, every, sleep  # noqa: E402
 
 from runshed import _fleet, _macos, _service  # noqa: E402
 from runshed._settings import Names, System, load_settings  # noqa: E402
@@ -45,6 +45,14 @@ def test_a_machine_can_be_given_more_settings(tmp_path: Path) -> None:
     settings = load_settings(config, tmp_path, platform="win32", environ={})
     assert settings.job_timeout_minutes == 7 and settings.poll_seconds == 5
     assert settings.warm(System.WINDOWS) == 1 and settings.warm(System.LINUX) == 1
+
+
+def test_a_scenarios_own_service_settings_replace_the_tests(tmp_path: Path) -> None:
+    config = tmp_path / "config.toml"
+    config.write_text(machines.config_toml(["me/x"], ["macos"], service=sleep.SERVICE), encoding="utf-8")
+    settings = load_settings(config, tmp_path, platform="darwin", environ={})
+    assert (settings.poll_seconds, settings.queue_timeout_minutes) == (sleep.POLL, sleep.LIMIT)
+    assert settings.heartbeat_seconds == 30   # the test's, which the scenario leaves
 
 
 def test_a_machine_can_be_given_an_overflow_limit(tmp_path: Path) -> None:
