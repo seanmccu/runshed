@@ -117,6 +117,11 @@ account, and keep the App private. For an organization's repos, make its own App
 **"App ... needs ...: ...".** The App lacks a permission: change it in the App's settings on GitHub, then accept the
 new permissions on its installation.
 
+**"App ... has no pull_requests: read".** A warning: the App was made before runshed asked for Pull requests:
+Read-only. Everything works but one check: a queued run of a pull request with a merge conflict isn't cancelled. Add
+the permission ([setup.md](setup.md#a-permission-a-newer-runshed-asks-for)), or set `cancel_conflicted_runs = false`
+under `[service]` to do without it.
+
 **"no repos to serve".** Install the App on your private repos, at the address it prints. The service picks a repo up
 within 5 minutes.
 

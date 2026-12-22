@@ -149,11 +149,11 @@ organization's App.
 Create the App by hand, and give the server a key of it:
 
 1. Open GitHub's form for a new App, with runshed's settings filled in:
-   [for your account](https://github.com/settings/apps/new?url=https://github.com/seanmccu/runshed&public=false&webhook_active=false&administration=write&actions=write&actions_variables=write&metadata=read),
+   [for your account](https://github.com/settings/apps/new?url=https://github.com/seanmccu/runshed&public=false&webhook_active=false&administration=write&actions=write&actions_variables=write&metadata=read&pull_requests=read),
    or for an organization, as one of its owners, with its name in place of `ORGANIZATION`:
 
    ```
-   https://github.com/organizations/ORGANIZATION/settings/apps/new?url=https://github.com/seanmccu/runshed&public=false&webhook_active=false&administration=write&actions=write&actions_variables=write&metadata=read
+   https://github.com/organizations/ORGANIZATION/settings/apps/new?url=https://github.com/seanmccu/runshed&public=false&webhook_active=false&administration=write&actions=write&actions_variables=write&metadata=read&pull_requests=read
    ```
 
    Give the App a name nobody has taken, and click **Create GitHub App**.
@@ -288,3 +288,20 @@ install and start again.
 
 To stop using runshed on a computer for good, first make sure no system waits for it:
 [Stopping for good](workflows.md#stopping-for-good).
+
+### A permission a newer runshed asks for
+
+An App keeps the permissions it was made with. runshed has asked for **Pull requests: Read-only** since the version
+that cancels a queued run whose pull request has a merge conflict (`[service] cancel_conflicted_runs`,
+[configuration.md](configuration.md#settings)). An App made before then works as before, without that check, and
+`runshed test` warns of it. To add the permission:
+
+1. On the App's settings page (your Settings, Developer settings, GitHub Apps; for an organization's App, the
+   organization's), under **Permissions & events**, Repository permissions, set **Pull requests** to **Read-only**,
+   and save.
+2. GitHub then asks the account the App is installed on to accept it: open the App's installation (Settings,
+   Applications, Installed GitHub Apps, Configure) and accept the new permission.
+3. `runshed restart` on each computer.
+
+What the permission lets the App's key read: [isolation.md](isolation.md#the-github-app). To do without it, set
+`cancel_conflicted_runs = false`, which also ends the warning.

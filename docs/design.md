@@ -374,8 +374,10 @@ each repo by hand: the service watches a list of repos (`[github] repos`) for qu
 just-in-time endpoint for a runner. Adding a repo is a line in that list and installing the App on it.
 
 - **The GitHub App** has Administration (write) for runners, Actions (write) for queued jobs, cancelling, re-running
-  and starting the probe, and Variables (write) for the heartbeat. It's installed only on the repos the user picks.
-  Each machine has its own key, so either can be revoked alone.
+  and starting the probe, Variables (write) for the heartbeat, and Pull requests (read) to see whether a queued
+  run's pull request has a merge conflict (added 2026-12-21, #140: an App made before then works without it, and
+  only that check is skipped). It's installed only on the repos the user picks. Each machine has its own key, so
+  either can be revoked alone.
 - **Organization-level runners** would let one set of runners serve all of an organization's repos. On the free
   plan there's only the default runner group, so every private repo in it would use them (choosing repos needs
   Team). runshed keeps repo-level runners there too (below).

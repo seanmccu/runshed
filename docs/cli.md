@@ -21,7 +21,9 @@ runshed app                     # create runshed's GitHub App in your browser, o
 - **`app`** creates runshed's GitHub App in your browser. One App serves one account: yours, or an organization's
   ([setup.md](setup.md#repos-in-an-organization)). `--app-id ID --key PEM`: store an App you have, with this
   computer's key. `--name NAME`: the new App's name (default `[github] app_name`). `--org ORGANIZATION`: create the
-  organization's App, for its repos. `--port PORT`: as for `init`.
+  organization's App, for its repos. `--port PORT`: as for `init`. The App's permissions: Administration, Actions and
+  Variables (Read and write), Metadata and Pull requests (Read-only). What its key can do with them:
+  [isolation.md](isolation.md#the-github-app).
 
 ## The service
 
@@ -52,6 +54,8 @@ runshed config                  # the settings it reads, checked, as config.toml
 ```
 
 - **`test`** checks a fresh VM on each system against [isolation.md](isolation.md). `--no-probe` skips the VMs.
+  An App without a permission fails it, except Pull requests, which only gets a warning
+  ([setup.md](setup.md#a-permission-a-newer-runshed-asks-for)).
   `--workflow` also runs the probe workflow and the languages workflow in `[github] probe_repo`, in a real job.
 - **`repo check`** checks the repo is private and served here, that its organization lets it have its own runners,
   and that its jobs run here: for a system whose `fallback` is off, a plain `runs-on: [self-hosted, runshed-<system>]`;
