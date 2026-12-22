@@ -48,6 +48,9 @@ def run(world: World, systems: Sequence[str], results: Results) -> None:
     deadline = time.monotonic() + CANCEL_SECONDS
     while True:
         if NO_PULLS in pc.log():
+            for line in pc.log().splitlines():
+                if NO_PULLS in line:
+                    print(f"     the service said: {line}", flush=True)   # with GitHub's own answer
             raise Skip(NO_PERMISSION)
         done = repo.run(queued)
         if done.get("status") == "completed" or time.monotonic() > deadline:

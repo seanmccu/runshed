@@ -582,13 +582,13 @@ class Fleet:
                 else:
                     pulls = ", ".join(f"PR #{number}" for number in run.pulls)
                     self._drop_pointless(repo, run, pulls, "the PR has a merge conflict", now)
-            except NoPermission:
+            except NoPermission as e:
                 self._no_pulls.add(owner)
                 self._once(f"pulls-{owner}", "warn",
                            f"{repo}: its App {NO_PULLS}, so a queued run of a pull request with a merge conflict "
                            "isn't cancelled: set Pull requests to Read-only in the App's settings, accept the new "
                            "permission on its installation, then runshed restart (or set [service] "
-                           "cancel_conflicted_runs = false)")
+                           f"cancel_conflicted_runs = false). {e}")
             except RunshedError as e:
                 self._once(f"pulls-{repo}-{run.run_id}-{e}", "error",
                            f"{repo}: looking for a merge conflict for run {run.run_id}: {e}")

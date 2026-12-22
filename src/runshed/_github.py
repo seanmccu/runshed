@@ -394,8 +394,11 @@ class GitHub:
             return None
         if not answer.ok:
             refused = answer.status == 403 and _NO_PERMISSION in answer.text.lower()
+            # GitHub names the permissions that would do in a header: said too, since the body doesn't
+            wants = {k.lower(): v for k, v in answer.headers.items()}.get("x-accepted-github-permissions")
             raise (NoPermission if refused else GitHubError)(
-                f"GitHub, {method} {path}: HTTP {answer.status} {answer.text[:300]}")
+                f"GitHub, {method} {path}: HTTP {answer.status} {answer.text[:300]}"
+                + (f" (GitHub accepts: {wants})" if refused and wants else ""))
         data = answer.json()
         etag = {k.lower(): v for k, v in answer.headers.items()}.get("etag")
         if method == "GET" and etag:
