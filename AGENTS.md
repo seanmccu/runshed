@@ -106,10 +106,15 @@ uv run pytest
 uv run python tests/check_repo.py
 ```
 
-CI never starts a VM. A change to what happens in or around one is also tested on the maintainer's machines, with
-`runshed test` or `runshed test --workflow`, and the result goes in the PR: follow
-[test-on-machines](.agents/skills/test-on-machines/SKILL.md). The checks are in `payload/<system>/probe.*` and in
-`examples/runshed-probe.yml`: a change to one goes into the other.
+CI never starts a VM. A change to what happens in or around one is also tested on the maintainer's machines, with the
+live test (`tests/live`: real jobs through this checkout's service, beside the installed one) or `runshed test`, and the
+result goes in the PR: follow [test-on-machines](.agents/skills/test-on-machines/SKILL.md). The checks are in
+`payload/<system>/probe.*` and in `examples/runshed-probe.yml`: a change to one goes into the other.
+
+A new feature, or a change to how the service or a VM behaves, adds or changes a live test scenario in the same PR, when
+real jobs can show it, and the PR shows that the scenario fails with the code it tests broken. When real jobs can't show
+it, the PR says why. Run the scenario that covers a change while working on it, and every scenario before the last PR
+of a feature branch and before a release: [live-test](.agents/skills/live-test/SKILL.md).
 
 ## Commits and branches
 
