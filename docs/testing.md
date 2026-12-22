@@ -39,10 +39,11 @@ The tests use fakes for programs and HTTP (`tests/fakes.py`): they never reach G
 ## On the machines
 
 CI never starts a VM, and the tests use fakes. So a change to what happens in or around a VM is tested on the
-maintainer's machines, with `runshed test` (a fresh VM on each system, checked against [isolation.md](isolation.md))
-or `runshed test --workflow` (also a real job, through GitHub). The result goes in the pull request.
-[test-on-machines](../.agents/skills/test-on-machines/SKILL.md) has the steps: which test a change needs, on which
-system, and how to test as the installed service.
+maintainer's machines, with [the live test](#the-live-test) (real jobs through the checkout's service, beside the
+installed one), `runshed test` (a fresh VM on each system, checked against [isolation.md](isolation.md)) or
+`runshed test --workflow` (also a real job, through GitHub, as the installed service). The result goes in the pull
+request. [test-on-machines](../.agents/skills/test-on-machines/SKILL.md) has the steps: which test a change needs, on
+which system, and when to test as the installed service.
 
 The checks a VM runs are in `src/runshed/payload/<system>/probe.*`, and the same checks in a job are in
 `examples/runshed-probe.yml`: a change to one goes into the other. `--workflow` runs the copy in the probe repo
@@ -82,7 +83,8 @@ How it stays apart from the installed service:
 After every scenario it checks that no VM is left, that no runner of its machines is left in the repo, and once the
 run ends, that the installed service's settings, App keys and definition and sbx's other templates didn't change. At
 the end it prints a report for the pull request. A scenario is a file in `tests/live/scenarios` whose docstring says
-what it checks.
+what it checks. A new feature, or a change to how the service or a VM behaves, adds or changes one in the same pull
+request: [live-test](../.agents/skills/live-test/SKILL.md) has the steps, and how to run it.
 
 A whole run takes about 15 to 18 minutes on a computer that serves Windows and Linux. Most scenarios take a minute or
 two, `quiet` about 4.5 (a job has to wait past the time after which runshed would move it) and `languages` about 6.5

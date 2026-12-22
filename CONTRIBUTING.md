@@ -46,7 +46,9 @@ uv run python tests/check_repo.py
 [AGENTS.md](AGENTS.md) has the rules for a change, for people and agents alike: what a job must never get, every
 version pinned, the docs updated with the change, and no values of your own in the defaults. The pull request says
 what you tested and what you couldn't. A change to what happens in or around a VM is also tested in real VMs:
-[docs/testing.md](docs/testing.md#on-the-machines).
+[docs/testing.md](docs/testing.md#on-the-machines). A new feature, or a change to how the service or a VM behaves,
+adds or changes a scenario of the live test, which runs real jobs through your checkout's service:
+[docs/testing.md](docs/testing.md#the-live-test).
 
 ## What CI runs
 
