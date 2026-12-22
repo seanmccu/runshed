@@ -7,6 +7,8 @@
   - `runshed repo add` prints a plain `runs-on` for a system whose fallback is off, and `repo check` takes it as right ([#137](https://github.com/seanmccu/runshed/pull/137))
   - The README has setup steps to paste for Windows, Linux and macOS ([#130](https://github.com/seanmccu/runshed/pull/130))
   - `runshed init` turns on the Windows Hypervisor Platform for Linux jobs too, with the same prompt and restart as Windows Sandbox ([#136](https://github.com/seanmccu/runshed/pull/136))
+- Bugfixes
+  - The probe workflow's Linux job no longer reports the public address reached when nothing answers ([#145](https://github.com/seanmccu/runshed/pull/145))
 
 ## 0.4.0 - 2026-12-17
 
