@@ -104,16 +104,18 @@ class Results:
         return ok
 
 
-def config_toml(repos: Sequence[str], systems: Sequence[str], *, fallback: bool = False) -> str:
+def config_toml(repos: Sequence[str], systems: Sequence[str], *, fallback: bool = False,
+                most: int | None = None) -> str:
     """A machine's config.toml: only the run's repo, only the systems asked for, quick polls and heartbeats, and the
-    test's name."""
+    test's name. most: VMs at once for Linux and macOS ([<system>] max; Windows Sandbox runs one anyway)."""
     def words(items: Sequence[str]) -> str:
         return "[" + ", ".join(json.dumps(item) for item in items) + "]"
 
     lines = ["[github]", f"repos = {words(repos)}", "", "[service]", f"systems = {words(systems)}",
              "poll_seconds = 5", "heartbeat_seconds = 30", "idle_minutes = 2", ""]
     for system in systems:
-        lines += [f"[{system}]", f"fallback = {'true' if fallback else 'false'}", ""]
+        lines += [f"[{system}]", f"fallback = {'true' if fallback else 'false'}"]
+        lines += [f"max = {most}", ""] if most is not None and system != "windows" else [""]
     return "\n".join([*lines, "[test]", f'name = "{NAME}"', ""])
 
 
@@ -161,11 +163,12 @@ class Machine:
     """A throwaway machine: a home folder with its own config.toml and ID, the App's key through a link, and runshed
     serve run by the test. Its runners are named runshed-<host>-<its ID>-..."""
 
-    def __init__(self, world: World, name: str, systems: Sequence[str], *, fallback: bool = False) -> None:
+    def __init__(self, world: World, name: str, systems: Sequence[str], *, fallback: bool = False,
+                 most: int | None = None) -> None:
         self.world, self.name, self.systems = world, name, tuple(systems)
         self.home = world.folder / name
         self.home.mkdir(parents=True)
-        (self.home / "config.toml").write_text(config_toml([world.repo], systems, fallback=fallback),
+        (self.home / "config.toml").write_text(config_toml([world.repo], systems, fallback=fallback, most=most),
                                                encoding="utf-8")
         link(INSTALLED / APP_FOLDER, self.home / APP_FOLDER)
         for shared in SHARED:
@@ -262,6 +265,23 @@ class Machine:
         self.process = None
         return True
 
+    def kill(self) -> None:
+        """Ends serve at once, as a crash or a power cut would: its heartbeat isn't turned off, just goes stale. Only
+        while it has no VM (its next start deletes any it left, from its state)."""
+        if self.process is not None and self.process.poll() is None:
+            self.process.kill()
+            self.process.wait(30)
+        self.process = None
+
+    def heartbeat(self) -> float:
+        """When serve last wrote its heartbeat, from its state; 0 before the first."""
+        return float(self.state().get("last_heartbeat") or 0)
+
+    def runners_started(self, system: str) -> list[str]:
+        """The runners serve started a VM for, for system, from its log: one per VM."""
+        found = re.findall(rf": {re.escape(system)} runner (\S+) for a queued job$", self.log(), re.MULTILINE)
+        return [str(name) for name in found]
+
     def log(self) -> str:
         try:
             return self.output.read_text(encoding="utf-8", errors="replace")
@@ -283,8 +303,9 @@ class World:
     def repo(self) -> str:
         return self.github.full_name
 
-    def machine(self, name: str, systems: Sequence[str], *, fallback: bool = False) -> Machine:
-        made = Machine(self, name, systems, fallback=fallback)
+    def machine(self, name: str, systems: Sequence[str], *, fallback: bool = False,
+                most: int | None = None) -> Machine:
+        made = Machine(self, name, systems, fallback=fallback, most=most)
         self.machines.append(made)
         return made
 

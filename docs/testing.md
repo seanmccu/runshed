@@ -74,7 +74,10 @@ How it stays apart from the installed service:
 - **The installed service's App,** whose key each machine reads in place through a link, never copied.
 - **A new private repo for each run,** under the account `gh` is signed in to. The run prints its name before it
   makes it, and never deletes it: at the end it prints the command that does.
-- **Windows Sandbox runs one at a time,** so on Windows each scenario waits until none is open.
+- **Stopped as `runshed stop` stops it:** through the stop file in its home, never the installed service's task. A
+  machine that doesn't stop within 150 s is killed, and its scenario fails.
+- **Windows Sandbox runs one at a time,** so on Windows each scenario waits until none is open, and no scenario has
+  two machines that both serve Windows.
 
 After every scenario it checks that no VM is left, that no runner of its machines is left in the repo, and once the
 run ends, that the installed service's settings, App keys and definition and sbx's other templates didn't change. At
