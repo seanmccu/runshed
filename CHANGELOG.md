@@ -10,7 +10,7 @@
   - A new setting, `[service] queue_timeout_minutes`, cancels a run whose job has waited longer for a runner, where the fallback is off ([#154](https://github.com/seanmccu/runshed/pull/154))
   - A queued run that a newer push to its pull request or branch replaced is cancelled before it takes a VM; `[service] cancel_obsolete_runs = false` turns it off ([#155](https://github.com/seanmccu/runshed/pull/155))
   - A queued run of a pull request with a merge conflict is cancelled too, which needs the App's new Pull requests: Read-only permission; `[service] cancel_conflicted_runs = false` turns it off ([#155](https://github.com/seanmccu/runshed/pull/155))
-  - A new setting for each system, `overflow_after`: with its fallback on, new jobs go to GitHub's runners while more than that many wait for a free VM; workflows need a newer pick workflow pin for it ([#156](https://github.com/seanmccu/runshed/pull/156))
+  - A new setting for each system, `overflow_after`: with its fallback on, new jobs go to GitHub's runners while more than that many wait for a free VM ([#156](https://github.com/seanmccu/runshed/pull/156))
 - Bugfixes
   - The probe workflow's Linux job no longer reports the public address reached when nothing answers ([#145](https://github.com/seanmccu/runshed/pull/145))
   - A Linux VM deleted while its runner waits for a job no longer leaves the runner registered, or its place taken, until the job's timeout ([#148](https://github.com/seanmccu/runshed/pull/148))
