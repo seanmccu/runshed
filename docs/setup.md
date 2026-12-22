@@ -303,5 +303,8 @@ that cancels a queued run whose pull request has a merge conflict (`[service] ca
    Applications, Installed GitHub Apps, Configure) and accept the new permission.
 3. `runshed restart` on each computer.
 
+`runshed test` then says nothing about the permission. While the installation hasn't accepted it, it warns that the
+App has the permission but its installation hasn't accepted it.
+
 What the permission lets the App's key read: [isolation.md](isolation.md#the-github-app). To do without it, set
 `cancel_conflicted_runs = false`, which also ends the warning.

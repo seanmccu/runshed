@@ -122,6 +122,10 @@ Read-only. Everything works but one check: a queued run of a pull request with a
 the permission ([setup.md](setup.md#a-permission-a-newer-runshed-asks-for)), or set `cancel_conflicted_runs = false`
 under `[service]` to do without it.
 
+**"App ... has ...: ..., but its installation hasn't accepted it".** The permission was saved in the App's settings,
+but GitHub applies it only once the account the App is installed on accepts it. Open the address in the message
+(or Settings, Applications, Installed GitHub Apps, Configure), accept the new permission, then `runshed restart`.
+
 **"no repos to serve".** Install the App on your private repos, at the address it prints. The service picks a repo up
 within 5 minutes.
 
@@ -207,8 +211,9 @@ run and why: `run ... cancelled before it started: run ... is newer`, or `the PR
 re-run it on GitHub. To turn either off: [workflows.md](workflows.md#runs-cancelled-before-they-start).
 
 **"its App may not read pull requests" in the log.** The App was made before runshed asked for Pull requests:
-Read-only, so a queued run of a pull request with a merge conflict isn't cancelled. Everything else works. Add the
-permission and restart ([setup.md](setup.md#a-permission-a-newer-runshed-asks-for)), or set
+Read-only, or its installation hasn't accepted the permission yet, so a queued run of a pull request with a merge
+conflict isn't cancelled. Everything else works. `runshed test` says which of the two it is. Add the permission, or
+accept it, and restart ([setup.md](setup.md#a-permission-a-newer-runshed-asks-for)), or set
 `cancel_conflicted_runs = false` under `[service]`.
 
 **"can't find this computer's public address".** No job starts until runshed knows the address to block
