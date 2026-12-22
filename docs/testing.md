@@ -119,10 +119,11 @@ On a Mac:
 - **What it leaves out:** `languages` doesn't check Rust, which the base VM lacks ([languages.md](languages.md)), and
   `update` is a `SKIP` when the release it starts from pins another Tart, softnet or image.
 
-A whole run takes about 15 to 18 minutes on a computer that serves Windows and Linux, without `--paid`. Most
-scenarios take a minute or two, `quiet` about 4.5 (a job has to wait past the time after which runshed would move it),
-`queue-timeout` about 7 (a job has to wait 2 minutes behind another that keeps the VM), `languages` about 6.5 (a
-fresh VM installs Java, .NET and Rust), and `obsolete-run` and `conflicted-run` 3 to 4 each on Linux (a job keeps the
-one VM busy for 2 minutes while other runs queue behind it). With `--paid`, `overflow` adds four jobs that each hold
-the one VM for 45 seconds, one after another. So while working on a change, run the scenario that covers it, on one
-system, and the whole run before the last pull request of a change or a release.
+A whole run takes about 15 to 18 minutes on a computer that serves Windows and Linux, without `--paid`, and about 40
+on a Mac with one VM at a time. Most scenarios take a minute or two, `quiet` about 4.5 (a job has to wait past the
+time after which runshed would move it), `queue-timeout` about 7 (a job has to wait 2 minutes behind another that
+keeps the VM), `languages` about 6.5 (a fresh VM installs Java, .NET and Rust), and `obsolete-run` and
+`conflicted-run` 3 to 4 each on Linux (a job keeps the one VM busy for 2 minutes while other runs queue behind it).
+With `--paid`, `overflow` adds four jobs that each hold the one VM for 45 seconds, one after another. So while working
+on a change, run the scenario that covers it, on one system, and the whole run before the last pull request of a
+change or a release.
