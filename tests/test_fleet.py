@@ -460,6 +460,24 @@ def test_stop_turns_the_heartbeat_off_and_deletes_every_vm() -> None:
     assert len(h.github.made) == before  # stopped: no new runners
 
 
+def test_stop_removes_the_runner_of_a_vm_whose_thread_is_still_busy() -> None:
+    # Its thread ends with the service, before it removes its runner (an sbx exec that its sandbox's deletion
+    # didn't end); its VM stays in the state, for the next start to delete
+    h = Harness()
+    h.github.jobs["me/one"] = [job()]
+    h.fleet.tick()
+    slot = h.fleet.slots[0]
+    slot.handle, slot.phase = "vm-y", "waiting"
+
+    def sleep(seconds: float) -> None:
+        h.now[0] += seconds   # its thread never ends
+
+    h.fleet.stop(sleep=sleep)
+    assert "vm-y" in h.backend.destroyed and h.github.deleted == [("me/one", 101)]
+    assert h.fleet.handles() == {"windows": ["vm-y"]}
+    assert h.said("still busy after 60 s: its runner is removed; the next start deletes its VM")
+
+
 def test_handles_and_view() -> None:
     h = Harness()
     h.github.jobs["me/one"] = [job()]

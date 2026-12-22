@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import subprocess
 import sys
+import threading
+import time
 from typing import Any
 
 import pytest
@@ -47,6 +49,22 @@ def test_checks_reads_ok_and_fail_lines_and_a_silent_failure() -> None:
 def test_a_program_past_its_timeout_fails() -> None:
     with pytest.raises(CommandFailed, match="timed out after 0.5 s"):
         SubprocessRunner().run([sys.executable, "-c", "import time; time.sleep(30)"], timeout=0.5)
+
+
+def test_a_program_run_with_stop_ends_once_it_is_set() -> None:
+    runner = SubprocessRunner()
+    stop = threading.Event()
+    echo = [sys.executable, "-c", "import sys; sys.stdout.write(sys.stdin.read())"]
+    assert runner.run(echo, input="a\nb\n", stop=stop).stdout == "a\nb\n"   # not set: as without it
+    with pytest.raises(CommandFailed, match="timed out after 0.5 s"):
+        runner.run([sys.executable, "-c", "import time; time.sleep(30)"], timeout=0.5, stop=stop)
+    timer = threading.Timer(0.5, stop.set)
+    timer.start()
+    started = time.monotonic()
+    done = runner.run([sys.executable, "-c", "import time; print('up', flush=True); time.sleep(30)"], check=False,
+                      timeout=60, stop=stop)
+    assert not done.ok and done.stdout == "up\n" and time.monotonic() - started < 15
+    timer.join()
 
 
 def test_interactive_returns_the_exit_code() -> None:
