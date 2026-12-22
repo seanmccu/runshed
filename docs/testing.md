@@ -79,7 +79,8 @@ costs about 3 minutes of GitHub's `ubuntu-slim` runner: two pick jobs, and the j
 `obsolete-run` and `conflicted-run` check the runs the service cancels before they start
 ([workflows.md](workflows.md#runs-cancelled-before-they-start)). They push to branches and open pull requests in the
 run's repo, where a workflow of the test's runs for each push, and run on one system only, Linux where the computer
-serves it, since the check is the same for every system. `conflicted-run` is a `SKIP` while the installed service's
+serves it, since the check is the same for every system. Each also runs the cancelled run again by hand, and checks
+that it then passes. `conflicted-run` is a `SKIP` while the installed service's
 App has no Pull requests: Read-only permission ([setup.md](setup.md#a-permission-a-newer-runshed-asks-for)).
 
 How it stays apart from the installed service:

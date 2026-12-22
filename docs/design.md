@@ -376,6 +376,10 @@ add it, and it does nothing about conflicts. So the service cancels two kinds of
   higher run number: a run for the same commit replaces nothing. A fork's branch of the same name is another branch.
   A run lists every open pull request from its branch without saying which one started it, so it's cancelled for a
   conflict only when each of them has one. What GitHub leaves out of a run counts as not known.
+- **Never a run that was run again** (2026-12-22, #135). Whoever re-runs a cancelled run wants its result, and the
+  newer run or the conflict that cancelled it is often still there: it would be cancelled again each time. So only a
+  first attempt (`run_attempt` 1) is ever cancelled for these two reasons. One the stranded rescue ran again is left
+  alone too.
 - **The permission is optional.** An App made before has no Pull requests permission, and GitHub refuses the read.
   The conflict check is then off for that App's account, with one line in the log, until the permission is added
   and the service restarted; `runshed test` warns, and doesn't fail. Everything else works as before.
