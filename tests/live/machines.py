@@ -15,7 +15,7 @@ import shutil
 import subprocess
 import sys
 import time
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -105,16 +105,21 @@ class Results:
 
 
 def config_toml(repos: Sequence[str], systems: Sequence[str], *, fallback: bool = False,
-                most: int | None = None) -> str:
+                most: int | None = None, service: Mapping[str, object] | None = None,
+                each: Mapping[str, object] | None = None) -> str:
     """A machine's config.toml: only the run's repo, only the systems asked for, quick polls and heartbeats, and the
-    test's name. most: VMs at once for Linux and macOS ([<system>] max; Windows Sandbox runs one anyway)."""
+    test's name. most: VMs at once for Linux and macOS ([<system>] max; Windows Sandbox runs one anyway). service:
+    more [service] settings, by name; each: more settings for every system's own table."""
     def words(items: Sequence[str]) -> str:
         return "[" + ", ".join(json.dumps(item) for item in items) + "]"
 
+    def more(settings: Mapping[str, object] | None) -> list[str]:
+        return [f"{name} = {json.dumps(value)}" for name, value in (settings or {}).items()]   # JSON's are TOML's
+
     lines = ["[github]", f"repos = {words(repos)}", "", "[service]", f"systems = {words(systems)}",
-             "poll_seconds = 5", "heartbeat_seconds = 30", "idle_minutes = 2", ""]
+             "poll_seconds = 5", "heartbeat_seconds = 30", "idle_minutes = 2", *more(service), ""]
     for system in systems:
-        lines += [f"[{system}]", f"fallback = {'true' if fallback else 'false'}"]
+        lines += [f"[{system}]", f"fallback = {'true' if fallback else 'false'}", *more(each)]
         lines += [f"max = {most}", ""] if most is not None and system != "windows" else [""]
     return "\n".join([*lines, "[test]", f'name = "{NAME}"', ""])
 
@@ -164,12 +169,14 @@ class Machine:
     serve run by the test. Its runners are named runshed-<host>-<its ID>-..."""
 
     def __init__(self, world: World, name: str, systems: Sequence[str], *, fallback: bool = False,
-                 most: int | None = None) -> None:
+                 most: int | None = None, service: Mapping[str, object] | None = None,
+                 each: Mapping[str, object] | None = None) -> None:
         self.world, self.name, self.systems = world, name, tuple(systems)
         self.home = world.folder / name
         self.home.mkdir(parents=True)
-        (self.home / "config.toml").write_text(config_toml([world.repo], systems, fallback=fallback, most=most),
-                                               encoding="utf-8")
+        (self.home / "config.toml").write_text(
+            config_toml([world.repo], systems, fallback=fallback, most=most, service=service, each=each),
+            encoding="utf-8")
         link(INSTALLED / APP_FOLDER, self.home / APP_FOLDER)
         for shared in SHARED:
             link(world.shared / shared, self.home / shared)
@@ -312,8 +319,11 @@ class World:
         return self.github.full_name
 
     def machine(self, name: str, systems: Sequence[str], *, fallback: bool = False,
-                most: int | None = None) -> Machine:
-        made = Machine(self, name, systems, fallback=fallback, most=most)
+                most: int | None = None, service: Mapping[str, object] | None = None,
+                each: Mapping[str, object] | None = None) -> Machine:
+        """A new machine for the scenario. service and each: more of its settings, in [service] and in every
+        system's own table (config_toml)."""
+        made = Machine(self, name, systems, fallback=fallback, most=most, service=service, each=each)
         self.machines.append(made)
         return made
 

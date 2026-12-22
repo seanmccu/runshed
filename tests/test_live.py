@@ -36,11 +36,41 @@ def test_a_machines_config_is_valid_and_gives_it_the_tests_names(tmp_path: Path)
     assert one.max(System.LINUX) == 1 and one.max(System.WINDOWS) == 1
 
 
+def test_a_machine_can_be_given_more_settings(tmp_path: Path) -> None:
+    config = tmp_path / "config.toml"
+    config.write_text(machines.config_toml(["me/x"], ["windows", "linux"], service={"job_timeout_minutes": 7},
+                                           each={"warm": 1}), encoding="utf-8")
+    settings = load_settings(config, tmp_path, platform="win32", environ={})
+    assert settings.job_timeout_minutes == 7 and settings.poll_seconds == 5
+    assert settings.warm(System.WINDOWS) == 1 and settings.warm(System.LINUX) == 1
+
+
 def test_the_workflows_label_and_the_templates_name_are_the_services() -> None:
     for system in System:
         assert github.label(system.value) == Names(machines.NAME).label(system)
     assert machines.TEMPLATE == Names(machines.NAME).linux_template
     assert "inputs.label" in github.WORKFLOW_TEXT and "\t" not in github.WORKFLOW_TEXT
+    assert "inputs.seconds" in github.WORKFLOW_TEXT   # what dispatch's seconds sets
+
+
+def test_a_run_github_has_only_just_started_is_read_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    answers: list[object] = [machines.Stop("gh api -X GET failed: gh: Not Found (HTTP 404)"), {"status": "queued"},
+                             machines.Stop("gh api -X GET failed: gh: Not Found (HTTP 404)"), {"jobs": [{"id": 1}]}]
+
+    def api(path: str) -> object:
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(github, "api", api)
+    monkeypatch.setattr(github.time, "sleep", lambda seconds: None)
+    repo = github.Repo("me/runshed-live-test-1")
+    assert repo.run(5) == {"status": "queued"} and repo.jobs(5) == [{"id": 1}]
+    monkeypatch.setattr(github.time, "monotonic", iter([0.0, 100.0]).__next__)   # still not there after a minute
+    answers.append(machines.Stop("gh api -X GET failed: gh: Not Found (HTTP 404)"))
+    with pytest.raises(machines.Stop, match="Not Found"):
+        repo.run(5)
 
 
 def test_each_run_gets_a_repo_name_of_its_own() -> None:

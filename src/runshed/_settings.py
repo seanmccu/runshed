@@ -178,6 +178,7 @@ class Settings:
     poll_seconds: int
     heartbeat_seconds: int
     job_timeout_minutes: int
+    queue_timeout_minutes: int
     idle_minutes: int
     windows: WindowsSettings
     linux: LinuxSettings
@@ -222,7 +223,7 @@ def tables(s: Settings) -> dict[str, Any]:
         "service": {"systems": [x.value for x in s.serve], "languages": list(s.languages),
                     "poll_seconds": s.poll_seconds,
                     "heartbeat_seconds": s.heartbeat_seconds, "job_timeout_minutes": s.job_timeout_minutes,
-                    "idle_minutes": s.idle_minutes},
+                    "queue_timeout_minutes": s.queue_timeout_minutes, "idle_minutes": s.idle_minutes},
         "runner": {"version": w.runner.version, "win_x64_sha256": w.runner.sha256,
                    "linux_x64_sha256": lx.runner.sha256, "osx_arm64_sha256": m.runner.sha256},
         "linux": {"max": lx.max, "fallback": lx.fallback, "warm": lx.warm, "memory_mb": lx.memory_mb, "cpus": lx.cpus,
@@ -374,6 +375,8 @@ def settings_from_values(values: Mapping[Key, object], defaults: Path = DEFAULTS
         poll_seconds=v.integer("service.poll_seconds", minimum=5, maximum=300),
         heartbeat_seconds=v.integer("service.heartbeat_seconds", minimum=30, maximum=600),
         job_timeout_minutes=v.integer("service.job_timeout_minutes", minimum=5, maximum=6 * 60),
+        # GitHub cancels a queued job after 24 hours: a longer limit would mean nothing
+        queue_timeout_minutes=v.integer("service.queue_timeout_minutes", minimum=1, maximum=24 * 60),
         idle_minutes=v.integer("service.idle_minutes", minimum=2, maximum=120),
         windows=windows,
         linux=linux,
