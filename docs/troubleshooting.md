@@ -186,6 +186,16 @@ failing gets no new VM for a while (`no new VM for ... s after ... failed in a r
 GitHub cancels a job that has waited 24 hours ([workflows.md](workflows.md#when-your-machine-is-off)). A job for a
 system that no computer serving the repo has waits too: `runshed status` on each says which systems it serves.
 
+**A run was cancelled before it started, and nobody cancelled it.** The service cancels a queued run that a newer
+push to the same pull request or branch replaced, or whose pull request has a merge conflict. Its log says which
+run and why: `run ... cancelled before it started: run ... is newer`, or `the PR has a merge conflict`. Push again, or
+re-run it on GitHub. To turn either off: [workflows.md](workflows.md#runs-cancelled-before-they-start).
+
+**"its App may not read pull requests" in the log.** The App was made before runshed asked for Pull requests:
+Read-only, so a queued run of a pull request with a merge conflict isn't cancelled. Everything else works. Add the
+permission and restart ([setup.md](setup.md#a-permission-a-newer-runshed-asks-for)), or set
+`cancel_conflicted_runs = false` under `[service]`.
+
 **"can't find this computer's public address".** No job starts until runshed knows the address to block
 ([isolation.md](isolation.md#your-public-address)): `1.1.1.1` and `checkip.amazonaws.com` didn't answer. Check this
 computer's internet connection.

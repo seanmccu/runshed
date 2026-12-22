@@ -1,7 +1,7 @@
 # Workflows
 
-How a repo's workflows send their jobs to your machines, what happens while your machines are off, the fallback to
-GitHub's runners and its pick job, and which secrets a served repo may have.
+How a repo's workflows send their jobs to your machines, what happens while your machines are off, which queued runs
+runshed cancels, the fallback to GitHub's runners and its pick job, and which secrets a served repo may have.
 
 ## Running a repo's jobs here
 
@@ -36,6 +36,39 @@ logs.
 A job waits in GitHub's queue until a machine serving its system takes it: another computer serving that system
 ([setup.md](setup.md#several-computers-per-system)), or yours when it's back. GitHub cancels a job that has waited 24
 hours. A job that had started on a machine that went off fails, and runs again when you re-run it.
+
+## Runs cancelled before they start
+
+When several people or agents push to one repo, many queued runs are pointless by the time a VM is free. The service
+cancels two kinds while they still wait for one of its runners, so the VM goes to a run whose result is wanted:
+
+- **A newer push replaced it.** A newer run of the same workflow is queued or running for the same pull request, or
+  for the same branch. Only for a pull request's runs, and a push's on any branch but the default one: each commit
+  on the default branch keeps its own result, and a scheduled or manually started run is never cancelled.
+  `cancel_obsolete_runs = false` under `[service]` runs every push.
+- **Its pull request has a merge conflict.** Another pull request was merged while the run waited, so this one has
+  to be pushed again anyway. `cancel_conflicted_runs = false` turns it off. It needs the App's Pull requests:
+  Read-only permission, which an App made by an older runshed lacks: the check is then skipped, with a line in the
+  log, until you add it ([setup.md](setup.md#a-permission-a-newer-runshed-asks-for)).
+
+The run shows as cancelled on GitHub, and the service's log says which run and why. It isn't run again: push again,
+or re-run it on GitHub. What to know:
+
+- **The whole run stops.** GitHub can't cancel a single job. So a run with one job still waiting and others already
+  running is cancelled as a whole, on GitHub's runners too.
+- **Only runs waiting for runshed.** A run whose queued jobs all wait for GitHub's runners is left alone.
+- **Any computer serving the repo** cancels such a run, for any system, when it has the check on.
+- **Not** a run whose jobs have all started, one whose pull request comes from a fork or was closed meanwhile, or
+  one replaced by a run that has already finished.
+
+For a run whose jobs have all started, a workflow can cancel its own older runs. runshed doesn't need it, and it
+works on GitHub's runners too:
+
+```yaml
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+```
 
 ## The fallback to GitHub's runners
 

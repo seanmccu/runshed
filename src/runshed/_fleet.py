@@ -18,8 +18,8 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any, Protocol
 
-from ._errors import RunshedError
-from ._github import ActiveJobs, GitHub, QueuedJob, RunnerInfo, served
+from ._errors import NoPermission, RunshedError
+from ._github import ActiveJobs, GitHub, QueuedJob, Run, RunnerInfo, served
 from ._runner import Check
 from ._settings import STALE_BEATS, STALE_DEFAULT, STRANDED_BEATS, Settings, System
 
@@ -29,6 +29,8 @@ REPOS_SECONDS = 300          # how often the App's repos (and whether each is pr
 REPOS_RETRY_SECONDS = 60     # after the list failed, when to try again
 BACKOFF_SECONDS = (60, 600)   # after a VM fails, no new one for 1 minute, doubling up to 10, until one works
 RUNNER_CHECK_SECONDS = (6 * 3600, 600)  # how often the runner's age is checked; after a failure, sooner
+# The start of the line the service logs, once, for an App that may not read pull requests (the live test looks for it)
+NO_PULLS = "may not read pull requests"
 
 
 class Backend(Protocol):
@@ -150,6 +152,7 @@ class Fleet:
         self._cancelled_runs: dict[tuple[str, int], tuple[float, int]] = {}
         # (repo, run): when it was dropped, which is cancelled for good and never re-run (_drop)
         self._dropped_runs: dict[tuple[str, int], float] = {}
+        self._no_pulls: set[str] = set()   # accounts whose App may not read pull requests: no conflict check there
         self._offline_since: dict[tuple[str, int], float] = {}   # (repo, runner): another computer's, seen offline
         self._runner_check = runner_check
         self._runner_next_check = 0.0
@@ -185,6 +188,7 @@ class Fleet:
             try:
                 jobs = self._github.active_jobs(repo)
                 # The checks that drop runs (_drop) go here, before anything counts the queued jobs
+                self._cancel_pointless(repo, jobs, now)
                 jobs = self._kept(repo, jobs)
                 wants += self._fill(repo, jobs, now)
                 self._move_stranded(repo, jobs.queued, now)
@@ -482,6 +486,97 @@ class Fleet:
     def _rerun_by_another(self, repo: str, run_id: int) -> None:
         del self._cancelled_runs[(repo, run_id)]
         self._log("info", f"{repo}: run {run_id} runs again: another computer re-ran it")
+
+    # ---- runs a newer push or a merge conflict made pointless ----
+
+    def _cancel_pointless(self, repo: str, jobs: ActiveJobs, now: float) -> None:
+        """Cancels for good (_drop) each run that waits for one of this service's runners and whose result nobody
+        wants any more: a newer push replaced it, or its pull request has a merge conflict, so it has to be pushed
+        again anyway. Such a run would hold a VM for its whole length while the runs that matter wait. GitHub cancels
+        only a whole run, so its jobs that already run stop with it, as with a workflow's own concurrency and
+        cancel-in-progress. Any computer serving the repo does this, for any system: nothing here depends on which
+        one would run the job, and two cancelling the same run is harmless. A run with no job queued for runshed is
+        never touched. Nothing that fails here keeps the repo's other jobs from a VM."""
+        check_obsolete, check_conflicted = self._settings.cancel_obsolete_runs, self._settings.cancel_conflicted_runs
+        if not (check_obsolete or check_conflicted) or not jobs.runs:
+            return
+        labels = {self._names.label(system) for system in System}
+        waiting = {j.run_id for j in jobs.queued if "self-hosted" in j.labels and labels.intersection(j.labels)}
+        runs = [run for run in jobs.runs if run.run_id in waiting]
+        if runs and check_obsolete:
+            runs = self._cancel_obsolete(repo, runs, jobs.runs, now)
+        if runs and check_conflicted:
+            self._cancel_conflicted(repo, runs, now)
+
+    def _cancel_obsolete(self, repo: str, waiting: list[Run], runs: Sequence[Run], now: float) -> list[Run]:
+        """Drops each waiting run that a newer run, queued or in progress, replaced: one of the same workflow, for
+        the same event and branch, with a higher run number and another commit. Returns the waiting runs it left.
+        Only for a pull request's runs, and a push's on any branch but the default one, where each commit keeps its
+        own result: never a scheduled or manually started run. A run for the same commit replaces nothing (one push
+        starts a run for each pull request from its branch), and the branch of a fork is another branch."""
+        default = self._github.default_branch(repo)
+
+        def group(run: Run) -> tuple[int, str, str, str] | None:
+            replaceable = run.event == "pull_request" or (
+                run.event == "push" and default is not None and run.head_branch != default)
+            if not replaceable or not run.workflow_id or not run.head_branch or not run.head_sha:
+                return None   # what GitHub didn't say: nothing is concluded from it
+            return run.workflow_id, run.event, run.head_repo, run.head_branch
+
+        left: list[Run] = []
+        for run in waiting:
+            mine = group(run)
+            newer = [other for other in runs if mine is not None and group(other) == mine
+                     and other.run_number > run.run_number and other.head_sha != run.head_sha]
+            if not newer or not self._drop_pointless(
+                    repo, run, run.head_branch, f"run {max(newer, key=lambda r: r.run_number).run_id} is newer", now):
+                left.append(run)
+        return left
+
+    def _cancel_conflicted(self, repo: str, waiting: list[Run], now: float) -> None:
+        """Drops each waiting run of a pull request that has a merge conflict (mergeable_state dirty): GitHub
+        starts no run for such a pull request, so this is a run queued before its base branch moved. One read for
+        each pull request, cached by its ETag. Anything but dirty leaves the run for the next tick: GitHub says
+        unknown while it works the answer out after the base branch moved. A run lists every open pull request from
+        its branch, and doesn't say which one started it: it goes only when each of them has a conflict. One with
+        none listed (a pull request from a fork, or one already closed) is left alone. An App made before runshed
+        asked for Pull requests may not read them: then this is skipped for its account, with one line in the log."""
+        owner = repo.split("/")[0].lower()
+        states: dict[int, str] = {}
+        for run in waiting:
+            key = (repo, run.run_id)
+            if (owner in self._no_pulls or run.event != "pull_request" or not run.pulls
+                    or key in self._dropped_runs or key in self._cancelled_runs):
+                continue
+            try:
+                for number in run.pulls:
+                    if number not in states:
+                        states[number] = self._github.mergeable_state(repo, number)
+                    if states[number] != "dirty":
+                        break
+                else:
+                    pulls = ", ".join(f"PR #{number}" for number in run.pulls)
+                    self._drop_pointless(repo, run, pulls, "the PR has a merge conflict", now)
+            except NoPermission:
+                self._no_pulls.add(owner)
+                self._once(f"pulls-{owner}", "warn",
+                           f"{repo}: its App {NO_PULLS}, so a queued run of a pull request with a merge conflict "
+                           "isn't cancelled: set Pull requests to Read-only in the App's settings, accept the new "
+                           "permission on its installation, then runshed restart (or set [service] "
+                           "cancel_conflicted_runs = false)")
+            except RunshedError as e:
+                self._once(f"pulls-{repo}-{run.run_id}-{e}", "error",
+                           f"{repo}: looking for a merge conflict for run {run.run_id}: {e}")
+
+    def _drop_pointless(self, repo: str, run: Run, what: str, why: str, now: float) -> bool:
+        """Drops a pointless run, and says which and why. A cancel that fails is logged once and tried again on the
+        next tick: until then the run counts as any other."""
+        text = f"{repo}: run {run.run_id} ({run.workflow or 'a workflow'}, {what}) cancelled before it started: {why}"
+        try:
+            return self._drop(repo, run.run_id, text, now)
+        except RunshedError as e:
+            self._once(f"pointless-{repo}-{run.run_id}-{e}", "error", f"{repo}: cancelling run {run.run_id}: {e}")
+            return False
 
     # ---- runs cancelled for good ----
 

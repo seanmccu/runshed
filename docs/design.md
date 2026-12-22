@@ -269,6 +269,45 @@ queued run for good, before it starts a VM for it (`Fleet._drop`):
 - **Two computers** may cancel the same run. GitHub answers the second with "already cancelled", which is fine.
 - **The whole run.** GitHub has no call that cancels one job, so a run's other jobs stop with it, as in the rescue.
 
+### Runs a newer push or a merge conflict made pointless
+
+Decided 2026-12-21 (#140). When several agents work on one repo, each pushes to its pull request often, and each
+merge into the default branch can leave the others with a conflict. Every push queues a run, and the oldest queued
+job gets the next VM ([Which job gets a free VM](#which-job-gets-a-free-vm)), so the runs most likely to be pointless
+ran first. A workflow's own `concurrency` can cancel its older runs, but each workflow of each served repo has to
+add it, and it does nothing about conflicts. So the service cancels two kinds of queued run
+(`Fleet._cancel_pointless`), each with a `[service]` switch that is on by default:
+
+- **Obsolete** (`cancel_obsolete_runs`): a newer run of the same workflow, for the same event and branch, is queued
+  or in progress. It reads only fields of the runs list the service already fetches, so it costs no call. Only
+  `pull_request` runs, and `push` runs on any branch but the default one, where each commit keeps its own result;
+  never `schedule` or `workflow_dispatch`. The default branch comes from the list of installed repos, read every 5
+  minutes: while it isn't known, no push is cancelled.
+- **Conflicted** (`cancel_conflicted_runs`): the run's pull request has `mergeable_state` `dirty`. GitHub reports a
+  conflict on the pull request, not on the run, so this needs Pull requests: Read-only and one read for each pull
+  request with a queued run, on each pass: cached by its ETag, so one that hasn't changed isn't counted. GitHub
+  starts no run for a pull request that already has a conflict, so this finds runs queued before the base branch
+  moved. Anything but `dirty` leaves the run for the next pass: GitHub says `unknown` while it works the answer out.
+- **As soon as it has a queued job,** also while its other jobs run, as `concurrency` with `cancel-in-progress`
+  does: the result isn't wanted either way, and the running jobs' VMs come free.
+- **Only a run waiting for this service's runners.** A run whose queued jobs all wait for GitHub's runners takes no
+  VM, and isn't runshed's to cancel. The live test's service, with labels of its own, and the installed one each
+  cancel only their own.
+- **Never on a guess.** One push starts a run for each pull request from its branch, with the same commit and a
+  higher run number: a run for the same commit replaces nothing. A fork's branch of the same name is another branch.
+  A run lists every open pull request from its branch without saying which one started it, so it's cancelled for a
+  conflict only when each of them has one. What GitHub leaves out of a run counts as not known.
+- **The permission is optional.** An App made before has no Pull requests permission, and GitHub refuses the read.
+  The conflict check is then off for that App's account, with one line in the log, until the permission is added
+  and the service restarted; `runshed test` warns, and doesn't fail. Everything else works as before.
+- **Nothing here blocks a job.** A pull request that can't be read, or a cancel that fails, is logged once, and the
+  repo's jobs get their VMs as before.
+
+Not covered: a run with no job left queued (a workflow's `concurrency` does that, which
+[workflows.md](workflows.md#runs-cancelled-before-they-start) suggests), a pull request closed or merged while its
+run waited (GitHub lists only a run's open pull requests, so it can't be told from a run with none), and a run made
+pointless by one that has already finished (only queued and in-progress runs are listed).
+
 ## Several computers serving one system
 
 Decided 2026-12-14 (#44): any number of computers may serve the same system, so their VMs add up and one can be off
