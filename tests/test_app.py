@@ -1048,6 +1048,62 @@ def test_test_reports_what_is_wrong(tmp_path: Path, pem: str) -> None:
     assert "--workflow needs [github] probe_repo: a private repo with the probe workflow" in texts(report, Level.FAIL)
 
 
+def test_test_only_warns_of_an_app_that_may_not_read_pull_requests(tmp_path: Path, pem: str) -> None:
+    """An App made before runshed asked for it serves as before: only the check for merge conflicts is skipped."""
+    _github.store(tmp_path, 5, pem)
+    had = {"administration": "write", "actions": "write", "actions_variables": "write", "metadata": "read"}
+
+    def tested(permissions: dict[str, str], **values: str) -> Report:
+        http = probe_http().on("GET", r"/app$", reply(200, {"slug": "x", "owner": {"login": "me"},
+                                                            "permissions": permissions}))
+        report = Report()
+        make(tmp_path, FakeRunner(), http, settings=make_settings(**values)).test(report)
+        return report
+
+    report = tested(had)
+    [warning] = [t for t in texts(report, Level.WARN) if "pull_requests" in t]
+    assert warning.startswith("App x has no pull_requests: read, so a queued run of a pull request with a merge "
+                              "conflict isn't cancelled: set Pull requests to Read-only in the App's settings")
+    assert not [t for t in texts(report, Level.FAIL) if "App x" in t]
+    off = tested(had, RUNSHED_SERVICE_CANCEL_CONFLICTED_RUNS="false")   # the check is off: nothing to say
+    assert not [t for t in texts(off) if "pull_requests" in t]
+    for has in ("read", "write"):
+        assert not [t for t in texts(tested(had | {"pull_requests": has})) if "pull_requests" in t]
+    assert not [t for t in texts(tested(had | {"pull_requests": "read"})) if "accepted" in t]   # none listed: no claim
+    without = tested({"administration": "write", "actions": "read", "metadata": "read", "pull_requests": "read"})
+    failed = [t for t in texts(without, Level.FAIL) if "App x" in t]   # every other permission still fails
+    assert len(failed) == 2 and "needs actions: write (it has read)" in failed[0]
+    assert "needs actions_variables: write (it has none)" in failed[1]
+
+
+def test_test_says_when_an_installation_hasnt_accepted_a_permission_the_app_has(tmp_path: Path, pem: str) -> None:
+    """A permission saved in the App's settings does nothing until its installation accepts it."""
+    _github.store(tmp_path, 5, pem)
+    asked = dict(_github.PERMISSIONS)
+
+    def tested(accepted: dict[str, str], **values: str) -> Report:
+        http = probe_http().on("GET", r"/app$", reply(200, {"slug": "x", "owner": {"login": "me"},
+                                                            "permissions": asked}))
+        http.on("GET", r"/app/installations$", reply(200, [{"id": 7, "account": {"login": "me"},
+                                                            "permissions": accepted}]))
+        report = Report()
+        make(tmp_path, FakeRunner(), http, settings=make_settings(**values)).test(report)
+        return report
+
+    old = {name: level for name, level in asked.items() if name != "pull_requests"}
+    report = tested(old)
+    [warning] = [t for t in texts(report, Level.WARN) if "pull_requests" in t]
+    assert warning.startswith("App x has pull_requests: read, but its installation hasn't accepted it (it has none): "
+                              "open https://github.com/apps/x/installations/new and accept the new permission, then "
+                              "runshed restart")
+    assert not [t for t in texts(report, Level.FAIL) if "App x" in t]
+    assert not [t for t in texts(tested(old, RUNSHED_SERVICE_CANCEL_CONFLICTED_RUNS="false")) if "pull_requests" in t]
+    for has in ("read", "write"):
+        assert not [t for t in texts(tested(old | {"pull_requests": has})) if "accepted" in t]
+    [failed] = [t for t in texts(tested(asked | {"actions": "read"}), Level.FAIL) if "App x" in t]
+    assert failed.startswith("App x has actions: write, but its installation hasn't accepted it (it has read)")
+
+
 def test_test_serves_every_private_repo_the_app_is_installed_on(tmp_path: Path, pem: str) -> None:
     _github.store(tmp_path, 5, pem)
     http = probe_http()

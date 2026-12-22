@@ -98,5 +98,6 @@ def github_http() -> FakeHttp:
     http.on("GET", r"/repos/[^/]+/[^/]+/actions/permissions$", reply(200, {"enabled": True, "allowed_actions": "all"}))
     http.on("GET", r"/app$", reply(200, {"slug": "runshed", "owner": {"login": "me", "type": "User"},
                                           "permissions": {
-        "administration": "write", "actions": "write", "actions_variables": "write", "metadata": "read"}}))
+        "administration": "write", "actions": "write", "actions_variables": "write", "metadata": "read",
+        "pull_requests": "read"}}))
     return http

@@ -582,7 +582,10 @@ class Runshed:
 
     def _test_apps(self, report: Report, github: GitHub) -> list[AppInfo]:
         """Each App stored here: that it signs in, its permissions, and one per account. Returns those that sign
-        in."""
+        in. An App made before runshed asked for Pull requests works without it, so that one missing is a warning,
+        and nothing at all with the check that needs it turned off ([service] cancel_conflicted_runs). A permission
+        added to an App later counts only once its installation has accepted it: until then GitHub refuses the
+        calls that need it, so each is checked on the installation too."""
         infos: list[AppInfo] = []
         for app in _github.stored(self.data_dir):
             try:
@@ -593,11 +596,32 @@ class Runshed:
                 continue
             infos.append(info)
             report.good(f"App {info.slug} of {info.owner}; pick its repos at {_github.install_url(info.slug)}")
+            try:
+                accepted = github.accepted(app)
+            except GitHubError:
+                accepted = None   # the installation's own problems are reported with the repos, below
             for name, level in _github.PERMISSIONS.items():
                 has = info.permissions.get(name)
-                if has != level and not (level == "read" and has == "write"):
+                if has == level or (level == "read" and has == "write"):
+                    got = level if accepted is None else accepted.get(name)
+                    if got == level or (level == "read" and got == "write"):
+                        continue
+                    waits = (f"App {info.slug} has {name}: {level}, but its installation hasn't accepted it (it has "
+                             f"{got or 'none'}): open {_github.install_url(info.slug)} and accept the new permission")
+                    if name != _github.PULLS_PERMISSION:
+                        report.bad(waits)
+                    elif self.settings.cancel_conflicted_runs:
+                        report.warn(f"{waits}, then runshed restart. Until then a queued run of a pull request "
+                                    "with a merge conflict isn't cancelled")
+                    continue
+                if name != _github.PULLS_PERMISSION:
                     report.bad(f"App {info.slug} needs {name}: {level} (it has {has or 'none'}); change it in the "
                                "App's settings, then accept the new permissions on its installation")
+                elif self.settings.cancel_conflicted_runs:
+                    report.warn(f"App {info.slug} has no {name}: {level}, so a queued run of a pull request with a "
+                                "merge conflict isn't cancelled: set Pull requests to Read-only in the App's "
+                                "settings, accept the new permission on its installation, then runshed restart (or "
+                                "set [service] cancel_conflicted_runs = false)")
         keys = {app.app_id: app.key_file for app in _github.stored(self.data_dir)}
         owners = Counter(i.owner.lower() for i in infos)
         for info in infos:

@@ -34,3 +34,7 @@ class NotRunning(RunshedError):
 
 class GitHubError(RunshedError):
     """GitHub refused a request or didn't answer."""
+
+
+class NoPermission(GitHubError):
+    """GitHub refused a request because the App's installation lacks the permission for it."""

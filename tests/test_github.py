@@ -8,7 +8,7 @@ import pytest
 from fakes import FakeHttp, github_http, reply
 
 from runshed import _github
-from runshed._errors import GitHubError, SettingsError
+from runshed._errors import GitHubError, NoPermission, SettingsError
 from runshed._github import GitHub
 
 
@@ -20,7 +20,8 @@ def gh(http: FakeHttp, app: _github.StoredApp, now: list[float] | None = None) -
 def test_manifest_asks_only_for_what_the_service_needs() -> None:
     m = _github.manifest("runshed", "http://127.0.0.1:1/created")
     assert m["default_permissions"] == {"administration": "write", "actions": "write",
-                                        "actions_variables": "write", "metadata": "read"}
+                                        "actions_variables": "write", "metadata": "read", "pull_requests": "read"}
+    assert _github.PULLS_PERMISSION in _github.PERMISSIONS and "Pull requests: Read-only" in _github.PERMISSIONS_TEXT
     assert m["public"] is False and m["default_events"] == [] and m["hook_attributes"]["active"] is False
 
 
@@ -220,6 +221,16 @@ def test_the_app_stored_first_stays_where_it_is(tmp_path: Path, pem: str) -> Non
     assert _github.stored(tmp_path) == [first, org]
 
 
+def test_accepted_is_what_the_apps_one_installation_may_do(app: _github.StoredApp) -> None:
+    def accepted(installations: object) -> dict[str, str] | None:
+        return gh(github_http().on("GET", r"/app/installations$", reply(200, installations)), app).accepted(app)
+
+    assert accepted([{"id": 7, "permissions": {"metadata": "read", "actions": "write"}}]) == {
+        "metadata": "read", "actions": "write"}
+    assert accepted([{"id": 7}]) is None   # GitHub listed none: nothing is claimed
+    assert accepted([]) is None and accepted([{"id": 7, "permissions": {}}, {"id": 8, "permissions": {}}]) is None
+
+
 def test_apps_dispatch_and_runs(app: _github.StoredApp) -> None:
     http = github_http()
     http.on("POST", r"/dispatches$", reply(200, {"workflow_run_id": 7, "run_url": "api", "html_url": "page"}))
@@ -283,3 +294,62 @@ def test_served_keeps_private_repos_narrowed_by_the_list() -> None:
     assert _github.served(installed, ("me/a", "me/open", "me/x")) == _github.Served(("me/A",), ("me/open",),
                                                                                    ("me/x",))
     assert _github.install_url("runshed") == "https://github.com/apps/runshed/installations/new"
+
+
+def test_each_listed_run_keeps_what_says_whether_a_newer_one_replaces_it(app: _github.StoredApp) -> None:
+    http = github_http()
+    http.on("GET", r"runs\?status=queued", reply(200, {"workflow_runs": [
+        {"id": 1, "workflow_id": 7, "run_number": 31, "event": "pull_request", "head_branch": "feature-x",
+         "head_sha": "abc", "name": "CI", "head_repository": {"full_name": "me/one"},
+         "pull_requests": [{"number": 45, "head": {"ref": "feature-x"}}, {"number": 46}, {"id": 9}, "x"]},
+        {"id": 2, "workflow_id": 7, "run_number": 32, "event": "push", "head_branch": None, "head_sha": None,
+         "head_repository": None, "pull_requests": None}]}))
+    http.on("GET", r"runs\?status=in_progress", reply(200, {"workflow_runs": [{"id": 2}, {"id": 3}]}))
+    http.on("GET", r"runs/[23]/jobs", reply(200, {"jobs": []}))
+    http.on("GET", r"runs/1/jobs", reply(200, {"jobs": [{"id": 10, "status": "queued", "labels": ["self-hosted"]}]}))
+    jobs = gh(http, app).active_jobs("me/one")
+    first, second, third = jobs.runs   # one that changed lists in between is there once, as it was listed last
+    assert first == _github.Run(1, 7, 31, "pull_request", "feature-x", "abc", "me/one", "CI", (45, 46))
+    assert second == _github.Run(2) and third == _github.Run(3)
+    assert {j.run_id for j in jobs.queued} == {1}   # which of the runs has a queued job
+
+
+def test_a_pull_requests_mergeable_state_is_read_and_cached_by_etag(app: _github.StoredApp) -> None:
+    answers = [reply(200, {"number": 45, "mergeable": None, "mergeable_state": "unknown"}, {"ETag": '"v1"'}),
+               reply(200, {"number": 45, "mergeable": False, "mergeable_state": "dirty"}, {"ETag": '"v2"'}),
+               reply(304), reply(200, {"number": 45, "mergeable": None})]
+    http = github_http().on("GET", r"/repos/me/one/pulls/45$", lambda *_: answers.pop(0))
+    client = gh(http, app)
+    assert [client.mergeable_state("me/one", 45) for _ in range(4)] == ["unknown", "dirty", "dirty", ""]
+    sent = [r[3].get("If-None-Match") for r in http.calls("GET", "/pulls/45$")]
+    assert sent == [None, '"v1"', '"v2"', '"v2"']
+
+
+def test_an_app_that_may_not_read_pull_requests_is_told_apart_from_other_errors(app: _github.StoredApp) -> None:
+    http = github_http().on("GET", r"/pulls/45$", reply(403, {"message": "Resource not accessible by integration"}))
+    with pytest.raises(NoPermission, match="HTTP 403") as refused:
+        gh(http, app).mergeable_state("me/one", 45)
+    assert "GitHub accepts" not in str(refused.value)
+    # GitHub names the permissions that would do in a header, which the error passes on
+    http.on("GET", r"/pulls/45$", reply(403, {"message": "Resource not accessible by integration"},
+                                        {"X-Accepted-GitHub-Permissions": "pull_requests=read"}))
+    with pytest.raises(NoPermission, match=r"integration.* \(GitHub accepts: pull_requests=read\)$"):
+        gh(http, app).mergeable_state("me/one", 45)
+    for answer in (reply(403, {"message": "API rate limit exceeded for installation ID 7."}),
+                   reply(404, {"message": "Not Found"}), reply(500)):
+        http.on("GET", r"/pulls/45$", answer)
+        with pytest.raises(GitHubError) as e:
+            gh(http, app).mergeable_state("me/one", 45)
+        assert not isinstance(e.value, NoPermission)
+
+
+def test_the_list_of_installed_repos_names_each_ones_default_branch(app: _github.StoredApp) -> None:
+    http = github_http().on("GET", r"/installation/repositories\?", reply(200, {"repositories": [
+        {"full_name": "me/one", "private": True, "default_branch": "main"},
+        {"full_name": "me/two", "private": True, "default_branch": "trunk"},
+        {"full_name": "me/three", "private": True}]}))
+    client = gh(http, app)
+    assert client.default_branch("me/one") is None   # not listed yet, and never a call of its own
+    client.installed_repos()
+    assert [client.default_branch(f"me/{name}") for name in ("one", "two", "three")] == ["main", "trunk", None]
+    assert not http.calls("GET", r"/repos/me/")

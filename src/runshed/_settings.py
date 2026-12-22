@@ -186,6 +186,8 @@ class Settings:
     languages: tuple[str, ...] = ()                       # [service] languages
     known: Mapping[str, tuple[str, ...]] = field(default_factory=dict)   # each [languages.<name>] table's sites
     names: Names = Names()                                # labels, repo variables and template: [test] name
+    cancel_obsolete_runs: bool = True     # a queued run a newer run of its workflow and branch replaced is cancelled
+    cancel_conflicted_runs: bool = True   # a queued run of a pull request with a merge conflict is cancelled
 
     def max(self, system: System) -> int:
         return {System.WINDOWS: self.windows.max, System.LINUX: self.linux.max, System.MACOS: self.macos.max}[system]
@@ -223,7 +225,9 @@ def tables(s: Settings) -> dict[str, Any]:
         "service": {"systems": [x.value for x in s.serve], "languages": list(s.languages),
                     "poll_seconds": s.poll_seconds,
                     "heartbeat_seconds": s.heartbeat_seconds, "job_timeout_minutes": s.job_timeout_minutes,
-                    "queue_timeout_minutes": s.queue_timeout_minutes, "idle_minutes": s.idle_minutes},
+                    "queue_timeout_minutes": s.queue_timeout_minutes, "idle_minutes": s.idle_minutes,
+                    "cancel_obsolete_runs": s.cancel_obsolete_runs,
+                    "cancel_conflicted_runs": s.cancel_conflicted_runs},
         "runner": {"version": w.runner.version, "win_x64_sha256": w.runner.sha256,
                    "linux_x64_sha256": lx.runner.sha256, "osx_arm64_sha256": m.runner.sha256},
         "linux": {"max": lx.max, "fallback": lx.fallback, "warm": lx.warm, "memory_mb": lx.memory_mb, "cpus": lx.cpus,
@@ -384,6 +388,8 @@ def settings_from_values(values: Mapping[Key, object], defaults: Path = DEFAULTS
         languages=languages,
         known=known,
         names=names,
+        cancel_obsolete_runs=v.boolean("service.cancel_obsolete_runs"),
+        cancel_conflicted_runs=v.boolean("service.cancel_conflicted_runs"),
     )
     v.unused(personal, config or _config.CONFIG_NAME)
     v.unused(frozenset(values) - personal, defaults)

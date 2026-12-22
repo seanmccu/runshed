@@ -4,7 +4,8 @@ One App per account: yours, and each organization whose repos it serves. Each Ap
 the account that owns it install it, and runshed refuses one installed anywhere else. Each App's ID and private
 key live in the home folder (github-app/), never in a repo or a VM. An App is installed on the repos to serve, and
 its permissions are only what the service needs: Administration (write) to make single-use runners, Actions (write)
-for queued jobs and the probe workflow, Variables (write) for the heartbeat.
+for queued jobs and the probe workflow, Variables (write) for the heartbeat, Pull requests (read) to see whether a
+queued run's pull request has a merge conflict.
 """
 
 from __future__ import annotations
@@ -24,7 +25,7 @@ from urllib.parse import quote
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 
-from ._errors import GitHubError, SettingsError
+from ._errors import GitHubError, NoPermission, SettingsError
 from ._http import Http, Response
 from ._keys import private_dir, write_private
 
@@ -32,9 +33,16 @@ API = "https://api.github.com"
 NEW_APP_URL = "https://github.com/settings/apps/new"
 APPS_URL = "https://github.com/settings/apps"
 REPOS_PAGE = 100   # repos per page of the installation's list
-PERMISSIONS = {"administration": "write", "actions": "write", "actions_variables": "write", "metadata": "read"}
+PERMISSIONS = {"administration": "write", "actions": "write", "actions_variables": "write", "metadata": "read",
+               "pull_requests": "read"}
 # The same, in the words of GitHub's form, for an App made by hand
-PERMISSIONS_TEXT = "Administration, Actions, Variables: Read and write; Metadata: Read-only"
+PERMISSIONS_TEXT = "Administration, Actions, Variables: Read and write; Metadata, Pull requests: Read-only"
+# Only the check for merge conflicts needs this one ([service] cancel_conflicted_runs): an App made before runshed
+# asked for it works without it, and that check is skipped
+PULLS_PERMISSION = "pull_requests"
+# What GitHub answers, with a 403, when the App's installation lacks the permission a call needs. A 403 can also be a
+# rate limit, which says so in other words
+_NO_PERMISSION = "resource not accessible by integration"
 _CODE = re.compile(r"[A-Za-z0-9_-]{1,200}")
 _HEADERS = {"Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"}
 
@@ -196,11 +204,27 @@ class QueuedJob:
 
 
 @dataclass(frozen=True)
+class Run:
+    """A queued or in-progress workflow run, as GitHub's list of runs gives it."""
+
+    run_id: int
+    workflow_id: int = 0
+    run_number: int = 0            # counts up with each run of its workflow
+    event: str = ""                # what started it: push, pull_request, schedule, workflow_dispatch, ...
+    head_branch: str = ""          # the branch it runs for: a pull request's own branch
+    head_sha: str = ""             # the commit it runs for: a newer push has another
+    head_repo: str = ""            # the repo that branch is in: a fork's, for a pull request from one
+    workflow: str = ""             # the workflow's name, for the log
+    pulls: tuple[int, ...] = ()    # the open pull requests from its branch, by number; none from a fork
+
+
+@dataclass(frozen=True)
 class ActiveJobs:
     """A repo's jobs in queued and in-progress runs."""
 
     queued: list[QueuedJob]
     running: frozenset[str] = frozenset()   # the runners running the in-progress jobs, by name
+    runs: tuple[Run, ...] = ()              # those runs; one with a queued job is the run_id of a job in queued
 
 
 @dataclass(frozen=True)
@@ -248,6 +272,7 @@ class GitHub:
         self._infos: dict[int, AppInfo] = {}
         self._tokens: dict[int, tuple[str, float]] = {}
         self._etags: dict[tuple[int, str], tuple[str, Any]] = {}
+        self._default_branches: dict[str, str] = {}   # each installed repo's, as installed_repos last listed them
 
     # ---- signing in ----
 
@@ -280,6 +305,16 @@ class GitHub:
         with self._lock:
             self._infos[app.app_id] = found
         return found
+
+    def accepted(self, app: StoredApp) -> dict[str, str] | None:
+        """The permissions the App's installation has: what a call as the App may do. An App's own permissions
+        (info) change when they're saved in its settings, but its installation keeps the old ones until the account
+        it's installed on accepts the new. None when the App isn't installed exactly once, or GitHub lists none."""
+        installs = self._as_app(app, "GET", "/app/installations")
+        if not isinstance(installs, list) or len(installs) != 1 or not isinstance(installs[0], dict):
+            return None
+        perms = installs[0].get("permissions")
+        return {str(k): str(v) for k, v in perms.items()} if isinstance(perms, dict) else None
 
     def apps(self) -> list[AppInfo]:
         """Each stored App as GitHub knows it. Raises GitHubError when one can't sign in."""
@@ -358,7 +393,12 @@ class GitHub:
         if answer.status in ok_statuses:
             return None
         if not answer.ok:
-            raise GitHubError(f"GitHub, {method} {path}: HTTP {answer.status} {answer.text[:300]}")
+            refused = answer.status == 403 and _NO_PERMISSION in answer.text.lower()
+            # GitHub names the permissions that would do in a header: said too, since the body doesn't
+            wants = {k.lower(): v for k, v in answer.headers.items()}.get("x-accepted-github-permissions")
+            raise (NoPermission if refused else GitHubError)(
+                f"GitHub, {method} {path}: HTTP {answer.status} {answer.text[:300]}"
+                + (f" (GitHub accepts: {wants})" if refused and wants else ""))
         data = answer.json()
         etag = {k.lower(): v for k, v in answer.headers.items()}.get("etag")
         if method == "GET" and etag:
@@ -390,8 +430,10 @@ class GitHub:
     def installed_repos(self) -> dict[str, bool]:
         """The repos the Apps are installed on, each through the App of its owner: each one's owner/name, and
         whether it's private. An archived repo is left out: it runs no jobs, and its variables can't be written.
-        Raises GitHubError when an App can't list them, so a repo is never dropped because of a failed call."""
+        Raises GitHubError when an App can't list them, so a repo is never dropped because of a failed call. The
+        list names each repo's default branch too, which default_branch then knows without a call of its own."""
         found: dict[str, bool] = {}
+        branches: dict[str, str] = {}
         for app, info in self._serving():
             page = 1
             while True:
@@ -405,19 +447,31 @@ class GitHub:
                     if (isinstance(name, str) and name.split("/")[0].lower() == info.owner.lower()
                             and not repo.get("archived")):
                         found[name] = bool(repo.get("private"))
+                        if isinstance(repo.get("default_branch"), str):
+                            branches[name] = repo["default_branch"]
                 if len(repos) < REPOS_PAGE:
                     break
                 page += 1
+        with self._lock:
+            self._default_branches = branches
         return found
 
+    def default_branch(self, repo: str) -> str | None:
+        """The repo's default branch as installed_repos last listed it, or None: not listed (yet). No call."""
+        with self._lock:
+            return self._default_branches.get(repo)
+
     def active_jobs(self, repo: str) -> ActiveJobs:
-        """The repo's queued jobs, and the runners running its jobs in progress. A run is in progress once its first
-        job (the pick job) has started, so queued jobs are looked for in queued and in-progress runs."""
+        """The repo's queued jobs, the runners running its jobs in progress, and the runs they belong to. A run is in
+        progress once its first job (the pick job) has started, so queued jobs are looked for in queued and
+        in-progress runs."""
         jobs: list[QueuedJob] = []
         running: set[str] = set()
+        found: dict[int, Run] = {}
         for status in ("queued", "in_progress"):
             runs = self.call("GET", f"/repos/{repo}/actions/runs?status={status}&per_page=50")
             for run in runs.get("workflow_runs", []) if isinstance(runs, dict) else []:
+                found[int(run["id"])] = _run(run)
                 path = f"/repos/{repo}/actions/runs/{int(run['id'])}/jobs?filter=latest&per_page=100"
                 listed = self.call("GET", path)
                 for job in listed.get("jobs", []) if isinstance(listed, dict) else []:
@@ -427,7 +481,17 @@ class GitHub:
                                               _timestamp(job.get("created_at"))))
                     elif job.get("status") == "in_progress" and job.get("runner_name"):
                         running.add(str(job["runner_name"]))
-        return ActiveJobs(jobs, frozenset(running))
+        return ActiveJobs(jobs, frozenset(running), tuple(found.values()))
+
+    def mergeable_state(self, repo: str, number: int) -> str:
+        """What GitHub says about merging a pull request: "dirty" when it has a merge conflict, "clean", "behind",
+        "blocked" and others when it has none, and "unknown" while GitHub works it out, which this read starts
+        (also "" when it gave none). Cached with its ETag, as every read: one whose pull request and base branch
+        haven't changed doesn't count against the rate limit. Raises NoPermission when the App may not read pull
+        requests."""
+        data = self.call("GET", f"/repos/{repo}/pulls/{number}")
+        state = data.get("mergeable_state") if isinstance(data, dict) else None
+        return state if isinstance(state, str) else ""
 
     def runners(self, repo: str) -> list[RunnerInfo]:
         data = self.call("GET", f"/repos/{repo}/actions/runners?per_page=100")
@@ -510,6 +574,24 @@ def seconds(job_or_step: dict[str, Any]) -> float:
     """How long a run's job or step took, from GitHub's started_at and completed_at; 0 when it has no times."""
     start, end = _timestamp(job_or_step.get("started_at")), _timestamp(job_or_step.get("completed_at"))
     return end - start if start and end >= start else 0.0
+
+
+def _run(run: Mapping[str, Any]) -> Run:
+    """A run from GitHub's list of runs. What GitHub left out stays empty, and then nothing is concluded from it."""
+    def number(key: str) -> int:
+        value = run.get(key)
+        return value if isinstance(value, int) else 0
+
+    def text(value: object) -> str:
+        return value if isinstance(value, str) else ""
+
+    head = run.get("head_repository")
+    pulls = run.get("pull_requests")
+    return Run(int(run["id"]), number("workflow_id"), number("run_number"), text(run.get("event")),
+               text(run.get("head_branch")), text(run.get("head_sha")),
+               text(head.get("full_name")) if isinstance(head, dict) else "", text(run.get("name")),
+               tuple(p["number"] for p in pulls if isinstance(p, dict) and isinstance(p.get("number"), int))
+               if isinstance(pulls, list) else ())
 
 
 def _timestamp(text: object) -> float:

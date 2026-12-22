@@ -80,7 +80,12 @@ too.
 
 ## The GitHub App
 
-It has Administration, Actions and Variables (write), and is installed only on the repos you pick. Its key stays in
+It has Administration, Actions and Variables (write) and Pull requests (read), and is installed only on the repos
+you pick. With Pull requests, its key can read a pull request's title, text, commits, changed files with their diffs,
+reviews and comments in those repos, and can write nothing to one. runshed reads only whether a pull request has a
+merge conflict (`[service] cancel_conflicted_runs`). That is little next to what the key already has: Administration
+covers a repo's settings, and Actions reads every run's logs and artifacts. An App made before runshed asked for Pull
+requests works without it ([setup.md](setup.md#a-permission-a-newer-runshed-asks-for)). Its key stays in
 the home folder (`~/.runshed`), one per machine, never in a VM or a repo. One App serves one account: it's private,
 so only the account that owns it can install it, and the service refuses an App installed on any other account (one
 made public could be), so it never serves a stranger's repos.
