@@ -1,46 +1,51 @@
 ---
 name: test-on-machines
-description: Test a change to runshed in real VMs with runshed test or runshed test --workflow, and put the result in the pull request. Use when a change touches how a VM is built, started or isolated, how jobs run, the service, or a pin the VMs get.
+description: Test a change to runshed in real VMs, with the live test or runshed test, and put the result in the pull request. Use when a change touches how a VM is built, started or isolated, how jobs run, the service, or a pin the VMs get.
 ---
 
 # Test on a real machine
 
 CI never starts a VM, and the tests use fakes. So a change to what happens in or around a VM is tested on the
-maintainer's machines. [Isolation](../../../docs/isolation.md) says what a VM must not reach, which is what `runshed test`
-checks. Run every command from the top of the repo.
+maintainer's machines. [Isolation](../../../docs/isolation.md) says what a VM must not reach. Run every command from the
+top of the repo.
 
 ## 1. Which test, on which system
 
 | The change | Where | Test |
 |---|---|---|
-| `_windows.py`, `_tools.py`, `payload/windows/`, a Windows tool's pin | Windows PC | `runshed test` |
-| `_linux.py`, `payload/linux/`, the Linux image, shellcheck, rustup or sbx | Windows PC, and a Linux computer when the change touches running on a Linux host (KVM, lingering, systemd) | `runshed test` |
-| `_macos.py`, `payload/macos/`, the macOS image, Tart or softnet | Mac | `runshed test` |
-| The Actions runner's pin, `_runner.py`, `_public.py`, `_listener.py`, a VM setting in the defaults | Each system that uses it | `runshed test` |
-| How jobs run: `_fleet.py`, `_github.py`, `_service.py`, `_app.py`'s `serve`, or how a payload starts the runner | Each system it affects, or one when the code is the same for all | `runshed test --workflow` |
-| `_power.py` | Mac | As the installed service, and the maintainer puts the Mac to sleep and wakes it: no test command does |
+| `_windows.py`, `_tools.py`, `payload/windows/`, a Windows tool's pin | Windows PC | the live test's `fresh-vm` and `probe`, and `runshed test` |
+| `_linux.py`, `payload/linux/`, the Linux image, shellcheck, rustup or sbx | Windows PC, and a Linux computer when the change touches running on a Linux host (KVM, lingering, systemd) | the live test's `fresh-vm` and `probe`, and `runshed test` |
+| `_macos.py`, `payload/macos/`, the macOS image, Tart or softnet | Mac | the live test's `fresh-vm` and `probe`, and `runshed test` |
+| The Actions runner's pin, `_runner.py`, `_public.py`, `_listener.py`, a VM setting in the defaults | Each system that uses it | the live test's `fresh-vm` and `probe`, and `runshed test` |
+| What languages jobs can set up: `[service] languages`, a `[languages.<name>]` table's sites | Each system it affects | the live test's `languages` |
+| How jobs run: `_fleet.py`, `_github.py`, `_app.py`'s `serve`, or how a payload starts the runner | Each system it affects, or one when the code is the same for all | the live test's scenarios that cover it |
+| The installed service itself: `_service.py`, `start`, `stop`, `restart`, `_power.py` | Each system it affects | As the installed service (below). For `_power.py`, the maintainer puts the Mac to sleep and wakes it: no test command does |
 | Docs, tests, CI, the pick workflow | None: CI is the test | |
 
-When a change matches several rows, do the most thorough test. `runshed test` never starts the Actions runner; only a job
-does, so a new runner version gets `--workflow` too.
+When a change matches several rows, do each test they name. A new feature, or a change to how the service or a VM
+behaves, also adds or changes a live test scenario: [live-test](../live-test/SKILL.md).
 
-A check that changes in `payload/<system>/probe.*` changes in `examples/runshed-probe.yml` too. `--workflow` runs the copy
-in the probe repo (`[github] probe_repo`), so that copy has to be updated first: ask the maintainer. The same goes for
-`examples/runshed-languages.yml`, which `--workflow` runs after the probe.
+A check that changes in `payload/<system>/probe.*` changes in `examples/runshed-probe.yml` too. The live test puts this
+checkout's copy into its own repo, so it tests the change as it is. `runshed test --workflow` runs the copy in the probe
+repo (`[github] probe_repo`), which has to be updated first: ask the maintainer. The same goes for
+`examples/runshed-languages.yml`.
 
 You can test only on the computer you run on. For the other systems, say in the pull request that they aren't tested, and
 which commands the maintainer has to run there.
 
 Windows Sandbox runs one at a time. `runshed test` starts its own, so it fails while a Windows job runs, while the service
 keeps one started (`[windows] warm = 1`), or while the maintainer has one open. Look at `runshed status` before each test.
+The live test waits until none is open.
 
 ## 2. Which way
 
-- **From the checkout, without touching the service:** `uv run runshed test`. It's enough when `runshed setup` would build
-  nothing new.
-- **As the installed service** (below): for `--workflow`, which tests the service that is running and not your checkout,
-  and when `setup` has something to build. It does when a pin, a file in `payload/windows/`, `payload/linux/build.sh`,
-  `payload/macos/build.sh` or `[macos] dns` changed.
+- **The live test** ([live-test](../live-test/SKILL.md)): this checkout's `serve`, in test homes beside the installed
+  service, through real jobs. Its machines build their own tools and Linux template, so it never touches the installed
+  service, also when `setup` has something to build. Use it for everything in its rows.
+- **`uv run runshed test`, from the checkout:** the isolation checks from the host's side, in the installed service's
+  home. It's enough when `runshed setup` would build nothing new. When it would, the live test's `probe` covers the
+  same checks from inside a job, and `runshed test` waits for the installed service to get the change.
+- **As the installed service** (below): only for the installed service itself, which the live test never starts.
 
 Never run `setup` from a checkout while the service runs: it **deletes the tools, template or base VM the installed version
 uses**.
@@ -73,7 +78,8 @@ If a step fails, still do step 6, and say what failed.
 
 ## 4. What goes in the pull request
 
-- The commit tested, the systems, and the way (from the checkout, or as the installed service).
+- The commit tested, the systems, and the way (the live test, `runshed test` from the checkout, or as the installed
+  service). For the live test, its report: [live-test](../live-test/SKILL.md#report-it).
 - The result of each system: its checks, and for `--workflow` that the probe passed.
 - What wasn't tested, and why.
 - What a user runs to apply the change.
