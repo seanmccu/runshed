@@ -30,6 +30,9 @@ that the installed service kept running and that nothing of its changed.
 - **`gh`, signed in** to the account the App is on, allowed to create repos (`gh auth status`).
 - **No Windows Sandbox open** for Windows: Windows Sandbox runs one at a time, so each scenario waits until none is,
   the installed service's included.
+- **On a Mac:** the maintainer signed in to its desktop, about 80 GB free for the first run, and two `sudo` commands from
+  them for the test's own softnet: the first run stops and prints them. Never ask for their password. What else differs
+  there is in [docs/testing.md](../../../docs/testing.md#the-live-test).
 - **Time:** a whole run takes about 15 to 18 minutes on a computer that serves Windows and Linux. Most scenarios take a
   minute or two.
 

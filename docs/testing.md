@@ -94,6 +94,8 @@ How it stays apart from the installed service:
   makes it, and never deletes it: at the end it prints the command that does.
 - **Stopped as `runshed stop` stops it:** through the stop file in its home, never the installed service's task. A
   machine that doesn't stop within 150 s is killed, and its scenario fails.
+- **Apple allows two macOS VMs at once on a Mac,** so there each scenario waits until none runs. A job the installed
+  service takes in the middle of `two-machines`, which needs both, can still make it fail: run it again.
 - **Windows Sandbox runs one at a time,** so on Windows each scenario waits until none is open, and no scenario has
   two machines that both serve Windows.
 
@@ -102,6 +104,20 @@ run ends, that the installed service's settings, App keys and definition and sbx
 the end it prints a report for the pull request. A scenario is a file in `tests/live/scenarios` whose docstring says
 what it checks. A new feature, or a change to how the service or a VM behaves, adds or changes one in the same pull
 request: [live-test](../.agents/skills/live-test/SKILL.md) has the steps, and how to run it.
+
+On a Mac:
+
+- **softnet needs `sudo` once.** The test has its own Tart, softnet and base VM, in `~/.runshed-live/shared`, and
+  softnet has to be owned by root. The first run downloads it, stops before it makes a repo, and prints the two `sudo`
+  commands to run in a terminal. A new softnet version needs them again.
+- **The first run builds the base VM:** about 27 GB to download, with 80 GB free. Later runs use it again, until its
+  image or build script changes.
+- **The VMs get the memory and CPUs the installed service's `config.toml` gives its own,** since a VM holds all its
+  memory and two may run at once.
+- **The run keeps the Mac awake** until it ends (`caffeinate`). You have to be signed in to its desktop, as for the
+  service, but the run itself can be started over SSH.
+- **What it leaves out:** `languages` doesn't check Rust, which the base VM lacks ([languages.md](languages.md)), and
+  `update` is a `SKIP` when the release it starts from pins another Tart, softnet or image.
 
 A whole run takes about 15 to 18 minutes on a computer that serves Windows and Linux, without `--paid`. Most
 scenarios take a minute or two, `quiet` about 4.5 (a job has to wait past the time after which runshed would move it),

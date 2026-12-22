@@ -15,7 +15,8 @@ import shutil
 import subprocess
 import sys
 import time
-from collections.abc import Iterator, Mapping, Sequence
+import tomllib
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -106,10 +107,11 @@ class Results:
 
 def config_toml(repos: Sequence[str], systems: Sequence[str], *, fallback: bool = False,
                 most: int | None = None, service: Mapping[str, object] | None = None,
-                each: Mapping[str, object] | None = None) -> str:
+                each: Mapping[str, object] | None = None, macos: Mapping[str, object] | None = None) -> str:
     """A machine's config.toml: only the run's repo, only the systems asked for, quick polls and heartbeats, and the
     test's name. most: VMs at once for Linux and macOS ([<system>] max; Windows Sandbox runs one anyway). service:
-    more [service] settings, by name; each: more settings for every system's own table."""
+    more [service] settings, by name; each: more settings for every system's own table; macos: for [macos] only, unless
+    each has them."""
     def words(items: Sequence[str]) -> str:
         return "[" + ", ".join(json.dumps(item) for item in items) + "]"
 
@@ -119,7 +121,8 @@ def config_toml(repos: Sequence[str], systems: Sequence[str], *, fallback: bool 
     lines = ["[github]", f"repos = {words(repos)}", "", "[service]", f"systems = {words(systems)}",
              "poll_seconds = 5", "heartbeat_seconds = 30", "idle_minutes = 2", *more(service), ""]
     for system in systems:
-        lines += [f"[{system}]", f"fallback = {'true' if fallback else 'false'}", *more(each)]
+        lines += [f"[{system}]", f"fallback = {'true' if fallback else 'false'}",
+                  *more({**(macos or {}), **(each or {})} if system == "macos" else each)]
         lines += [f"max = {most}", ""] if most is not None and system != "windows" else [""]
     return "\n".join([*lines, "[test]", f'name = "{NAME}"', ""])
 
@@ -175,7 +178,8 @@ class Machine:
         self.home = world.folder / name
         self.home.mkdir(parents=True)
         (self.home / "config.toml").write_text(
-            config_toml([world.repo], systems, fallback=fallback, most=most, service=service, each=each),
+            config_toml([world.repo], systems, fallback=fallback, most=most, service=service, each=each,
+                        macos=installed_vm_size()),
             encoding="utf-8")
         link(INSTALLED / APP_FOLDER, self.home / APP_FOLDER)
         for shared in SHARED:
@@ -388,6 +392,27 @@ def windows_sandboxes() -> list[str]:
     return GUID.findall(done.stdout)
 
 
+def installed_vm_size(home: Path = INSTALLED) -> dict[str, object]:
+    """The memory and CPUs the installed service's config.toml gives a macOS VM, which the test's VMs get too: a VM
+    holds all its memory, and the maintainer set what fits this Mac. Empty where it sets none (the defaults)."""
+    try:
+        macos = tomllib.loads((home / "config.toml").read_text(encoding="utf-8")).get("macos")
+    except (OSError, ValueError):
+        return {}
+    return {name: macos[name] for name in ("memory_mb", "cpus") if name in macos} if isinstance(macos, dict) else {}
+
+
+def macos_pins(runshed: Runshed) -> dict[str, object]:
+    """What a runshed's defaults pin for macOS that every machine of a run shares: Tart, softnet and the image."""
+    done = run_quietly([*runshed.command[:1], "-c", "import pathlib, runshed; print((pathlib.Path(runshed.__file__)"
+                        ".parent / 'defaults' / 'config.toml').read_text(encoding='utf-8'))"],
+                       env=os.environ | {"PYTHONIOENCODING": "utf-8"})
+    if done.returncode:
+        raise Stop(f"couldn't read the defaults of runshed {runshed.about}: {done.stderr.strip()[-400:]}")
+    macos = tomllib.loads(done.stdout)["macos"]
+    return {name: macos[name] for name in ("image", "tart", "softnet")}
+
+
 def tart_vms(shared: Path) -> list[str]:
     """The VMs in the test's Tart home (the machines' clones and the base VM)."""
     tart = next(iter(sorted((shared / "macos").glob("tart-*/tart.app/Contents/MacOS/tart"))), None)
@@ -439,18 +464,74 @@ class Host:
         return out
 
 
+def running_macos_vms(shared: Path) -> list[str]:
+    """The macOS VMs running now that Tart started: the installed service's, the test's, and yours."""
+    if sys.platform != "darwin":
+        return []
+    tart = next(iter(sorted(INSTALLED.glob("macos/tart-*/tart.app/Contents/MacOS/tart"))), None)
+    if tart is None:
+        return []
+    running: list[str] = []
+    for home in (INSTALLED / "tart", shared / "tart", Path.home() / ".tart"):
+        if home.is_dir():
+            done = run_quietly([str(tart), "list", "--source", "local", "--format", "json"],
+                               env=os.environ | {"TART_HOME": str(home)})
+            running += running_in(done.stdout)
+    return running
+
+
+def running_in(listed: str) -> list[str]:
+    """The names of the running VMs in what tart list --format json printed."""
+    try:
+        vms = json.loads(listed or "[]")
+    except ValueError:
+        return []
+    return [str(vm.get("Name", "")) for vm in vms if isinstance(vm, dict) and vm.get("Running")]
+
+
 def wait_for_windows_sandbox(timeout: float = 1800) -> None:
     """Windows Sandbox runs one at a time: waits until none is open (the installed service's, or yours)."""
+    _wait_for("Windows Sandbox", windows_sandboxes, timeout)
+
+
+def wait_for_macos_vms(shared: Path, timeout: float = 1800) -> None:
+    """Apple allows two macOS VMs at once on a Mac, and a scenario may need both: waits until none runs."""
+    _wait_for("a macOS VM", lambda: running_macos_vms(shared), timeout)
+
+
+def _wait_for(what: str, in_use: Callable[[], Sequence[str]], timeout: float) -> None:
     deadline = time.monotonic() + timeout
     said = False
-    while open_ := windows_sandboxes():
+    while open_ := in_use():
         if not said:
-            print(f"     waiting for Windows Sandbox: {len(open_)} open (the installed service's job, or yours)",
-                  flush=True)
+            print(f"     waiting for {what}: {len(open_)} open (the installed service's job, or yours)", flush=True)
             said = True
         if time.monotonic() > deadline:
-            raise Stop(f"Windows Sandbox stayed in use for {int(timeout)} s")
+            raise Stop(f"{what} stayed in use for {int(timeout)} s")
         time.sleep(10)
+
+
+def sudo_commands(said: str, home: Path, shared: Path) -> list[str]:
+    """The sudo commands in what setup printed for the softnet in home, a machine's, for the shared one instead: its
+    path there is a link in a folder the run deletes."""
+    return [line.strip().replace(str(home / "macos"), str(shared / "macos")) for line in said.splitlines()
+            if line.strip().startswith("sudo ")]
+
+
+def prepare_macos(world: World) -> None:
+    """Sets up what the run's macOS machines share before any scenario runs: Tart, softnet and the base VM. Stops the
+    run, saying what to do, when softnet needs the maintainer's password: only sudo can give it its rights, once for
+    each version of it."""
+    machine = world.machine("mac", ["macos"])
+    print("Setting up Tart and the base VM the test's machines share (the first time, or after a new image: about 27 "
+          "GB to download)", flush=True)
+    done = machine.runshed("setup", timeout=6 * 3600)
+    if done.returncode:
+        said = done.stdout + done.stderr
+        if commands := sudo_commands(said, machine.home, world.shared):
+            raise SystemExit("the test's softnet has to be owned by root to filter the VMs' network. Run these in a "
+                             "terminal (they ask for your password), then the test again:\n  " + "\n  ".join(commands))
+        raise SystemExit(f"runshed setup failed: {said.strip()[-800:]}")
 
 
 def leftovers(world: World, runners: Sequence[str]) -> Iterator[tuple[str, bool, str]]:
