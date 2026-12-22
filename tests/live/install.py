@@ -67,6 +67,18 @@ def source(what: str, resolve: Resolve = git_resolve) -> Source:
     return Source("git", commit, f"{what} at {commit[:12]}", needed(what[1:])[0] if tagged else None)
 
 
+# How old a package from PyPI must be, as pyproject.toml's exclude-newer has it for this checkout's
+OLD_ENOUGH = "14 days"
+
+
+def pip_install(uv: str, python: Path, spec: str) -> list[str]:
+    """The command that installs a runshed and what it needs: only packages that are OLD_ENOUGH, since they run beside
+    the App's key, but any runshed, whose release may be a day old. Without the project's settings, which would leave
+    that release out."""
+    return [uv, "--no-config", "pip", "install", "--quiet", "--python", str(python), "--exclude-newer", OLD_ENOUGH,
+            "--exclude-newer-package", "runshed=0 days", spec]
+
+
 def install(what: str, folder: Path, resolve: Resolve = git_resolve) -> Runshed:
     """Installs what --runshed names in a venv in folder, and checks that the venv imports it."""
     found = source(what, resolve)
@@ -82,9 +94,8 @@ def install(what: str, folder: Path, resolve: Resolve = git_resolve) -> Runshed:
             files.extractall(spec, filter="data")
     venv = folder / "venv"
     python = venv / ("Scripts/python.exe" if sys.platform == "win32" else "bin/python")
-    # Without the project's settings: its exclude-newer would leave out a release younger than 14 days
     for command in ([uv, "--no-config", "venv", "--quiet", "--python", sys.executable, str(venv)],
-                    [uv, "--no-config", "pip", "install", "--quiet", "--python", str(python), spec]):
+                    pip_install(uv, python, spec)):
         done = subprocess.run(command, cwd=folder, capture_output=True, encoding="utf-8", check=False)
         if done.returncode:
             raise SystemExit(f"couldn't install runshed {what}:\n{done.stdout}{done.stderr}")
