@@ -114,6 +114,16 @@ def test_the_sleep_scenario_reads_the_macs_last_wake_and_the_services_log() -> N
     assert f'"info", "{sleep.OFF}"' in source and f'"info", "{sleep.ON}"' in source
 
 
+def test_the_sleep_scenario_sees_a_job_handled_while_the_mac_slept() -> None:
+    cancelled = ('2026-12-22 14:58:43,894 WARNING me/x: run 7: job "job (1)" waited 2 minutes for a runshed-live-macos '
+                 "runner, and no runner took it: cancelled (queue_timeout_minutes is 2)")   # a real one, in a dark wake
+    started = "2026-12-22 14:58:43,894 INFO me/x: macos runner runshed-mac-ab12-macos-cd34 for a queued job"
+    log = (f"INFO me/x: macos runner before for a queued job\nINFO {sleep.OFF}\n{cancelled}\n{started}\n"
+           f"ERROR me/x: heartbeat: HTTP 500\nINFO {sleep.ON}\nINFO me/x: macos runner after for a queued job\n")
+    assert sleep.handled(sleep.between(log, sleep.OFF, sleep.ON) or "") == [cancelled, started]
+    assert sleep.handled("") == []
+
+
 def test_the_sleep_scenario_names_the_programs_that_keep_a_mac_from_sleeping() -> None:
     listed = """Assertion status system-wide:
    PreventUserIdleSystemSleep     1

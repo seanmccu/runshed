@@ -1,10 +1,11 @@
 """A Mac that goes to sleep: the service turns its heartbeat off first, and on again once it wakes, and a job that
-waited while the Mac slept gets its whole wait again.
+waited while the Mac slept gets its whole wait again. Meanwhile the service leaves jobs alone.
 
 One machine serves macOS with a limit of 2 minutes on a job's wait. A job is queued just after the service looked for
 jobs, and the Mac goes to sleep before it looks again. The Mac wakes 4 minutes later. The heartbeat in the repo is
 still 0, as the service left it, then fresh again. The job waited longer than the limit, but nearly all of it asleep:
-it isn't cancelled, and passes on the machine in its first attempt.
+it isn't cancelled, and passes on the machine in its first attempt. A sleeping Mac usually wakes for some seconds now
+and then (a dark wake), and the service runs then: it must neither cancel the job nor start its VM.
 
 It puts the whole computer to sleep, the installed service included, so it runs only with --sleep, and only on a Mac.
 Waking it needs root: run it from a terminal on the Mac, where sudo asks for the password when the scenario starts.
@@ -66,6 +67,11 @@ def between(log: str, start: str, end: str) -> str | None:
     _, found, rest = log.partition(start)
     part, ended, _ = rest.partition(end)
     return part if found and ended else None
+
+
+def handled(log: str) -> list[str]:
+    """The lines of a machine's log that say it started a job's VM, or cancelled a run."""
+    return [line for line in log.splitlines() if re.search(r" runner \S+ for a queued job$|\bcancelled\b", line)]
 
 
 def wait_until(ok: Callable[[], bool], timeout: float) -> bool:
@@ -141,6 +147,9 @@ def run(world: World, systems: Sequence[str], results: Results) -> None:
     results.check("the service heard the Mac go to sleep, turned the heartbeat off, and heard it wake",
                   asleep is not None and "heartbeat:" not in asleep,
                   "its log doesn't say so" if asleep is None else "writing the heartbeat failed")
+    did = handled(asleep or "")
+    results.check("while the Mac slept, the service started no VM and cancelled no run", asleep is not None and not did,
+                  "; ".join(did) or "its log doesn't say when it slept")
     results.check(f"the job waited longer than the {LIMIT} minutes a job may wait, most of it asleep",
                   woke - queued > LIMIT * 60, f"only {woke - queued:.0f} s")
     results.check("the heartbeat came back once the Mac was awake",

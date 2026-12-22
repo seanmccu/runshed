@@ -122,7 +122,7 @@ On a Mac:
 
 `sleep` runs only with `--sleep`, on a Mac, and needs you there. It puts the whole Mac to sleep for 4 minutes, the
 installed service included, and checks that the service turned its heartbeat off first and on again after the wake,
-and that a job's time in the queue counts from the wake. Scheduling the wake needs root, so run it from a terminal on
+that it left jobs alone in between, and that a job's time in the queue counts from the wake. Scheduling the wake needs root, so run it from a terminal on
 the Mac itself, where `sudo` asks for your password, and not over SSH or a remote desktop, which the sleep cuts off.
 Quit programs that keep the Mac awake first, a remote desktop's server included: with one running, the Mac may only
 turn its display off and keep going, and the scenario is a `SKIP` that names them:
