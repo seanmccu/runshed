@@ -12,6 +12,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent / "live"))
 
 import github  # noqa: E402 (tests/live's modules import each other by name)
+import install  # noqa: E402
 import machines  # noqa: E402
 from scenarios import every  # noqa: E402
 
@@ -101,3 +102,29 @@ def test_the_host_check_names_what_changed() -> None:
     changed = before.changes(after)
     assert str(machines.INSTALLED / "github-app/1/key.pem") in changed
     assert "the installed service's definition" in changed and "sbx template b:2" in changed
+
+
+def commits(**known: str) -> install.Resolve:
+    return lambda name: known.get(name)
+
+
+def test_runshed_picks_a_release_a_wheel_or_a_git_ref(tmp_path: Path) -> None:
+    release = install.source("0.4.0", commits())
+    assert (release.kind, release.spec, release.release) == ("release", "runshed==0.4.0", (0, 4, 0))
+    assert release.about == "0.4.0 from PyPI"
+    wheel = tmp_path / "runshed-0.5.0-py3-none-any.whl"
+    wheel.write_bytes(b"")
+    found = install.source(str(wheel), commits())
+    assert (found.kind, found.spec, found.release) == ("wheel", str(wheel.resolve()), None)
+    branch = install.source("feature/live-test", commits(**{"feature/live-test": "a" * 40}))
+    assert (branch.kind, branch.spec, branch.release, branch.about) == (
+        "git", "a" * 40, None, "feature/live-test at aaaaaaaaaaaa")
+    tag = install.source("v0.4.0", commits(**{"v0.4.0": "b" * 40}))
+    assert (tag.kind, tag.release) == ("git", (0, 4, 0))   # a release's tag is that release: needs compare it
+
+
+def test_runshed_refuses_what_it_cant_find(tmp_path: Path) -> None:
+    with pytest.raises(SystemExit, match="no such wheel"):
+        install.source(str(tmp_path / "gone.whl"), commits())
+    with pytest.raises(SystemExit, match="is no release, wheel, branch, tag or commit"):
+        install.source("no-such-branch", commits())

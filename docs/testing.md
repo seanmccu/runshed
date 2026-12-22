@@ -60,6 +60,10 @@ uv run python tests/live run                   # every scenario, on each system 
 uv run python tests/live run --only fresh-vm   # one scenario (repeat it for more), --system linux for one system
 ```
 
+It tests this checkout's runshed, or with `--runshed` another one: a release from PyPI (`--runshed 0.5.0`), a branch,
+tag or commit of this repo, or a wheel, each installed in a venv of its own that the run deletes. A scenario says the
+oldest runshed it needs, and with an older one it's a `SKIP` that names it.
+
 How it stays apart from the installed service:
 
 - **A machine is a home folder.** Each scenario makes its own, in the test's folder (`~/.runshed-live`). Each runs
