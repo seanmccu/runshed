@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import os
 import subprocess
+import threading
+import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -17,6 +19,8 @@ from ._errors import CommandFailed, NotRunning
 # The service runs under pythonw, which has no console: on Windows each console program it starts (wsb, powershell)
 # would open a window of its own, every few seconds, and take the focus. run captures their output, so they need none.
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+STOP_POLL_SECONDS = 1   # how often a program run with stop checks it
+KILLED_WAIT_SECONDS = 10   # how long the output of a program ended through stop is waited for
 
 
 @dataclass(frozen=True)
@@ -34,9 +38,10 @@ class Completed:
 class Runner(Protocol):
     def run(self, args: Sequence[str], *, input: str | None = None, check: bool = True,
             timeout: float | None = None, env: Mapping[str, str] | None = None,
-            cwd: Path | None = None) -> Completed:
+            cwd: Path | None = None, stop: threading.Event | None = None) -> Completed:
         """Runs a program and returns its output. With check, a non-zero exit raises CommandFailed.
-        cwd: the folder it runs in (sbx wants a kit as a relative path)."""
+        cwd: the folder it runs in (sbx wants a kit as a relative path). stop: once it's set, the program is ended,
+        and its exit code is what that gave it."""
         ...
 
     def interactive(self, args: Sequence[str]) -> int:
@@ -49,19 +54,23 @@ class SubprocessRunner:
 
     def run(self, args: Sequence[str], *, input: str | None = None, check: bool = True,
             timeout: float | None = None, env: Mapping[str, str] | None = None,
-            cwd: Path | None = None) -> Completed:
+            cwd: Path | None = None, stop: threading.Event | None = None) -> Completed:
         merged = None if env is None else {**os.environ, **env}
         # Bytes both ways: in text mode Windows would turn each \n of the input into \r\n, which breaks a script
         # copied into Linux (sbx exec -i). Output is decoded as UTF-8 with \r\n read as \n.
+        data = None if input is None else input.encode("utf-8")
         try:
-            proc = subprocess.run(list(args), input=None if input is None else input.encode("utf-8"),
-                                  capture_output=True, timeout=timeout, env=merged, cwd=cwd, check=False,
-                                  creationflags=NO_WINDOW)
+            if stop is None:
+                proc = subprocess.run(list(args), input=data, capture_output=True, timeout=timeout, env=merged,
+                                      cwd=cwd, check=False, creationflags=NO_WINDOW)
+                code, out, err = proc.returncode, proc.stdout, proc.stderr
+            else:
+                code, out, err = _run_until(list(args), data, timeout, merged, cwd, stop)
         except FileNotFoundError as e:
             raise NotRunning(f"{args[0]} is not installed or not on PATH") from e
         except subprocess.TimeoutExpired as e:
             raise CommandFailed(args, -1, f"timed out after {timeout:g} s") from e
-        done = Completed(tuple(args), proc.returncode, _text(proc.stdout), _text(proc.stderr))
+        done = Completed(tuple(args), code, _text(out), _text(err))
         if check and not done.ok:
             raise CommandFailed(args, done.returncode, done.stderr or done.stdout)
         return done
@@ -71,6 +80,32 @@ class SubprocessRunner:
             return subprocess.call(list(args))
         except FileNotFoundError as e:
             raise NotRunning(f"{args[0]} is not installed or not on PATH") from e
+
+
+def _run_until(args: list[str], data: bytes | None, timeout: float | None, env: Mapping[str, str] | None,
+               cwd: Path | None, stop: threading.Event) -> tuple[int, bytes, bytes]:
+    """subprocess.run, but the program is ended once stop is set: its exit code, stdout and stderr."""
+    end = None if timeout is None else time.monotonic() + timeout
+    with subprocess.Popen(args, stdin=None if data is None else subprocess.PIPE, stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE, env=env, cwd=cwd, creationflags=NO_WINDOW) as proc:
+        sending = data
+        while True:
+            wait = STOP_POLL_SECONDS if end is None else max(0.0, min(STOP_POLL_SECONDS, end - time.monotonic()))
+            try:
+                out, err = proc.communicate(sending, timeout=wait)
+                return proc.returncode, out, err
+            except subprocess.TimeoutExpired:
+                sending = None   # sent: communicate refuses input a second time
+            over = end is not None and time.monotonic() >= end
+            if stop.is_set() or over:
+                proc.kill()
+                try:
+                    out, err = proc.communicate(timeout=KILLED_WAIT_SECONDS)
+                except subprocess.TimeoutExpired:   # a program it started still holds its output
+                    out, err = b"", b""
+                if over:
+                    raise subprocess.TimeoutExpired(args, timeout or 0, out, err)
+                return proc.returncode, out, err
 
 
 def _text(data: bytes | None) -> str:

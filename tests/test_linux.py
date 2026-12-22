@@ -2,8 +2,9 @@ from __future__ import annotations
 
 import json
 import socket
+import threading
 import time
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 import pytest
@@ -237,6 +238,35 @@ def test_run_refuses_an_odd_jit_config_and_reports_a_timeout() -> None:
     with pytest.raises(RunshedError, match="ran over 10 minutes"):
         SbxLinux(fake, LINUX).run("x", "abc", 600)
     assert SbxLinux(FakeRunner().on(["sbx", "exec"], done("", 3)), LINUX).run("x", "abc", 600) == 3
+
+
+def test_deleting_a_sandbox_ends_its_runner_when_sbx_doesnt() -> None:
+    # sbx 0.55.0 doesn't always end an attached sbx exec when its sandbox is deleted: it then runs until it's ended
+    attached = threading.Event()
+    ended: list[bool] = []
+
+    class Hangs(FakeRunner):
+        def run(self, args: Sequence[str], *, input: str | None = None, check: bool = True,
+                timeout: float | None = None, env: Mapping[str, str] | None = None, cwd: Path | None = None,
+                stop: threading.Event | None = None) -> Completed:
+            if tuple(args[:2]) != ("sbx", "exec"):
+                return super().run(args, input=input, check=check, timeout=timeout, env=env, cwd=cwd, stop=stop)
+            self.calls.append(tuple(args))
+            attached.set()
+            ended.append(stop is not None and stop.wait(5))
+            return done("", 1)
+
+    fake = Hangs()
+    linux = SbxLinux(fake, LINUX)
+    codes: list[int] = []
+    thread = threading.Thread(target=lambda: codes.append(linux.run("runshed-pc-linux-abc", "abc", 600)))
+    thread.start()
+    assert attached.wait(5)
+    linux.destroy("runshed-pc-linux-abc")
+    thread.join(10)
+    assert ended == [True] and codes == [1]
+    assert fake.calls[-1] == ("sbx", "rm", "-f", "runshed-pc-linux-abc")
+    linux.destroy("runshed-pc-linux-abc")   # again, with nothing attached: only sbx rm
 
 
 def listener() -> HostListener:

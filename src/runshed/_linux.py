@@ -14,6 +14,7 @@ sandbox on the computer, an agent's too. Since the policy holds outside the VM, 
 as on GitHub's runners. A secret set for every sandbox would reach jobs, so Linux jobs don't run while one exists.
 
 sbx stops a sandbox once nothing is attached to it, so the runner runs attached (sbx exec) until its job is done.
+Deleting the sandbox should end that sbx exec, but sbx doesn't always (0.55.0): destroy ends it itself.
 
 The host is the Windows PC or a Linux computer. On Linux, sbx needs KVM and you in the kvm group, and the service
 runs without anyone signed in (lingering); LinuxHost checks those, and setup asks sudo for what's missing. In a
@@ -29,6 +30,7 @@ import json
 import os
 import platform as platform_module
 import re
+import threading
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
@@ -147,9 +149,11 @@ class SbxLinux:
         self._public = public
         self._listener = listener   # probe's second port on this computer, which an allowed name leads to
         self._sleep = sleep
+        self._attached: dict[str, threading.Event] = {}   # each sandbox's runner, ended when it's set (destroy)
 
-    def _sbx(self, *args: str, timeout: float = 120, check: bool = True, input: str | None = None) -> Completed:
-        return self._runner.run(["sbx", *args], timeout=timeout, check=check, input=input)
+    def _sbx(self, *args: str, timeout: float = 120, check: bool = True, input: str | None = None,
+             stop: threading.Event | None = None) -> Completed:
+        return self._runner.run(["sbx", *args], timeout=timeout, check=check, input=input, stop=stop)
 
     @property
     def template(self) -> str:
@@ -276,10 +280,15 @@ class SbxLinux:
     def run(self, handle: str, jit_config: str, timeout: float) -> int:
         if not _JIT.fullmatch(jit_config):
             raise RunshedError("the runner's JIT config has characters it shouldn't")
+        ended = self._attached[handle] = threading.Event()
         try:
-            done = self._sbx("exec", handle, RUNNER, "--jitconfig", jit_config, check=False, timeout=timeout)
+            done = self._sbx("exec", handle, RUNNER, "--jitconfig", jit_config, check=False, timeout=timeout,
+                             stop=ended)
         except CommandFailed as e:  # the timeout
             raise RunshedError(f"sandbox {handle}: the job ran over {timeout / 60:g} minutes") from e
+        finally:
+            if self._attached.get(handle) is ended:
+                del self._attached[handle]
         return done.returncode
 
     def probe(self, handle: str, timeout: float, port: int, public: Sequence[str] = (),
@@ -335,7 +344,12 @@ class SbxLinux:
         return True, f"its languages' {len(sites)} sites are allowed ([service] languages)"
 
     def destroy(self, handle: str) -> None:
+        """Deletes the sandbox, then ends its runner's sbx exec: sbx should end it, but doesn't always (0.55.0), and
+        run would then wait for the job's timeout, keeping the runner registered and the VM's place taken."""
         self._sbx("rm", "-f", handle, check=False, timeout=300)
+        ended = self._attached.get(handle)
+        if ended is not None:
+            ended.set()
 
 
 def host_setup(host: LinuxHost, report: Report, *, elevate: bool = False) -> bool:

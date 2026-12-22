@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import threading
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -62,7 +63,8 @@ class FakeRunner:
         return self
 
     def run(self, args: Sequence[str], *, input: str | None = None, check: bool = True, timeout: float | None = None,
-            env: Mapping[str, str] | None = None, cwd: Path | None = None) -> Completed:
+            env: Mapping[str, str] | None = None, cwd: Path | None = None,
+            stop: threading.Event | None = None) -> Completed:
         self.calls.append(tuple(args))
         result: Completed = done()
         for prefix, script in self.rules:
