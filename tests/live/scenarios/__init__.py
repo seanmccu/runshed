@@ -10,7 +10,7 @@ import pkgutil
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
-from machines import NAME, ROOT, Results, World
+from machines import NAME, ROOT, Results, Runshed, World
 
 # The oldest runshed with [test] name, which keeps the test's machines apart from the installed service
 NAMES = "after 0.4.0"
@@ -22,6 +22,15 @@ class Scenario:
     run: Callable[[World, Sequence[str], Results], None]
     needs: str = NAMES   # the oldest runshed it runs on, such as "0.4.0", or "after 0.4.0"
     paid: bool = False   # sends a job to GitHub's runners, which costs Actions minutes: runs only with --paid
+    # Why it can't run with a runshed, asked before the run makes anything (its repo); None when it can
+    skip: Callable[[Runshed], str | None] | None = None
+
+    def why_not(self, runshed: Runshed, *, paid: bool) -> str | None:
+        """Why it doesn't run with this runshed, or None when it does: too old a runshed, or paid minutes without
+        --paid."""
+        return runshed.lacks(self.needs) or (
+            "it spends paid Actions minutes on GitHub's runners: --paid runs it" if self.paid and not paid else None
+        ) or (self.skip(runshed) if self.skip else None)
 
 
 @dataclass(frozen=True)
