@@ -213,16 +213,23 @@ def _is_on(runner: Runner, system: System) -> bool:
     return out == "1"
 
 
-def features_off(runner: Runner, systems: Sequence[System], report: Report) -> list[System]:
+def features_off(runner: Runner, systems: Sequence[System], report: Report,
+                 failed: Callable[[Sequence[System], RunshedError], None]) -> list[System]:
     """The systems among these whose Windows feature is off. Each is checked before any is turned on, so that
-    turn_on asks once and there is one reboot."""
+    turn_on asks once and there is one reboot. A system whose check fails (Windows didn't answer in time) goes to
+    failed, which raises or goes on with the others."""
     needed = [s for s in FEATURES if s in systems]
     if not needed:
         return []
     report.section("Windows features")
     off = []
     for system in needed:
-        if _is_on(runner, system):
+        try:
+            on = _is_on(runner, system)
+        except RunshedError as e:
+            failed([system], e)
+            continue
+        if on:
             report.good(f"{_capital(FEATURES[system][1])} is on")
         else:
             off.append(system)

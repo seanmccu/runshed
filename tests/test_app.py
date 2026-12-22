@@ -22,7 +22,7 @@ from test_tools import pinned, zipped
 
 from runshed import _github, _macos, _pin, _repos, _service, _windows
 from runshed._app import ID_FILE, STATE_SECONDS, Runshed, computer_id, host_name
-from runshed._errors import GitHubError, RunshedError, SettingsError
+from runshed._errors import CommandFailed, GitHubError, RunshedError, SettingsError
 from runshed._fleet import runner_prefix
 from runshed._http import Response
 from runshed._linux import template_tag
@@ -249,6 +249,23 @@ def test_setup_turns_on_only_the_windows_feature_that_is_off(tmp_path: Path, san
     assert make(tmp_path, runner, settings=BOTH).setup(report, elevate=True) is True
     assert enabled(runner) == turned_on
     assert len(texts(report, Level.OK)) == 1   # the one that's on
+
+
+def test_setup_keep_going_reports_a_feature_check_that_fails_and_sets_up_the_others(tmp_path: Path) -> None:
+    def timed_out(args: Sequence[str]) -> Completed:
+        raise CommandFailed(args, -1, "timed out after 60 s")
+    settings, http = with_tools(tmp_path)
+    settings = replace(settings, serve=BOTH.serve)
+    runner = windows_runner().on(["powershell.exe"], timed_out)
+    report = Report()
+    assert make(tmp_path, runner, http, settings).setup(report, keep_going=True) is False
+    failed = texts(report, Level.FAIL)
+    assert len(failed) == 1 and failed[0].startswith("linux jobs can't run here yet, so they wait: ")
+    assert "timed out after 60 s" in failed[0] and not [c for c in runner.calls if c[0] == "sbx"]
+    assert "Windows Sandbox is on" in texts(report, Level.OK)
+    assert "Tools for the sandboxes" in texts(report)   # Windows jobs are set up all the same
+    with pytest.raises(CommandFailed, match="timed out"):   # setup itself stops, and says why
+        make(tmp_path, runner, http, settings).setup(Report())
 
 
 def test_setup_with_both_windows_features_on_goes_on_to_the_systems(tmp_path: Path) -> None:

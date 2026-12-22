@@ -160,15 +160,22 @@ class Runshed:
             raise RunshedError("this computer serves no system: runshed runs Windows and Linux jobs on Windows, "
                                  "macOS jobs on a Mac, Linux jobs on an x64 Linux computer")
         skip: list[System] = []
-        if self._platform == "win32" and (off := _windows.features_off(self._runner, self.settings.serve, report)):
-            try:
-                _windows.turn_on(self._runner, off, report, elevate=elevate)
-                return True
-            except RunshedError as e:
-                if not keep_going:
-                    raise
-                report.bad(f"{' and '.join(off)} jobs can't run here yet, so they {self._meanwhile(*off)}: {e}")
-                skip = off
+
+        def failed(systems: Sequence[System], error: RunshedError) -> None:
+            if not keep_going:
+                raise error
+            report.bad(f"{' and '.join(systems)} jobs can't run here yet, so they {self._meanwhile(*systems)}: "
+                       f"{error}")
+            skip.extend(systems)
+
+        if self._platform == "win32":
+            off = _windows.features_off(self._runner, self.settings.serve, report, failed)
+            if off:
+                try:
+                    _windows.turn_on(self._runner, off, report, elevate=elevate)
+                    return True
+                except RunshedError as e:
+                    failed(off, e)
         steps: list[tuple[System, Callable[[Report, bool], bool]]] = [
             (System.WINDOWS, lambda report, elevate: _windows.setup(
                 self._runner, self._http, self.data_dir, self.settings.windows, report)),
@@ -182,9 +189,7 @@ class Runshed:
                 if step(report, elevate):
                     return True
             except RunshedError as e:
-                if not keep_going:
-                    raise
-                report.bad(f"{system} jobs can't run here yet, so they {self._meanwhile(system)}: {e}")
+                failed([system], e)
         return False
 
     # ---- the GitHub App ----
