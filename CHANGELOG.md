@@ -7,6 +7,7 @@
   - `runshed repo add` prints a plain `runs-on` for a system whose fallback is off, and `repo check` takes it as right ([#137](https://github.com/seanmccu/runshed/pull/137))
   - The README has setup steps to paste for Windows, Linux and macOS ([#130](https://github.com/seanmccu/runshed/pull/130))
   - `runshed init` turns on the Windows Hypervisor Platform for Linux jobs too, with the same prompt and restart as Windows Sandbox ([#136](https://github.com/seanmccu/runshed/pull/136))
+  - A new setting, `[service] queue_timeout_minutes`, cancels a run whose job has waited longer for a runner, where the fallback is off ([#154](https://github.com/seanmccu/runshed/pull/154))
 - Bugfixes
   - The probe workflow's Linux job no longer reports the public address reached when nothing answers ([#145](https://github.com/seanmccu/runshed/pull/145))
   - A Linux VM deleted while its runner waits for a job no longer leaves the runner registered, or its place taken, until the job's timeout ([#148](https://github.com/seanmccu/runshed/pull/148))
