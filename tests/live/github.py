@@ -1,0 +1,147 @@
+"""The run's repo on GitHub, through gh as you are signed in to it: made new and private for each run, given the
+test's workflow, and never deleted by the run. The machines reach it through the GitHub App, as any served repo."""
+
+from __future__ import annotations
+
+import base64
+import json
+import random
+import string
+import subprocess
+import time
+from datetime import datetime
+from typing import Any
+
+from machines import NAME, Stop
+
+PREFIX = "runshed-live-test-"
+WORKFLOW = "live.yml"
+# The test's workflow: count jobs (a JSON list, one job each), each on a runner with the label given, which says
+# whether the VM is fresh (no marker in its home folder) and then leaves one, for a later job in the same VM to find
+WORKFLOW_TEXT = """\
+name: live
+run-name: ${{ inputs.tag }}
+on:
+  workflow_dispatch:
+    inputs:
+      label:
+        description: the runners' label
+        required: true
+      tag:
+        description: what the live test finds the run by
+        required: true
+      count:
+        description: the jobs, as a JSON list
+        default: "[1]"
+permissions:
+  contents: read
+jobs:
+  job:
+    strategy:
+      matrix:
+        n: ${{ fromJSON(inputs.count) }}
+    runs-on: ${{ fromJSON(format('["self-hosted","{0}"]', inputs.label)) }}
+    timeout-minutes: 20
+    steps:
+      - name: fresh
+        shell: bash
+        run: |
+          if [ -e "$HOME/runshed-live-marker" ]; then echo "used before"; exit 1; fi
+          echo "${{ matrix.n }}" > "$HOME/runshed-live-marker"
+          echo "fresh VM"
+"""
+
+
+def label(system: str) -> str:
+    return f"runshed-{NAME}-{system}"
+
+
+def gh(*args: str, input: str | None = None, timeout: float = 120) -> str:
+    done = subprocess.run(["gh", *args], capture_output=True, encoding="utf-8", errors="replace", input=input,
+                          timeout=timeout, check=False)
+    if done.returncode:
+        raise Stop(f"gh {' '.join(args[:3])} failed: {(done.stderr or done.stdout).strip()[:400]}")
+    return done.stdout
+
+
+def api(path: str, method: str = "GET", body: dict[str, Any] | None = None) -> Any:
+    args = ["api", "-X", method, "-H", "Accept: application/vnd.github+json", path]
+    out = gh(*args, "--input", "-", input=json.dumps(body)) if body is not None else gh(*args)
+    return json.loads(out) if out.strip() else None
+
+
+def repo_name(now: datetime | None = None, letters: str | None = None) -> str:
+    """runshed-live-test-<date>-<time>-<4 letters>: new for each run."""
+    when = (now or datetime.now()).strftime("%Y%m%d-%H%M")
+    return PREFIX + when + "-" + (letters or "".join(random.choices(string.ascii_lowercase, k=4)))
+
+
+class Repo:
+    def __init__(self, full_name: str, branch: str = "main") -> None:
+        self.full_name, self.branch = full_name, branch
+        self.started: list[int] = []   # the runs started, to cancel any still going after a scenario
+
+    @staticmethod
+    def make() -> Repo:
+        """A new private repo under the account gh is signed in to, with the test's workflow. Its name is printed
+        before it's made."""
+        owner = api("/user")["login"]
+        repo = Repo(f"{owner}/{repo_name()}")
+        print(f"The run's repo: {repo.full_name} (new, private; the run never deletes it)", flush=True)
+        gh("repo", "create", repo.full_name, "--private", "--description",
+           "runshed's live test: a run's throwaway repo (tests/live in seanmccu/runshed)")
+        if not api(f"/repos/{repo.full_name}").get("private"):
+            raise SystemExit(f"{repo.full_name} isn't private: stopped before any job")
+        content = base64.b64encode(WORKFLOW_TEXT.encode()).decode()
+        api(f"/repos/{repo.full_name}/contents/.github/workflows/{WORKFLOW}", "PUT",
+            {"message": "The live test's workflow", "content": content})
+        repo.branch = str(api(f"/repos/{repo.full_name}").get("default_branch") or "main")
+        return repo
+
+    def dispatch(self, system: str, count: int = 1) -> int:
+        """Starts the workflow with count jobs for system's test runners; returns its run's ID."""
+        tag = f"{system}-{''.join(random.choices(string.ascii_lowercase + string.digits, k=8))}"
+        inputs = {"label": label(system), "tag": tag, "count": json.dumps(list(range(1, count + 1)))}
+        deadline = time.monotonic() + 120
+        while True:   # a workflow just added can't be started for a few seconds
+            try:
+                api(f"/repos/{self.full_name}/actions/workflows/{WORKFLOW}/dispatches", "POST",
+                    {"ref": self.branch, "inputs": inputs})
+                break
+            except Stop:
+                if time.monotonic() > deadline:
+                    raise
+                time.sleep(5)
+        while time.monotonic() < deadline + 120:
+            runs = api(f"/repos/{self.full_name}/actions/runs?event=workflow_dispatch&per_page=50")
+            found = [r["id"] for r in runs.get("workflow_runs", []) if r.get("display_title") == tag]
+            if found:
+                self.started.append(int(found[0]))
+                return int(found[0])
+            time.sleep(3)
+        raise Stop(f"GitHub didn't show the run {tag}")
+
+    def run(self, run_id: int) -> dict[str, Any]:
+        return dict(api(f"/repos/{self.full_name}/actions/runs/{run_id}"))
+
+    def jobs(self, run_id: int) -> list[dict[str, Any]]:
+        return list(api(f"/repos/{self.full_name}/actions/runs/{run_id}/jobs?per_page=100").get("jobs", []))
+
+    def wait(self, run_id: int, timeout: float = 1800) -> dict[str, Any]:
+        """The run once it's completed, or as it is after timeout seconds."""
+        deadline = time.monotonic() + timeout
+        while True:
+            run = self.run(run_id)
+            if run.get("status") == "completed" or time.monotonic() > deadline:
+                return run
+            time.sleep(10)
+
+    def cancel_started(self) -> None:
+        """Cancels every run started that hasn't completed, so none waits for a machine that's gone."""
+        for run_id in self.started:
+            if self.run(run_id).get("status") != "completed":
+                api(f"/repos/{self.full_name}/actions/runs/{run_id}/cancel", "POST")
+        self.started.clear()
+
+    def runners(self) -> list[str]:
+        return [str(r.get("name", "")) for r in api(f"/repos/{self.full_name}/actions/runners").get("runners", [])]

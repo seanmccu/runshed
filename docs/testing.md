@@ -47,3 +47,32 @@ system, and how to test as the installed service.
 The checks a VM runs are in `src/runshed/payload/<system>/probe.*`, and the same checks in a job are in
 `examples/runshed-probe.yml`: a change to one goes into the other. `--workflow` runs the copy in the probe repo
 (`[github] probe_repo`), and `examples/runshed-languages.yml` after it.
+
+## The live test
+
+`tests/live` tests runshed through real jobs in real VMs, scenario by scenario, on the computer it runs on: beside
+the installed service, which keeps serving its own jobs. An agent runs it from start to end, with no steps by hand.
+pytest doesn't run it, and CI doesn't either. Only its own parts that need no VM are in `tests/test_live.py`.
+
+```sh
+uv run python tests/live list                  # each scenario, and what it checks
+uv run python tests/live run                   # every scenario, on each system this computer serves
+uv run python tests/live run --only fresh-vm   # one scenario (repeat it for more), --system linux for one system
+```
+
+How it stays apart from the installed service:
+
+- **A machine is a home folder.** Each scenario makes its own, in the test's folder (`~/.runshed-live`). Each runs
+  `runshed serve` as a process of the test's, and serves only the run's repo. The test never runs `start`, `stop`,
+  `restart`, `init` or `app` there: those act on the installed service or its App.
+- **Names of its own.** A setting only the test writes gives its machines their own runner labels
+  (`runshed-live-<system>`), repo variables and Linux template, so neither service takes the other's jobs.
+- **The installed service's App,** whose key each machine reads in place through a link, never copied.
+- **A new private repo for each run,** under the account `gh` is signed in to. The run prints its name before it
+  makes it, and never deletes it: at the end it prints the command that does.
+- **Windows Sandbox runs one at a time,** so on Windows each scenario waits until none is open.
+
+After every scenario it checks that no VM is left, that no runner of its machines is left in the repo, and once the
+run ends, that the installed service's settings, App keys and definition and sbx's other templates didn't change. At
+the end it prints a report for the pull request. A scenario is a file in `tests/live/scenarios` whose docstring says
+what it checks.

@@ -32,6 +32,8 @@ src/runshed/                       its code: cli.py is the command line; the Pyt
   payload/<system>/probe.*         runshed test's checks of a fresh VM
 tests/                             pytest, with fakes for programs and HTTP (fakes.py)
 tests/check_repo.py                the rules in AGENTS.md a script can check; --fix writes .claude/skills/
+tests/live/                        the live test: real jobs in real VMs, beside the installed service
+tests/live/scenarios/              its scenarios, one in each file, whose docstring says what it checks
 examples/using-pick.yml            how a repo's workflow uses the pick job
 examples/runshed-probe.yml         the probe workflow, for runshed test --workflow: the probe's checks in a real job
 examples/runshed-languages.yml     the languages workflow: a job per language, for runshed test --workflow
