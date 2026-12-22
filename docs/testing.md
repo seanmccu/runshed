@@ -67,8 +67,14 @@ oldest runshed it needs, and with an older one it's a `SKIP` that names it.
 
 The `update` scenario starts a machine on the newest release on PyPI, then updates it in place to the runshed under
 test. It's a `SKIP` until a release has the test's names (0.4.0 doesn't): until then, `LIVE_UPDATE_FROM` names
-the runshed to start from, as `--runshed` names one, such as an older commit of this repo. A scenario that sends a job
-to GitHub's runners spends paid Actions minutes, and runs only with `--paid`.
+the runshed to start from, as `--runshed` names one, such as an older commit of this repo.
+
+A scenario that sends a job to GitHub's runners spends paid Actions minutes, and runs only with `--paid`. `overflow`
+is one: it puts this checkout's `pick.yml` into the run's repo, with the test's variable names and labels in place of
+runshed's, and a workflow that calls it and runs one short job where the pick job says. It queues four jobs for a
+machine with one VM and `overflow_after = 1`, and checks that a workflow started then runs on GitHub's runner, and one
+started after the machine caught up on the machine. It runs on one system (Linux where the computer serves it) and
+costs about 3 minutes of GitHub's `ubuntu-slim` runner: two pick jobs, and the job that overflows.
 
 How it stays apart from the installed service:
 
@@ -91,7 +97,8 @@ the end it prints a report for the pull request. A scenario is a file in `tests/
 what it checks. A new feature, or a change to how the service or a VM behaves, adds or changes one in the same pull
 request: [live-test](../.agents/skills/live-test/SKILL.md) has the steps, and how to run it.
 
-A whole run takes about 15 to 18 minutes on a computer that serves Windows and Linux. Most scenarios take a minute or
-two, `quiet` about 4.5 (a job has to wait past the time after which runshed would move it) and `languages` about 6.5
-(a fresh VM installs Java, .NET and Rust). So while working on a change, run the scenario that covers it, on one
+A whole run takes about 15 to 18 minutes on a computer that serves Windows and Linux, without `--paid`. Most
+scenarios take a minute or two, `quiet` about 4.5 (a job has to wait past the time after which runshed would move it)
+and `languages` about 6.5 (a fresh VM installs Java, .NET and Rust). With `--paid`, `overflow` adds four jobs that each
+hold the one VM for 45 seconds, one after another. So while working on a change, run the scenario that covers it, on one
 system, and the whole run before the last pull request of a change or a release.

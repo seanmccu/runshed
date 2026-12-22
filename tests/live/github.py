@@ -65,6 +65,11 @@ def label(system: str) -> str:
     return f"runshed-{NAME}-{system}"
 
 
+def variable(system: str, what: str) -> str:
+    """The repo variable a test machine writes for system: RUNSHED_LIVE_<SYSTEM>_<what>, such as SEEN or WAITING."""
+    return f"RUNSHED_{NAME.upper()}_{system.upper()}_{what}"
+
+
 def gh(*args: str, input: str | None = None, timeout: float = 120) -> str:
     done = subprocess.run(["gh", *args], capture_output=True, encoding="utf-8", errors="replace", input=input,
                           timeout=timeout, check=False)
@@ -111,6 +116,17 @@ class Repo:
         api(f"/repos/{self.full_name}/contents/{path}", "PUT",
             {"message": f"The live test's {path}", "content": base64.b64encode(text.encode()).decode(),
              "branch": self.branch})
+
+    def variable(self, name: str) -> str | None:
+        """The repo's Actions variable by that name, or None when it has none (or GitHub didn't answer)."""
+        done = subprocess.run(["gh", "api", f"/repos/{self.full_name}/actions/variables/{name}"],
+                              capture_output=True, encoding="utf-8", errors="replace", timeout=120, check=False)
+        if done.returncode:
+            return None
+        try:
+            return str(json.loads(done.stdout)["value"])
+        except (ValueError, KeyError, TypeError):
+            return None
 
     def start(self, workflow: str, inputs: dict[str, str]) -> int:
         """Starts a workflow and returns its run's ID: GitHub says which run (return_run_details), so no other run

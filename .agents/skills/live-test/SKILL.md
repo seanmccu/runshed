@@ -48,6 +48,8 @@ When to run what:
 - **While working on a change:** the scenario that covers it, on one system.
 - **Before its pull request:** each scenario the change could affect, on each system this computer serves.
 - **Before the last pull request of a feature branch, and before a release:** every scenario.
+- **`--paid`** adds the scenarios that send a job to GitHub's runners, which costs Actions minutes: `list` marks them
+  `paid`. Run it for a change to the fallback, the pick job or overflow, and before a release.
 
 While a run uses the checkout, don't run `uv sync` or `uv run` in it: they can reinstall the package each machine's
 `serve` runs from. Use `.venv`'s Python, or a second worktree.
@@ -94,6 +96,11 @@ pull request.
   `world.github` starts jobs (`dispatch`, with `seconds` for jobs that keep their VM busy), waits for them (`wait`)
   and lists them (`jobs`). `results.check(what, ok, why)` records a check, and `raise Skip(why)` skips the scenario
   where this computer can't run it.
+- **The pick job,** for a paid scenario: `put_pick(world.github)` puts this checkout's `pick.yml` into the run's
+  repo, with the test's variable names and labels, and a workflow that calls it and runs one short job on the runner
+  it picked. `world.github.start(PICK_CALLER, {"system": system})` starts it, and `picked_job` says where its job ran.
+  `world.github.variable(name)` reads a repo variable, such as `github.variable(system, "WAITING")`. Keep the paid
+  minutes few: one system, and GitHub's cheapest runner. `overflow.py` shows it.
 - **Never** run `start`, `stop`, `restart`, `init` or `app` with a test machine's home (the harness refuses), and never
   touch `~/.runshed` or the installed service's labels.
 - **Show that it fails** with the code it tests broken: put that bug into `src/` in the working tree, run the scenario,
