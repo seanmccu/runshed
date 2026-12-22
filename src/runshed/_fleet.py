@@ -186,7 +186,7 @@ class Fleet:
         for system, why in self.ready.items():
             if why:
                 self._once(f"ready-{system}-{why}", "warn", f"{system} jobs can't run here: {why}")
-        if self.stopping:
+        if self.stopping or self.sleeping:   # asleep: a dark wake, which ends again within seconds (asleep)
             return
         self._list_repos(now)
         self._write_repo_settings()
@@ -687,7 +687,10 @@ class Fleet:
 
     def asleep(self) -> None:
         """The computer is about to sleep: its heartbeat goes to 0, so with the fallback on, the pick workflow sends
-        new jobs to GitHub's runners until it wakes."""
+        new jobs to GitHub's runners until it wakes. Until woke, a tick starts no VM and cancels no run: a sleeping
+        Mac wakes for some seconds now and then (a dark wake) and doesn't say so, and this service runs then. It
+        would count the time asleep as a job's wait (_cancel_expired), or start a job's VM just before the Mac sleeps
+        again."""
         self.sleeping = True
         self._log("info", "going to sleep: heartbeat off")
         self._heartbeat(self._clock(), "0")

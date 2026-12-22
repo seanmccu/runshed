@@ -755,6 +755,21 @@ def test_a_jobs_wait_counts_from_when_the_service_started_or_the_computer_woke()
     assert h.github.calls == [("cancel", "me/one", 10)] and h.said('job "test" waited 87 minutes')   # in all
 
 
+def test_a_tick_while_a_mac_sleeps_cancels_no_run_and_starts_no_vm() -> None:
+    h = expiring()
+    h.fleet.tick()
+    h.fleet.asleep()
+    written = len(h.github.variables)
+    h.github.jobs["me/one"] = [waiting(n=1)]
+    for _ in range(2):   # a dark wake: the service runs for some seconds, and nobody says the Mac woke
+        h.now[0] += 144
+        h.fleet.tick()
+    assert h.github.calls == [] and h.github.made == [] and len(h.github.variables) == written
+    h.fleet.woke()
+    h.fleet.tick()
+    assert h.github.calls == [] and len(h.github.made) == 1   # it waited past the limit, but asleep: it gets its VM
+
+
 def test_by_default_a_job_is_left_to_githubs_24_hours() -> None:
     h = Harness()
     h.github.seen = {("me/one", "RUNSHED_WINDOWS_FALLBACK"): "false"}

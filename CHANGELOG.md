@@ -17,6 +17,7 @@
   - A Linux VM deleted while its runner waits for a job no longer leaves the runner registered, or its place taken, until the job's timeout ([#148](https://github.com/seanmccu/runshed/pull/148))
   - `runshed test --workflow` no longer reports Python as failed on Windows: the languages workflow sets it up with uv there ([#161](https://github.com/seanmccu/runshed/pull/161))
   - `runshed repo add` links to the examples for a matrix, which an install from PyPI doesn't have ([#170](https://github.com/seanmccu/runshed/pull/170))
+  - A sleeping Mac leaves jobs alone until it wakes, also when macOS wakes it for some seconds ([#173](https://github.com/seanmccu/runshed/pull/173))
 
 ## 0.4.0 - 2026-12-17
 

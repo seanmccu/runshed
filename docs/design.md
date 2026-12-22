@@ -193,6 +193,12 @@ setting, off by default ([below](#off-by-default)); the rest of this section is 
   cut or a sleep, and jobs then wait.
 - **A Mac going to sleep** (ci-runners 0.3.0) sets its heartbeat to 0 first, from macOS's sleep notice, so new jobs go
   to GitHub's runners at once. While a job runs, it keeps the Mac from idling to sleep; a closed lid still sleeps it.
+- **While the Mac sleeps, the service leaves jobs alone** (2026-12-22, #134). A sleeping Mac wakes for some seconds
+  now and then (a dark wake), and macOS doesn't tell programs. The service runs in those seconds: in the live test it
+  counted the time asleep as a job's wait and cancelled the job. It would also have started a VM just before the Mac
+  slept again. So from macOS's sleep notice to its wake notice, a pass starts no VM and cancels no run. A Mac that was
+  told to sleep but keeps running with its display off, because a program asks it to, takes no jobs either until
+  it's awake: its heartbeat is off too.
 - **A job already queued** for a machine that then went quiet would wait up to 24 hours, when GitHub fails it.
   From ci-runners 0.3.0, any machine's service moves such a job: after 5 minutes, it cancels the job's run and re-runs all of
   it, and the pick job sends it to GitHub's runner. All of it, because "re-run failed jobs" would reuse the pick
