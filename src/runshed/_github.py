@@ -216,6 +216,7 @@ class Run:
     head_repo: str = ""            # the repo that branch is in: a fork's, for a pull request from one
     workflow: str = ""             # the workflow's name, for the log
     pulls: tuple[int, ...] = ()    # the open pull requests from its branch, by number; none from a fork
+    attempt: int = 0               # 1, and one more each time someone, or the stranded rescue, runs it again
 
 
 @dataclass(frozen=True)
@@ -591,7 +592,7 @@ def _run(run: Mapping[str, Any]) -> Run:
                text(run.get("head_branch")), text(run.get("head_sha")),
                text(head.get("full_name")) if isinstance(head, dict) else "", text(run.get("name")),
                tuple(p["number"] for p in pulls if isinstance(p, dict) and isinstance(p.get("number"), int))
-               if isinstance(pulls, list) else ())
+               if isinstance(pulls, list) else (), number("run_attempt"))
 
 
 def _timestamp(text: object) -> float:

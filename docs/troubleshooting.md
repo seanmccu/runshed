@@ -190,9 +190,10 @@ and more jobs than that waited for a free VM: raise it, or take it out for no ov
 ([workflows.md](workflows.md#when-your-machine-is-too-far-behind)).
 
 **Jobs keep waiting for a busy computer though `overflow_after` is set.** Overflow needs that system's
-`fallback = true`, a `runshed restart` after the change, and in each workflow a pick job pinned to a commit that has
-overflow ([workflows.md](workflows.md#when-your-machine-is-too-far-behind)). It decides only for new runs: a job that
-is already queued stays. And the count is the jobs waiting for a free VM, not those running.
+`fallback = true` (`runshed test` warns when it's off), a `runshed restart` after the change, and in each workflow a
+pick job pinned to a commit that has overflow ([workflows.md](workflows.md#when-your-machine-is-too-far-behind)). It
+decides only for new runs: a job that is already queued stays. And the count is the jobs waiting for a free VM, not
+those running.
 
 **Jobs wait and never start.** A system's jobs wait for its computer while that is off, unless its `fallback` is on.
 GitHub cancels a job that has waited 24 hours ([workflows.md](workflows.md#when-your-machine-is-off)). A job for a
@@ -208,7 +209,8 @@ can't run jobs there (the reason is in the line, and in `runshed status`). Re-ru
 **A run was cancelled before it started, and nobody cancelled it.** The service cancels a queued run that a newer
 push to the same pull request or branch replaced, or whose pull request has a merge conflict. Its log says which
 run and why: `run ... cancelled before it started: run ... is newer`, or `the PR has a merge conflict`. Push again, or
-re-run it on GitHub. To turn either off: [workflows.md](workflows.md#runs-cancelled-before-they-start).
+re-run it on GitHub: a run that was run again is left alone. To turn either off:
+[workflows.md](workflows.md#runs-cancelled-before-they-start).
 
 **"its App may not read pull requests" in the log.** The App was made before runshed asked for Pull requests:
 Read-only, or its installation hasn't accepted the permission yet, so a queued run of a pull request with a merge

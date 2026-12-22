@@ -268,6 +268,26 @@ def test_a_run_that_finishes_before_its_cancel_is_fine_and_a_failed_cancel_stops
     assert cancelled == [3, 4] and repo.started == []   # the next scenario doesn't try run 2 again
 
 
+def test_a_run_that_is_run_again_is_waited_for_until_github_shows_its_new_attempt(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    shown = [1, 1, 1, 2]   # before the re-run, then twice the old attempt still, then the new one
+    calls: list[str] = []
+
+    def api(path: str, method: str = "GET", body: object = None) -> object:
+        if method == "POST":
+            calls.append(path)
+            return None
+        return {"status": "completed", "run_attempt": shown.pop(0) if len(shown) > 1 else shown[0]}
+
+    monkeypatch.setattr(github, "api", api)
+    monkeypatch.setattr(github.time, "sleep", lambda _: None)
+    repo = github.Repo("me/x")
+    repo.rerun(7)
+    assert calls == ["/repos/me/x/actions/runs/7/rerun"] and repo.started == [7] and shown == [2]
+    with pytest.raises(machines.Stop, match="didn't start run 7 again within 0 s"):   # still attempt 2
+        repo.rerun(7, timeout=0)
+
+
 def test_a_scenario_that_stops_in_its_last_checks_fails_and_the_next_one_runs(
         monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     live = live_main()

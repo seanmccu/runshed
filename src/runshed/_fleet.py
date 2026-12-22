@@ -158,8 +158,8 @@ class Fleet:
         self.sleeping = False
         # (repo, run): when it was cancelled, to re-run, and its attempt then (another computer's re-run adds one)
         self._cancelled_runs: dict[tuple[str, int], tuple[float, int]] = {}
-        # (repo, run): when it was dropped, which is cancelled for good and never re-run (_drop)
-        self._dropped_runs: dict[tuple[str, int], float] = {}
+        # (repo, run): when it was dropped, which is cancelled for good and never re-run (_drop), and its attempt then
+        self._dropped_runs: dict[tuple[str, int], tuple[float, int]] = {}
         self._no_pulls: set[str] = set()   # accounts whose App may not read pull requests: no conflict check there
         self._serving_since = clock()   # when this service started serving, or the computer last woke (_cancel_expired)
         self._offline_since: dict[tuple[str, int], float] = {}   # (repo, runner): another computer's, seen offline
@@ -528,13 +528,14 @@ class Fleet:
         only a whole run, so its jobs that already run stop with it, as with a workflow's own concurrency and
         cancel-in-progress. Any computer serving the repo does this, for any system: nothing here depends on which
         one would run the job, and two cancelling the same run is harmless. A run with no job queued for runshed is
-        never touched. Nothing that fails here keeps the repo's other jobs from a VM."""
+        never touched, nor is one that was run again: whoever re-ran it wants its result, whatever came after it.
+        Nothing that fails here keeps the repo's other jobs from a VM."""
         check_obsolete, check_conflicted = self._settings.cancel_obsolete_runs, self._settings.cancel_conflicted_runs
         if not (check_obsolete or check_conflicted) or not jobs.runs:
             return
         labels = {self._names.label(system) for system in System}
         waiting = {j.run_id for j in jobs.queued if "self-hosted" in j.labels and labels.intersection(j.labels)}
-        runs = [run for run in jobs.runs if run.run_id in waiting]
+        runs = [run for run in jobs.runs if run.run_id in waiting and run.attempt == 1]
         if runs and check_obsolete:
             runs = self._cancel_obsolete(repo, runs, jobs.runs, now)
         if runs and check_conflicted:
@@ -601,14 +602,9 @@ class Fleet:
                            f"{repo}: looking for a merge conflict for run {run.run_id}: {e}")
 
     def _drop_pointless(self, repo: str, run: Run, what: str, why: str, now: float) -> bool:
-        """Drops a pointless run, and says which and why. A cancel that fails is logged once and tried again on the
-        next tick: until then the run counts as any other."""
+        """Drops a pointless run, and says which and why. Returns whether it's dropped."""
         text = f"{repo}: run {run.run_id} ({run.workflow or 'a workflow'}, {what}) cancelled before it started: {why}"
-        try:
-            return self._drop(repo, run.run_id, text, now)
-        except RunshedError as e:
-            self._once(f"pointless-{repo}-{run.run_id}-{e}", "error", f"{repo}: cancelling run {run.run_id}: {e}")
-            return False
+        return self._drop(repo, run.run_id, text, now)
 
     # ---- runs cancelled for good ----
 
@@ -617,13 +613,19 @@ class Fleet:
         for it. Until the run has finished, the next ticks neither cancel nor log it again, though GitHub still lists
         its jobs as queued while it cancels. Returns whether the run is dropped: never one the stranded rescue is
         moving (_move_stranded), which runs again on GitHub's runners. Another computer may have cancelled the run
-        first: cancel_run takes that as done."""
+        first: cancel_run takes that as done. A cancel that fails is logged once and tried again on the next tick:
+        until then the run counts as any other, and the repo's jobs get their VMs."""
         key = (repo, run_id)
         if key in self._cancelled_runs:
             return False
         if key not in self._dropped_runs:
-            self._github.cancel_run(repo, run_id)
-            self._dropped_runs[key] = now
+            try:
+                _, attempt = self._github.run_state(repo, run_id)
+                self._github.cancel_run(repo, run_id)
+            except RunshedError as e:
+                self._once(f"cancel-{repo}-{run_id}-{e}", "error", f"{repo}: cancelling run {run_id}: {e}")
+                return False
+            self._dropped_runs[key] = (now, attempt)
             self._log("warn", one_line(text))
         return True
 
@@ -635,14 +637,16 @@ class Fleet:
 
     def _forget_dropped(self, now: float) -> None:
         """Forgets each dropped run once it has finished or is gone, or after RERUN_WAIT_SECONDS: one that still has
-        queued jobs then is dropped again by whatever dropped it."""
-        for (repo, run_id), since in list(self._dropped_runs.items()):
+        queued jobs then is dropped again by whatever dropped it. And once its attempt has gone up: it finished, and
+        someone ran it again before this looked, so its jobs get their VMs."""
+        for (repo, run_id), (since, attempt) in list(self._dropped_runs.items()):
+            now_attempt = attempt
             try:
-                status, _ = self._github.run_state(repo, run_id, missing_ok=True)
+                status, now_attempt = self._github.run_state(repo, run_id, missing_ok=True)
             except RunshedError as e:
                 status = "unknown"
                 self._once(f"dropped-{repo}-{run_id}", "error", f"{repo}: checking cancelled run {run_id}: {e}")
-            if status in ("completed", "") or now - since > RERUN_WAIT_SECONDS:
+            if status in ("completed", "") or now_attempt > attempt or now - since > RERUN_WAIT_SECONDS:
                 del self._dropped_runs[(repo, run_id)]
 
     def _cancel_expired(self, repo: str, jobs: list[QueuedJob], now: float) -> None:
