@@ -306,6 +306,16 @@ class GitHub:
             self._infos[app.app_id] = found
         return found
 
+    def accepted(self, app: StoredApp) -> dict[str, str] | None:
+        """The permissions the App's installation has: what a call as the App may do. An App's own permissions
+        (info) change when they're saved in its settings, but its installation keeps the old ones until the account
+        it's installed on accepts the new. None when the App isn't installed exactly once, or GitHub lists none."""
+        installs = self._as_app(app, "GET", "/app/installations")
+        if not isinstance(installs, list) or len(installs) != 1 or not isinstance(installs[0], dict):
+            return None
+        perms = installs[0].get("permissions")
+        return {str(k): str(v) for k, v in perms.items()} if isinstance(perms, dict) else None
+
     def apps(self) -> list[AppInfo]:
         """Each stored App as GitHub knows it. Raises GitHubError when one can't sign in."""
         return [self.info(app) for app in self._apps]

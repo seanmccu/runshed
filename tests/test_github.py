@@ -221,6 +221,16 @@ def test_the_app_stored_first_stays_where_it_is(tmp_path: Path, pem: str) -> Non
     assert _github.stored(tmp_path) == [first, org]
 
 
+def test_accepted_is_what_the_apps_one_installation_may_do(app: _github.StoredApp) -> None:
+    def accepted(installations: object) -> dict[str, str] | None:
+        return gh(github_http().on("GET", r"/app/installations$", reply(200, installations)), app).accepted(app)
+
+    assert accepted([{"id": 7, "permissions": {"metadata": "read", "actions": "write"}}]) == {
+        "metadata": "read", "actions": "write"}
+    assert accepted([{"id": 7}]) is None   # GitHub listed none: nothing is claimed
+    assert accepted([]) is None and accepted([{"id": 7, "permissions": {}}, {"id": 8, "permissions": {}}]) is None
+
+
 def test_apps_dispatch_and_runs(app: _github.StoredApp) -> None:
     http = github_http()
     http.on("POST", r"/dispatches$", reply(200, {"workflow_run_id": 7, "run_url": "api", "html_url": "page"}))
