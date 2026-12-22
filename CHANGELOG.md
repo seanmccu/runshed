@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.5.0 - 2026-12-22
 
 - Features
   - **Breaking:** the fallback to GitHub's runners is off by default: while a machine is off, its jobs wait for it, and a repo needs no pick job; `fallback = true` turns it on ([#137](https://github.com/seanmccu/runshed/pull/137))
