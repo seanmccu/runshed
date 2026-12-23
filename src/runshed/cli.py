@@ -15,7 +15,8 @@ from typing import Any, TextIO
 
 from . import _config
 from . import _github as _github_store
-from ._app import APP_NAME, LANGUAGES_WORKFLOW, PROBE_WORKFLOW, Runshed, fallback_words, repos_from
+from ._app import APP_NAME, Runshed, fallback_words, repos_from
+from ._checks import LANGUAGES_WORKFLOW, PROBE_WORKFLOW
 from ._errors import RunshedError, SettingsError
 from ._http import UrllibHttp
 from ._manifest_page import ManifestPage

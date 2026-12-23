@@ -10,7 +10,7 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 
 sys.path.insert(0, str(Path(__file__).parent))
 
-from runshed import _config, _github, _service  # noqa: E402
+from runshed import _config, _github, _service, _windows  # noqa: E402
 from runshed._settings import DEFAULTS, PREFIX, Settings, settings_from_values  # noqa: E402
 
 _DEFAULTS = _config.read(DEFAULTS)
@@ -42,6 +42,12 @@ def systemd_marker(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest
     marker.mkdir()
     monkeypatch.setattr(_service, "SYSTEMD", marker)
     return marker
+
+
+@pytest.fixture(autouse=True)
+def no_classic_sandbox(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """This computer has no Windows Sandbox of the old kind, whatever the tests run on."""
+    monkeypatch.setattr(_windows, "CLASSIC_SANDBOX", tmp_path / "no-such" / "WindowsSandbox.exe")
 
 
 @pytest.fixture
