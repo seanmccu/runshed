@@ -81,8 +81,8 @@ jobs:
         run: |
           uv build --wheel -o "$RUNNER_TEMP/wheels"
           cd "$RUNNER_TEMP"
-          uvx --isolated --from wheels/runshed-*.whl runshed config | tee config.txt
-          grep -q "site-packages" config.txt
+          uvx --isolated --from wheels/runshed-*.whl runshed config --json | tee config.json
+          grep -q "site-packages" config.json
 
   pick:
     # The pick workflow as callers use it: the repo's variables in, a runs-on for each system out, as JSON. Which
