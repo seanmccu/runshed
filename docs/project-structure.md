@@ -7,6 +7,7 @@ pyproject.toml, uv.lock            the Python package runshed and its pinned too
 src/runshed/                       its code: cli.py is the command line; the Python API is internal
   cli.py                           the commands: the only module that prints, reads the terminal or exits
   _app.py                          what the commands do; cli.py turns arguments into calls here and prints the reports
+  _checks.py                       what runshed test checks, a function for each section of its report
   _report.py                       what a command found, line by line: the ok, !! and FAIL lines
   _errors.py                       the errors runshed raises, each saying what to do about it
   _fleet.py                        the service's core: a fresh VM for each queued job; the Backend of each system
