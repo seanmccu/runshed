@@ -67,11 +67,11 @@ def test_the_token_is_reused_until_near_its_end(app: _github.StoredApp) -> None:
     http = github_http().on("GET", r"/repos/me/one$", reply(200, {"private": True}))
     now = [1_000_000.0]
     client = gh(http, app, now)
-    assert client.is_private("me/one") and client.is_private("me/one")
+    assert client.repo("me/one") == client.repo("me/one") == {"private": True}
     assert len(http.calls("POST", "access_tokens")) == 1
     assert http.calls("GET", "/repos/me/one$")[0][3]["Authorization"] == "Bearer tok"
     now[0] += 3400
-    client.is_private("me/one")
+    client.repo("me/one")
     assert len(http.calls("POST", "access_tokens")) == 2
 
 
