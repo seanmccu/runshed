@@ -401,6 +401,21 @@ def test_a_machine_never_runs_the_commands_that_act_on_the_installed_service(tmp
             machine.runshed(command)
 
 
+def test_a_machine_has_only_its_own_variables_and_debug_when_asked(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+                                                                    ) -> None:
+    monkeypatch.setenv("RUNSHED_DEBUG", "1")
+    monkeypatch.setenv("RUNSHED_LINUX_MAX", "9")
+    machine = machines.Machine.__new__(machines.Machine)
+    machine.home, machine.debug = tmp_path, False
+    assert {k: v for k, v in machine.env.items() if k.startswith("RUNSHED_")} == {"RUNSHED_HOME": str(tmp_path)}
+    machine.debug = True
+    assert machine.env["RUNSHED_DEBUG"] == "1" and machine.logs() == ""
+    (tmp_path / "logs").mkdir()
+    for name in ("serve.log", "serve.log.1"):
+        (tmp_path / "logs" / name).write_text(name, encoding="utf-8")
+    assert machine.logs() == "serve.log\nserve.log.1"
+
+
 def test_a_machine_owns_only_runners_with_its_id(tmp_path: Path) -> None:
     machine = machines.Machine.__new__(machines.Machine)
     machine.home = tmp_path

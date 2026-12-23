@@ -279,3 +279,7 @@ def test_a_site_is_a_public_host_name(tmp_path: Path, site: str, problem: str) -
     path = config(tmp_path, f'[languages.python]\nsites = ["{site}"]\n')
     with pytest.raises(SettingsError, match=f"languages.python.sites: '{re.escape(site)}' {problem}"):
         load_settings(path, tmp_path, platform="win32", environ={})
+
+
+def test_the_variables_that_are_no_setting_are_known() -> None:
+    make_settings(RUNSHED_CONFIG="x", RUNSHED_HOME="x", RUNSHED_DEBUG="1")

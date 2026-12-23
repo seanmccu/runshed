@@ -562,8 +562,22 @@ and the core (its 0.1.0), Linux (0.2.0) and macOS (0.3.0).
 and is the only layer with pins; the user's `config.toml` goes on top a key at a time, then `RUNSHED_<TABLE>_<KEY>`
 variables. A key nothing reads, a pin outside the defaults or an unknown variable is an error, so a typo can't pass
 unnoticed. Everything a machine keeps is in one home folder, `~/.runshed`: the user's `config.toml`, the App's key
-as a file only the user can read (no OS keychain, the same on Windows and a Mac), the tools, the VMs, and the
-service's state and log.
+as a file only the user can read (no OS keychain, the same on Windows and a Mac), the tools, the VMs, the service's
+state, and the logs.
+
+**Logs** (#152): every command writes one at debug level, since a failed run often doesn't fail the same way twice.
+
+- **A file for each run.** The service and a command run side by side, and Python's `logging` doesn't support two
+  processes writing one file. The newest 10 of each command are kept, not the newest 10 of all: a script that asks for
+  the status every minute would push out the log of the `setup` that failed.
+- **The service's file has no programs and requests** unless `RUNSHED_DEBUG` asks for them. A service with 16 repos
+  makes about 184,000 requests a day, which would fill its 4 MB in about 4 hours. Without them, 10 days took 0.9 MB.
+  `start` hands the variable on as a switch, since a scheduled task or a LaunchAgent doesn't get a terminal's
+  environment.
+- **A program's output isn't logged:** it's where a secret could slip in. The error of one that fails has its last
+  lines, as printed.
+- **A secret in a program's arguments or a URL is hidden where it's used:** the runner's config, and the code that
+  fetches a new App's key. A filter that looks for secrets in finished lines would miss one it doesn't know.
 
 ## Open questions
 

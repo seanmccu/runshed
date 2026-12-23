@@ -5,7 +5,9 @@ service has no console, so each program would open one and take the focus.
 
 from __future__ import annotations
 
+import logging
 import os
+import shlex
 import subprocess
 import threading
 import time
@@ -14,13 +16,16 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
-from ._errors import CommandFailed, NotRunning
+from ._errors import CommandFailed, NotRunning, masked
 
 # The service runs under pythonw, which has no console: on Windows each console program it starts (wsb, powershell)
 # would open a window of its own, every few seconds, and take the focus. run captures their output, so they need none.
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 STOP_POLL_SECONDS = 1   # how often a program run with stop checks it
 KILLED_WAIT_SECONDS = 10   # how long the output of a program ended through stop is waited for
+SHOWN_CHARS = 1000   # how much of a command the log shows: a PowerShell script in one is longer
+
+log = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -38,10 +43,12 @@ class Completed:
 class Runner(Protocol):
     def run(self, args: Sequence[str], *, input: str | None = None, check: bool = True,
             timeout: float | None = None, env: Mapping[str, str] | None = None,
-            cwd: Path | None = None, stop: threading.Event | None = None) -> Completed:
+            cwd: Path | None = None, stop: threading.Event | None = None,
+            secret: str | None = None) -> Completed:
         """Runs a program and returns its output. With check, a non-zero exit raises CommandFailed.
         cwd: the folder it runs in (sbx wants a kit as a relative path). stop: once it's set, the program is ended,
-        and its exit code is what that gave it."""
+        and its exit code is what that gave it. secret: a part of args that no log, error or output may show, such as
+        the runner's JIT config: *** stands in its place. input and env are never shown, so they need none."""
         ...
 
     def interactive(self, args: Sequence[str]) -> int:
@@ -49,16 +56,29 @@ class Runner(Protocol):
         ...
 
 
+def _log_run(args: Sequence[str], result: str, started: float) -> None:
+    """A debug line for a program that was run, on one line whatever is in its arguments. Not its input, its
+    environment or its output: a secret could be in each."""
+    command = " ".join(shlex.join(args).split())
+    if len(command) > SHOWN_CHARS:
+        command = command[:SHOWN_CHARS] + "..."
+    log.debug(f"ran {command}: {result} after {time.monotonic() - started:.1f} s")
+
+
 class SubprocessRunner:
-    """The real runner. Output is decoded as UTF-8; env adds to this process's environment."""
+    """The real runner. Output is decoded as UTF-8; env adds to this process's environment. Each program gets a debug
+    line in the log."""
 
     def run(self, args: Sequence[str], *, input: str | None = None, check: bool = True,
             timeout: float | None = None, env: Mapping[str, str] | None = None,
-            cwd: Path | None = None, stop: threading.Event | None = None) -> Completed:
+            cwd: Path | None = None, stop: threading.Event | None = None,
+            secret: str | None = None) -> Completed:
         merged = None if env is None else {**os.environ, **env}
         # Bytes both ways: in text mode Windows would turn each \n of the input into \r\n, which breaks a script
         # copied into Linux (sbx exec -i). Output is decoded as UTF-8 with \r\n read as \n.
         data = None if input is None else input.encode("utf-8")
+        shown = tuple(masked(arg, secret) for arg in args)
+        started = time.monotonic()
         try:
             if stop is None:
                 proc = subprocess.run(list(args), input=data, capture_output=True, timeout=timeout, env=merged,
@@ -67,18 +87,26 @@ class SubprocessRunner:
             else:
                 code, out, err = _run_until(list(args), data, timeout, merged, cwd, stop)
         except FileNotFoundError as e:
+            _log_run(shown, "not found", started)
             raise NotRunning(f"{args[0]} is not installed or not on PATH") from e
-        except subprocess.TimeoutExpired as e:
-            raise CommandFailed(args, -1, f"timed out after {timeout:g} s") from e
-        done = Completed(tuple(args), code, _text(out), _text(err))
+        except subprocess.TimeoutExpired:
+            _log_run(shown, "timed out", started)
+            # from None: TimeoutExpired's own text has the arguments as they were
+            raise CommandFailed(shown, -1, f"timed out after {timeout:g} s") from None
+        _log_run(shown, f"exit {code}", started)
+        done = Completed(shown, code, masked(_text(out), secret), masked(_text(err), secret))
         if check and not done.ok:
-            raise CommandFailed(args, done.returncode, done.stderr or done.stdout)
+            raise CommandFailed(shown, done.returncode, done.stderr or done.stdout)
         return done
 
     def interactive(self, args: Sequence[str]) -> int:
+        started = time.monotonic()
         try:
-            return subprocess.call(list(args))
+            code = subprocess.call(list(args))
+            _log_run(args, f"exit {code}", started)
+            return code
         except FileNotFoundError as e:
+            _log_run(args, "not found", started)
             raise NotRunning(f"{args[0]} is not installed or not on PATH") from e
 
 

@@ -17,6 +17,7 @@ from scenarios import (  # noqa: E402
     PICK,
     PICK_CALLER_TEXT,
     Scenario,
+    debug_log,
     every,
     example_workflow,
     pick_workflow,
@@ -112,7 +113,7 @@ def test_the_sleep_scenario_reads_the_macs_last_wake_and_the_services_log() -> N
     assert sleep.between(f"INFO {sleep.OFF}\n", sleep.OFF, sleep.ON) is None   # it never heard the Mac wake
     assert sleep.between(f"INFO {sleep.ON}\n", sleep.OFF, sleep.ON) is None
     source = (ROOT / "src" / "runshed" / "_fleet.py").read_text(encoding="utf-8")
-    assert f'"info", "{sleep.OFF}"' in source and f'"info", "{sleep.ON}"' in source
+    assert f'log.info("{sleep.OFF}")' in source and f'log.info("{sleep.ON}")' in source
 
 
 def test_the_sleep_scenario_sees_a_job_handled_while_the_mac_slept() -> None:
@@ -160,3 +161,17 @@ def test_the_last_release_is_pypis_newest(tmp_path: Path) -> None:
     answer.write_text('{"info": {"version": "<html>"}}', encoding="utf-8")
     with pytest.raises(SystemExit, match="isn't a release"):
         install.last_release(answer.as_uri())
+
+
+def test_the_debug_log_scenario_knows_the_runners_lines_and_what_a_secret_looks_like() -> None:
+    lines = {"windows": "ran wsb exec --id 1 --command 'powershell.exe -JitConfig ***' --run-as System --raw: exit 0",
+             "linux": "ran sbx exec runshed-pc-1 /home/agent/run.sh --jitconfig '***': exit 0 after 9.1 s",
+             "macos": "ran /Users/me/macos/tart exec vm /bin/zsh -lc run.sh --jitconfig '***': exit 0 after 9.1 s"}
+    for system, line in lines.items():
+        assert re.search(debug_log.RUNNERS[system], f"DEBUG {line}")
+        assert not re.search(debug_log.RUNNERS[system], f"DEBUG {line.replace('***', 'eyIuc')}")
+    request = "DEBUG GET https://api.github.com/repos/me/x/actions/runs: HTTP 200 after 0.2 s"
+    assert re.search(debug_log.REQUEST, request) and debug_log.leaks("\n".join([*lines.values(), request])) == []
+    assert debug_log.leaks("--jitconfig " + "eyIucnVubmVy" * 40) == ["a runner's config"]
+    assert debug_log.leaks("Authorization: Bearer ghs_abcdefghijkl") == ["a GitHub token", "an Authorization header"]
+    assert debug_log.leaks("-----BEGIN PRIVATE KEY-----") == ["a private key"]

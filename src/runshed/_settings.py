@@ -20,6 +20,7 @@ from ._config import Key
 PREFIX = "RUNSHED"
 CONFIG_ENV_VAR = "RUNSHED_CONFIG"     # the user's config.toml, when it isn't the home folder's
 HOME_ENV_VAR = "RUNSHED_HOME"         # the home folder, when it isn't ~/.runshed
+DEBUG_ENV_VAR = "RUNSHED_DEBUG"       # 1: --verbose, where no switch can be passed
 # The defaults and pins, shipped in the package, so an installed tool finds them. pin writes them in a checkout.
 DEFAULTS = Path(__file__).resolve().parent / "defaults" / _config.CONFIG_NAME
 _REPO = r"[A-Za-z0-9-]+/[A-Za-z0-9._-]+"
@@ -431,7 +432,7 @@ def settings_from_values(values: Mapping[Key, object], defaults: Path = DEFAULTS
     )
     v.unused(personal, config or _config.CONFIG_NAME)
     v.unused(frozenset(values) - personal, defaults)
-    v.unused_env(frozenset({CONFIG_ENV_VAR, HOME_ENV_VAR}))
+    v.unused_env(frozenset({CONFIG_ENV_VAR, HOME_ENV_VAR, DEBUG_ENV_VAR}))
     v.check()
     return result
 

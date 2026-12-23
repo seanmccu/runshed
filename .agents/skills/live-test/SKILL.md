@@ -100,7 +100,7 @@ pull request.
   `--paid`. `sleeps=True` marks one that puts the computer to sleep: it runs only with `--sleep`.
 - **Machines:** `world.machine("pc1", systems)` makes one, with `fallback` and `most` (its VMs at once) when the
   scenario needs them, and any other setting through `service` (for `[service]`) and `each` (for every system's own
-  table); `setup()`, `start()`, `stop()` and `kill()` act on it; `owns(runner)` says whether a runner is its.
+  table), and `debug=True` for a log with each program and request (`logs()` reads its log files); `setup()`, `start()`, `stop()` and `kill()` act on it; `owns(runner)` says whether a runner is its.
   `world.github` starts jobs (`dispatch`, with `seconds` for jobs that keep their VM busy), waits for them (`wait`)
   and lists them (`jobs`). `results.check(what, ok, why)` records a check, and `raise Skip(why)` skips the scenario
   where this computer can't run it.

@@ -168,6 +168,7 @@ runshed test                    # check a fresh VM on each system
 runshed repo add OWNER/NAME     # what to change in a repo's workflows
 ```
 
+A command that fails says where its log is, for a bug report, and `runshed --verbose <command>` shows it as it happens.
 Every command and switch, exit codes, `--json` and the logs: [cli.md](https://github.com/seanmccu/runshed/blob/main/docs/cli.md).
 
 ## Settings

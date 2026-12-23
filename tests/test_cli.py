@@ -50,12 +50,13 @@ def test_help_lists_the_commands_but_not_pin(capsys: pytest.CaptureFixture[str])
 
 
 def test_config(tmp_path: Path) -> None:
-    code, out, _ = run(tmp_path, "config")
-    assert code == 0 and f"settings: {(tmp_path / 'data' / 'config.toml').resolve()} on top of " in out
+    code, out, err = run(tmp_path, "config")
+    assert code == 0 and err.startswith(
+        f"runshed: settings: {(tmp_path / 'data' / 'config.toml').resolve()} on top of ") and "settings:" not in out
     assert '[github]\nrepos = ["me/one"]' in out and "[windows.git]\nversion = " in out
-    code, out, _ = run(tmp_path, "config", "--json")
-    data = json.loads(out)
-    assert data["github"]["repos"] == ["me/one"] and data["files"]["config"].endswith("config.toml")
+    code, out, err = run(tmp_path, "config", "--json")
+    data = json.loads(out)   # one object, and nothing else
+    assert err == "" and data["github"]["repos"] == ["me/one"] and data["files"]["config"].endswith("config.toml")
     assert data["files"]["defaults"].endswith(str(Path("defaults") / "config.toml"))
     # The same names as config.toml: each key the defaults set is there, and nothing else
     defaults = _config.flatten(tomllib.loads(DEFAULTS.read_text(encoding="utf-8")))
@@ -82,8 +83,9 @@ def test_status(tmp_path: Path) -> None:
     assert code == 0 and "not running" in out and "vm1: busy for me/one" in out and "windows       ready" in out
     assert "fallback      while this computer is off, windows, linux jobs wait for it (fallback = false)" in out
     assert "jobs of the private repos the App is installed on, narrowed to me/one ([github] repos)" in out
-    code, out, _ = run(tmp_path, "status", "--json")
-    data = json.loads(out)
+    code, out, err = run(tmp_path, "status", "--json")
+    data = json.loads(out)   # one object, and nothing else
+    assert err == ""
     assert data["slots"][0]["name"] == "vm1"
     # Data, not sentences: the text output says these in words
     assert data["fallback"] == {"windows": False, "linux": False} and data["repos_filter"] == ["me/one"]
@@ -102,9 +104,24 @@ def test_status_in_a_container_says_there_is_no_service() -> None:
     assert out.getvalue().startswith("service       running (no service here: runshed serve in the foreground)\n")
 
 
-def test_errors_are_fail_lines(tmp_path: Path) -> None:
-    code, _, err = run(tmp_path, "start")
-    assert code == 1 and err.startswith("FAIL no GitHub App")
+def test_the_error_that_ends_a_run_goes_to_standard_error_in_one_form(tmp_path: Path) -> None:
+    code, out, err = run(tmp_path, "--quiet", "start")
+    assert code == 1 and out == "" and err.startswith("runshed: error: no GitHub App")
+    # Several problems: each has the form
+    wrong = tmp_path / "wrong.toml"
+    wrong.write_text("[linux]\nmxa = 1\nmin = 2\n", encoding="utf-8")
+    code, out, err = run(tmp_path, "--config", str(wrong), "config")
+    *problems, where = err.splitlines()
+    assert code == 1 and out == "" and len(problems) == 2 and where.startswith("runshed: the log is ")
+    assert all(line.startswith("runshed: error: ") for line in problems)
+
+
+def test_ctrl_c_is_a_note_and_exits_with_130(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def interrupted(self: Runshed) -> None:
+        raise KeyboardInterrupt
+    monkeypatch.setattr(Runshed, "status", interrupted)
+    code, out, err = run(tmp_path, "status")
+    assert code == 130 and out == "" and err.endswith("\nrunshed: stopped\n")
 
 
 def test_github_with_an_app_you_have(tmp_path: Path, pem: str) -> None:
@@ -126,7 +143,8 @@ def test_a_key_github_refuses_is_not_stored(tmp_path: Path, pem: str) -> None:
     key.write_text(pem, encoding="utf-8")
     refused = github_http().on("GET", r"/app$", reply(401, {"message": "A JSON web token could not be decoded"}))
     code, _, err = run(tmp_path, "app", "--app-id", "5", "--key", str(key), http=refused)
-    assert code == 1 and "HTTP 401" in err and "FAIL The key was not stored: check that 5 is the App's ID" in err
+    assert code == 1 and "HTTP 401" in err
+    assert "runshed: error: The key was not stored: check that 5 is the App's ID" in err
     assert _github.stored(tmp_path / "data") == []
     # Nor does it replace the key that works
     working = _github.store(tmp_path / "data", 5, pem)
@@ -135,7 +153,7 @@ def test_a_key_github_refuses_is_not_stored(tmp_path: Path, pem: str) -> None:
     assert run(tmp_path, "app", "--app-id", "5", "--key", str(key), http=refused)[0] == 1
     assert working.key_file.read_text(encoding="utf-8") == pem
     code, _, err = run(tmp_path, "app", "--app-id", "5", "--key", str(tmp_path / "nope.pem"))
-    assert code == 1 and "FAIL the key" in err and "can't be read" in err
+    assert code == 1 and "runshed: error: the key" in err and "can't be read" in err
 
 
 @pytest.mark.parametrize(("argv", "problem"), [
@@ -164,6 +182,9 @@ def test_setup_and_its_next_step(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     runner = FakeRunner().on(["wsb"], missing("wsb")).on(["powershell.exe"], done("True"))
     code, out, _ = run(tmp_path, "setup", runner=runner)
     assert code == 0 and "reboot" in out
+    monkeypatch.setattr(Runshed, "setup", lambda self, report: False)   # nothing left that needs a reboot
+    code, out, _ = run(tmp_path, "setup")
+    assert code == 0 and out == "    Next: runshed app (once), then runshed start and runshed test\n"
 
 
 def test_pin_refuses_an_installed_copy_of_the_defaults(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -174,8 +195,18 @@ def test_pin_refuses_an_installed_copy_of_the_defaults(tmp_path: Path, monkeypat
 
 
 def test_quiet_prints_only_problems(tmp_path: Path) -> None:
-    code, out, _ = run(tmp_path, "--quiet", "stop")
-    assert code == 0 and "ok not running" not in out
+    code, out, err = run(tmp_path, "stop")
+    assert code == 0 and out == "==> Service\n    ok not running\n" and err.startswith("runshed: settings: ")
+    assert run(tmp_path, "--quiet", "stop") == (0, "", "")
+
+
+def test_a_report_knows_its_warnings_and_failures() -> None:
+    report = Report()
+    report.good("fine")
+    report.warn("worth knowing")
+    assert report.ok and [line.text for line in report.warnings] == ["worth knowing"]
+    report.bad("broken")
+    assert not report.ok and [line.text for line in report.failures] == ["broken"]
 
 
 def test_repo_check_takes_owner_name_and_a_clone(tmp_path: Path, pem: str) -> None:
@@ -232,7 +263,7 @@ class InitApp:
     def running(self) -> bool:
         return self._running
 
-    def start(self, report: Report) -> None:
+    def start(self, report: Report, *, debug: bool = False) -> None:
         self.steps.append("start")
 
     def test(self, report: Report) -> None:
@@ -242,17 +273,17 @@ class InitApp:
 
 def test_init_stops_for_the_reboot_and_says_to_run_it_again(tmp_path: Path) -> None:
     app = InitApp(tmp_path, reboot=True)
-    out = io.StringIO()
-    assert cli._init(app, out, Report()) == 0   # type: ignore[arg-type]
+    report = Report()
+    assert cli._init(app, io.StringIO(), report) == 0   # type: ignore[arg-type]
     assert app.steps == ["setup elevate=True keep_going=True"]
-    assert "Reboot, then run runshed init again" in out.getvalue()
+    assert [line.text for line in report.lines] == ["Reboot, then run runshed init again: it picks up from here."]
 
 
 def test_init_makes_the_app_starts_and_tests_then_says_what_next(tmp_path: Path,
                                                                   monkeypatch: pytest.MonkeyPatch) -> None:
     app = InitApp(tmp_path)
     made: list[int | None] = []
-    monkeypatch.setattr(cli, "_create_app", lambda a, args, out: made.append(args.port) or 0)
+    monkeypatch.setattr(cli, "_create_app", lambda a, args, out, report: made.append(args.port) or 0)
     out = io.StringIO()
     assert cli._init(app, out, Report(), port=8765) == 0   # type: ignore[arg-type]
     assert made == [8765] and app.steps == ["setup elevate=True keep_going=True", "start", "test"]
@@ -314,8 +345,8 @@ class Waiting:
 
 def run_join(app: Runshed, downloads: Path, waiting: Waiting, answer: str) -> str:
     out = io.StringIO()
-    cli._join(app, out, ask=lambda _: answer, downloads=downloads, open_url=waiting.opened.append,
-              clock=waiting.clock, sleep=waiting.sleep)
+    cli._join(app, out, Report(cli.Printer(out, quiet=False)), ask=lambda _: answer, downloads=downloads,
+              open_url=waiting.opened.append, clock=waiting.clock, sleep=waiting.sleep)
     return out.getvalue()
 
 
@@ -364,7 +395,7 @@ def test_join_wants_a_number_for_the_app_id(tmp_path: Path, pem: str) -> None:
 def test_init_join_joins_instead_of_making_an_app(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     app = InitApp(tmp_path)
     used: list[str] = []
-    monkeypatch.setattr(cli, "_join", lambda a, out: used.append("join"))
+    monkeypatch.setattr(cli, "_join", lambda a, out, report: used.append("join"))
     monkeypatch.setattr(cli, "_create_app", lambda *_: pytest.fail("joining makes no App"))
     out = io.StringIO()
     assert cli._init(app, out, Report(), join=True) == 0   # type: ignore[arg-type]

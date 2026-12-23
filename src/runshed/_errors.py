@@ -5,6 +5,11 @@ from __future__ import annotations
 from collections.abc import Sequence
 
 
+def masked(text: str, secret: str | None) -> str:
+    """The text with *** in place of a secret, for an error or the log."""
+    return text.replace(secret, "***") if secret else text
+
+
 class RunshedError(Exception):
     """Base class: catch this to handle any error runshed raises on purpose."""
 

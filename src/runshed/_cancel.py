@@ -5,6 +5,7 @@ repo; nothing here knows about VMs."""
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable, Collection, Sequence
 from dataclasses import replace
 
@@ -17,9 +18,10 @@ RERUN_WAIT_SECONDS = 600
 # The start of the line the service logs, once, for an App that may not read pull requests (the live test looks for it)
 NO_PULLS = "may not read pull requests"
 
-Log = Callable[[str, str], None]  # (level: info, warn or error, text)
-Once = Callable[[str, str, str], None]   # (key, level, text): logs the text the first time it gets the key
+Once = Callable[[str, int, str], None]   # (key, level, text): logs the text the first time it gets the key
 WhyWaiting = Callable[[System, float], str]   # why a job of this system has no runner yet, at this time
+
+log = logging.getLogger(__name__)
 
 
 def one_line(text: str) -> str:
@@ -30,13 +32,12 @@ def one_line(text: str) -> str:
 
 
 class Canceller:
-    def __init__(self, settings: Settings, github: GitHub, systems: Collection[System], log: Log, *, once: Once,
+    def __init__(self, settings: Settings, github: GitHub, systems: Collection[System], *, once: Once,
                  why_waiting: WhyWaiting, now: float) -> None:
         self._settings = settings
         self._names = settings.names   # its labels and repo variables
         self._github = github
         self._systems = systems   # those this computer serves
-        self._log = log
         self._once = once
         self._why_waiting = why_waiting
         self.serving_since = now   # when this service started serving, or the computer last woke (cancel_expired)
@@ -83,8 +84,8 @@ class Canceller:
             _, attempt = self._github.run_state(repo, run_id)
             self._github.cancel_run(repo, run_id)
             self._moving[(repo, run_id)] = (now, attempt)
-            self._log("warn", f"{repo}: run {run_id} has a job waiting for a machine that went quiet: cancelled, "
-                              "to run again on GitHub's runners")
+            log.warning(f"{repo}: run {run_id} has a job waiting for a machine that went quiet: cancelled, "
+                        "to run again on GitHub's runners")
 
     def _stranded_after(self, repo: str, system: System) -> float:
         """Seconds after which a job left on a quiet machine of this system is moved: STRANDED_BEATS of its
@@ -119,17 +120,17 @@ class Canceller:
                         self._rerun_by_another(repo, run_id)
                         continue
                     del self._moving[(repo, run_id)]
-                    self._log("info", f"{repo}: run {run_id} runs again, on GitHub's runners for the quiet machine")
+                    log.info(f"{repo}: run {run_id} runs again, on GitHub's runners for the quiet machine")
                 elif now - since > RERUN_WAIT_SECONDS:
                     del self._moving[(repo, run_id)]
-                    self._log("error", f"{repo}: run {run_id} was cancelled but didn't finish within "
-                                       f"{RERUN_WAIT_SECONDS // 60} minutes: re-run it by hand")
+                    log.error(f"{repo}: run {run_id} was cancelled but didn't finish within "
+                              f"{RERUN_WAIT_SECONDS // 60} minutes: re-run it by hand")
             except RunshedError as e:
-                self._log("error", f"{repo}: re-running run {run_id}: {e}")
+                log.error(f"{repo}: re-running run {run_id}: {e}")
 
     def _rerun_by_another(self, repo: str, run_id: int) -> None:
         del self._moving[(repo, run_id)]
-        self._log("info", f"{repo}: run {run_id} runs again: another computer re-ran it")
+        log.info(f"{repo}: run {run_id} runs again: another computer re-ran it")
 
     # ---- runs a newer push or a merge conflict made pointless ----
 
@@ -204,13 +205,13 @@ class Canceller:
                     self._drop_pointless(repo, run, pulls, "the PR has a merge conflict", now)
             except NoPermission as e:
                 self._no_pulls.add(owner)
-                self._once(f"pulls-{owner}", "warn",
+                self._once(f"pulls-{owner}", logging.WARNING,
                            f"{repo}: its App {NO_PULLS}, so a queued run of a pull request with a merge conflict "
                            "isn't cancelled: set Pull requests to Read-only in the App's settings, accept the new "
                            "permission on its installation, then runshed restart (or set [service] "
                            f"cancel_conflicted_runs = false). {e}")
             except RunshedError as e:
-                self._once(f"pulls-{repo}-{run.run_id}-{e}", "error",
+                self._once(f"pulls-{repo}-{run.run_id}-{e}", logging.ERROR,
                            f"{repo}: looking for a merge conflict for run {run.run_id}: {e}")
 
     def _drop_pointless(self, repo: str, run: Run, what: str, why: str, now: float) -> bool:
@@ -235,10 +236,10 @@ class Canceller:
                 _, attempt = self._github.run_state(repo, run_id)
                 self._github.cancel_run(repo, run_id)
             except RunshedError as e:
-                self._once(f"cancel-{repo}-{run_id}-{e}", "error", f"{repo}: cancelling run {run_id}: {e}")
+                self._once(f"cancel-{repo}-{run_id}-{e}", logging.ERROR, f"{repo}: cancelling run {run_id}: {e}")
                 return False
             self._dropped[key] = (now, attempt)
-            self._log("warn", one_line(text))
+            log.warning(one_line(text))
         return True
 
     def kept(self, repo: str, jobs: ActiveJobs) -> ActiveJobs:
@@ -257,7 +258,7 @@ class Canceller:
                 status, now_attempt = self._github.run_state(repo, run_id, missing_ok=True)
             except RunshedError as e:
                 status = "unknown"
-                self._once(f"dropped-{repo}-{run_id}", "error", f"{repo}: checking cancelled run {run_id}: {e}")
+                self._once(f"dropped-{repo}-{run_id}", logging.ERROR, f"{repo}: checking cancelled run {run_id}: {e}")
             if status in ("completed", "") or now_attempt > attempt or now - since > RERUN_WAIT_SECONDS:
                 del self._dropped[(repo, run_id)]
 

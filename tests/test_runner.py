@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import logging
 import subprocess
 import sys
 import threading
 import time
+import traceback
 from typing import Any
 
 import pytest
@@ -72,3 +74,45 @@ def test_interactive_returns_the_exit_code() -> None:
     assert runner.interactive([sys.executable, "-c", "raise SystemExit(4)"]) == 4
     with pytest.raises(NotRunning, match="not installed"):
         runner.interactive(["no-such-program-runshed"])
+
+
+SECRET = "made-up-5ecret"
+HOLD = "import sys; sys.stdin.read()"
+
+
+def test_each_program_gets_a_debug_line(caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.DEBUG, "runshed")
+    runner = SubprocessRunner()
+    runner.run([sys.executable, "-c", "pass", "two words"])
+    runner.run([sys.executable, "-c", "raise SystemExit(3)\n# a second line"], check=False)
+    runner.interactive([sys.executable, "-c", "pass"])
+    runner.run([sys.executable, "-c", "pass", "x" * 5000])
+    for run in (runner.run, runner.interactive):
+        with pytest.raises(NotRunning):
+            run(["no-such-program-runshed"])
+    passed, failed, interactive, long, *missing = caplog.messages
+    assert passed.startswith("ran ") and "'two words': exit 0 after " in passed and passed.endswith(" s")
+    assert ": exit 3 after " in failed and "\n" not in failed and ": exit 0 after " in interactive
+    assert "xxx...: exit 0 after " in long and len(long) < 1100
+    assert [line.partition(" after ")[0] for line in missing] == ["ran no-such-program-runshed: not found"] * 2
+    assert all(record.name == "runshed._runner" for record in caplog.records)
+
+
+def test_a_secret_a_program_gets_never_reaches_the_log(caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.DEBUG, "runshed")
+    runner = SubprocessRunner()
+    runner.run([sys.executable, "-c", HOLD], input=SECRET, env={"RUNSHED_TEST_KEY": SECRET})
+    done = runner.run([sys.executable, "-c", "import sys; print(sys.argv[1])", f"--key={SECRET}"], secret=SECRET)
+    assert done.stdout == "--key=***\n" and SECRET not in str(done)   # the program got it, and said it
+    assert len(caplog.records) == 2 and "'--key=***': exit 0" in caplog.text and SECRET not in caplog.text
+
+
+@pytest.mark.parametrize("code", ["raise SystemExit(sys.argv[1])", "import time; time.sleep(30)"])
+def test_a_secret_isnt_in_a_failed_programs_error_or_its_traceback(code: str, caplog: pytest.LogCaptureFixture
+                                                                   ) -> None:
+    caplog.set_level(logging.DEBUG, "runshed")
+    with pytest.raises(CommandFailed) as failed:
+        SubprocessRunner().run([sys.executable, "-c", f"import sys; {code}", SECRET], secret=SECRET, timeout=3)
+    assert "***" in str(failed.value) and SECRET not in str(failed.value) + "".join(failed.value.args_run)
+    assert SECRET not in "".join(traceback.format_exception(failed.value))
+    assert "***" in caplog.text and SECRET not in caplog.text

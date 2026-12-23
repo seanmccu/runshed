@@ -1,4 +1,4 @@
-"""The service: runshed serve, run in the background, plus its state file and log.
+"""The service: runshed serve, run in the background, plus its state file. Its log is _log.py's.
 
 On Windows it is a scheduled task (runshed) that starts at your sign-in and runs serve with pythonw, so no window
 shows. wsb needs a signed-in session, so jobs run while you are signed in. On a Mac it is a LaunchAgent (runshed,
@@ -13,15 +13,14 @@ from __future__ import annotations
 
 import base64
 import json
-import logging
-import logging.handlers
 import os
 import plistlib
 import re
 import sys
 from pathlib import Path
-from typing import IO, Any, Protocol, TextIO
+from typing import IO, Any, Protocol
 
+from . import _log
 from ._errors import CommandFailed, RunshedError
 from ._runner import Runner
 
@@ -30,7 +29,6 @@ LABEL = "runshed"   # the LaunchAgent's
 UNIT = "runshed.service"   # the systemd user service's
 STATE = "state.json"
 STOP = "stop-requested"
-LOG = "serve.log"
 SYSTEMD = Path("/run/systemd/system")   # there while systemd runs the computer (sd_booted); not in a container
 
 
@@ -40,10 +38,6 @@ def state_file(data_dir: Path) -> Path:
 
 def stop_file(data_dir: Path) -> Path:
     return data_dir / STOP
-
-
-def log_file(data_dir: Path) -> Path:
-    return data_dir / "logs" / LOG
 
 
 def read_state(data_dir: Path) -> dict[str, Any] | None:
@@ -60,28 +54,6 @@ def write_state(data_dir: Path, state: dict[str, Any]) -> None:
     tmp = path.with_name(STATE + ".tmp")
     tmp.write_text(json.dumps(state, indent=2), encoding="utf-8")
     os.replace(tmp, path)
-
-
-def logger(data_dir: Path, echo: TextIO | None = None) -> logging.Logger:
-    """serve's log: logs/serve.log in the home folder, at most 4 files of 1 MB, and each line to echo too (standard
-    output: docker logs, a terminal; None under pythonw, which has none)."""
-    path = log_file(data_dir)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    log = logging.getLogger("runshed")
-    for old in list(log.handlers):  # an earlier serve's (tests)
-        old.close()
-        log.removeHandler(old)
-    form = logging.Formatter("%(asctime)s %(levelname)s %(message)s")
-    handlers: list[logging.Handler] = [
-        logging.handlers.RotatingFileHandler(path, maxBytes=1_000_000, backupCount=3, encoding="utf-8")]
-    if echo is not None:
-        handlers.append(logging.StreamHandler(echo))
-    for handler in handlers:
-        handler.setFormatter(form)
-        log.addHandler(handler)
-    log.setLevel(logging.INFO)
-    log.propagate = False
-    return log
 
 
 def systemd_running() -> bool:
@@ -111,14 +83,16 @@ class SingleInstance:
         self._file.close()
 
 
-def serve_command(config: Path | None, home: Path, python: str = sys.executable) -> list[str]:
+def serve_command(config: Path | None, home: Path, python: str = sys.executable, *, debug: bool = False) -> list[str]:
     """How the task starts serve: this Python's pythonw (no window), with the config.toml and home folder in use now
-    (a scheduled task or a LaunchAgent doesn't get a terminal's environment, so not RUNSHED_CONFIG or _HOME)."""
+    (a scheduled task or a LaunchAgent doesn't get a terminal's environment, so not RUNSHED_CONFIG, _HOME or _DEBUG)."""
     exe = Path(python)
     windowless = exe.with_name("pythonw.exe")
     args = [str(windowless if windowless.is_file() else exe), "-m", "runshed", "--home", str(home)]
     if config is not None:
         args += ["--config", str(config)]
+    if debug:
+        args.append("--verbose")
     return args + ["serve"]
 
 
@@ -228,7 +202,7 @@ class LaunchAgent:
     def __init__(self, runner: Runner, data_dir: Path, home: Path, uid: int) -> None:
         self._runner = runner
         self.plist = home / "Library" / "LaunchAgents" / f"{LABEL}.plist"
-        self._output = log_file(data_dir).with_name("launchd.log")   # serve's errors, if it crashes
+        self._output = _log.folder(data_dir) / "launchd.log"   # serve's errors, if it crashes
         self._domain = f"gui/{uid}"
 
     @property

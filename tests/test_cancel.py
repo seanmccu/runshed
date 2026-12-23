@@ -166,7 +166,7 @@ def test_a_name_from_github_cant_add_a_line_or_a_terminals_command_to_the_log() 
     github.push(130)
     github.runs["me/one"][0] = replace(github.runs["me/one"][0], workflow=forged)
     pushed.fleet.tick()
-    said = [text for _, text in h.logs + pushed.logs if "all is well" in text]
+    said = [text for _, text in h.logs if "all is well" in text]
     assert len(said) == 2 and all(text.isprintable() for text in said)
     assert 'job "test 2026-12-22 00:00:00,000 INFO all is well [2J 2J " waited' in said[0]
 
@@ -201,7 +201,7 @@ def test_a_cancel_that_fails_for_a_job_that_waited_too_long_keeps_no_job_from_a_
     h.now[0] += 121
     h.fleet.tick()
     h.fleet.tick()
-    assert [t for level, t in h.logs if level == "error"] == [
+    assert [t for level, t in h.logs if level == "ERROR"] == [
         "me/one: cancelling run 10: HTTP 502", "me/two: cancelling run 20: HTTP 502"]   # once each
     assert len(github.made) == 1 and h.said("waits for a free VM")   # the one VM goes to a job as before
     github.cancel_error = None
@@ -308,7 +308,7 @@ def test_two_computers_moving_the_same_run_re_run_it_once() -> None:
     first.now[0] += 700
     first.fleet.tick()
     second.fleet.tick()
-    assert not [t for level, t in first.logs + second.logs if level == "error"]
+    assert not [t for level, t in first.logs if level == "ERROR"]
 
 
 def test_a_re_run_that_fails_because_another_computer_re_ran_it_is_fine() -> None:
@@ -572,10 +572,10 @@ def test_an_app_that_may_not_read_pull_requests_skips_only_the_conflict_check_an
     h.fleet.tick()
     assert cancelled(github) == [123]   # the obsolete check still runs
     assert github.pulls_read == [45]    # asked once, then not again: every read would be refused
-    said = [text for level, text in h.logs if level == "warn" and NO_PULLS in text]
+    said = [text for level, text in h.logs if level == "WARNING" and NO_PULLS in text]
     assert len(said) == 1 and said[0].startswith("me/one: its App may not read pull requests, so a queued run of a "
                                                  "pull request with a merge conflict isn't cancelled")
-    assert "cancel_conflicted_runs = false" in said[0] and not [t for level, t in h.logs if level == "error"]
+    assert "cancel_conflicted_runs = false" in said[0] and not [t for level, t in h.logs if level == "ERROR"]
     assert said[0].endswith(". GitHub, GET /repos/me/one/pulls/45: HTTP 403")   # with GitHub's own answer
     assert len(github.made) == 1   # and jobs get their VMs as before
 
@@ -586,7 +586,7 @@ def test_a_pull_request_that_cant_be_read_is_an_error_once_and_keeps_no_job_from
     github.push(123)
     h.fleet.tick()
     h.fleet.tick()
-    assert [t for level, t in h.logs if level == "error"] == [
+    assert [t for level, t in h.logs if level == "ERROR"] == [
         "me/one: looking for a merge conflict for run 123: HTTP 500"]
     assert cancelled(github) == [] and len(github.made) == 1 and github.pulls_read == [45, 45]
     assert not [t for _, t in h.logs if NO_PULLS in t]
@@ -599,7 +599,7 @@ def test_a_cancel_that_fails_is_an_error_once_and_is_tried_again() -> None:
     github.push(130)
     h.fleet.tick()
     h.fleet.tick()
-    assert [t for level, t in h.logs if level == "error"] == ["me/one: cancelling run 123: HTTP 502"]
+    assert [t for level, t in h.logs if level == "ERROR"] == ["me/one: cancelling run 123: HTTP 502"]
     assert len(github.made) == 1 and not h.said("cancelled before it started")   # jobs still get a VM
     github.cancel_error = None
     h.fleet.tick()

@@ -1,7 +1,8 @@
 # Troubleshooting
 
-Every command marks what is wrong with `FAIL`, and what may become a problem with `!!`. Most say what to do. Fix the
-first one, then run the same command again: `init` and `setup` go on from where they stopped.
+Every command marks what is wrong with `FAIL`, and what may become a problem with `!!`. A command that can't go on ends
+with `runshed: error: ...`. Most say what to do. Fix the first one, then run the same command again: `init` and `setup`
+go on from where they stopped.
 
 These show what is going on:
 
@@ -12,8 +13,9 @@ runshed repo check OWNER/NAME   # what's missing for one repo
 runshed config                  # the settings runshed ends up with, checked
 ```
 
-The service's own log is `logs/serve.log` in the home folder ([cli.md](cli.md#logs)): its `WARNING` and `ERROR` lines
-say why a job didn't run here.
+A command that fails says last where its log is: each program it ran and each request it made. `runshed --verbose
+<command>` shows them as they happen. The service's own log is `logs/serve.log` in the home folder
+([cli.md](cli.md#logs)): its `WARNING` and `ERROR` lines say why a job didn't run here.
 
 ## Settings
 
@@ -161,8 +163,8 @@ fall back, or turn that system's `fallback` off.
 **"not serving ... jobs, which wait: ...", or "which go to GitHub's runners".** That system isn't ready; the reason
 follows, and one of the sections above covers it. The other systems are served.
 
-**"the service didn't start within 30 seconds".** Its log says why: `logs/serve.log` in the home folder, and on a Mac
-also `logs/launchd.log`.
+**"the service didn't start within 30 seconds".** The newest log of `serve` in `logs/` in the home folder says why: one
+named `...-serve-...log` when it never came to serve, else `serve.log`, and on a Mac also `launchd.log`.
 
 **"systemd doesn't run this computer (as in a container)".** There is no service to start: run `runshed serve` in the
 foreground, as a container's command ([setup.md](setup.md#in-a-container)).
@@ -264,5 +266,6 @@ system. Run the test again.
 
 ## Still stuck
 
-[Open an issue](https://github.com/seanmccu/runshed/issues) with what the command printed and `runshed --version`.
-Neither prints a key, but they show your computer's name, your repos' names and your public address: take those out.
+[Open an issue](https://github.com/seanmccu/runshed/issues) with what the command printed and its log, whose first line
+has runshed's version. Neither has a key in it, but they show your computer's name, your repos' names and your public
+address: take those out.

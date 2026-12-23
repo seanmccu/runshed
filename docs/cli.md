@@ -72,18 +72,25 @@ runshed config                  # the settings it reads, checked, as config.toml
 Every command takes these, before its name (`runshed --quiet test`):
 
 - `--config FILE` reads FILE instead of your `config.toml`: [configuration.md](configuration.md).
-- `--quiet` prints only the `!!` (warning) and `FAIL` lines.
+- `--quiet` prints only problems: the `!!` (warning) and `FAIL` lines, and errors.
+- `--verbose` also prints the log's lines on standard error as they happen ([below](#logs)): each program that is run
+  and each web request. `RUNSHED_DEBUG=1` does the same.
 
 `runshed --version` prints the version.
+
+What a command found or did, and what it was asked for, goes to standard output: `==>` headings with `ok`, `!!` and
+`FAIL` lines, a table, or JSON. What there is to say about the run itself goes to standard error, as `runshed: ...`:
+`runshed: settings: ...` names the files the settings come from, and `runshed: error: ...` is what ended the command. A command that failed says last where its log is.
 
 | Exit code | Meaning |
 |---|---|
 | 0 | everything passed |
-| 1 | something failed: a `FAIL` line says what |
+| 1 | something failed: a `FAIL` line, or `runshed: error: ...`, says what |
 | 2 | a usage mistake |
 | 130 | stopped with Ctrl+C |
 
-`status` and `config` take `--json`. Read those in a script, not the text, which may change.
+`status` and `config` take `--json`, which prints one JSON object on standard output and nothing else there. Read
+those in a script, not the text, which may change.
 
 **`status --json`** has:
 
@@ -104,6 +111,21 @@ Every command takes these, before its name (`runshed --quiet test`):
 
 ## Logs
 
-The service writes to `logs/serve.log` in the home folder, and its state (what `status` reads) to `state.json` beside
-it. `runshed serve` also writes its log to standard output (`docker logs` in a container), which the service drops. On
-a Mac, a crash's error goes to `launchd.log` there; on Linux, to systemd's journal (`journalctl --user -u runshed`).
+**Every command** writes a log, in `logs/` in the home folder: `<date>-<time>-<command>-<process ID>.log`. It has the
+command, runshed's version, each program that was run (its arguments, exit code and time), each web request (its
+address, status and time), every line that was printed, and where in the code an error nobody expected came from. The
+newest 10 of each command are kept.
+
+**The service** writes to `logs/serve.log`, at most 4 files of 1 MB, without the programs and requests: it asks GitHub
+every few seconds, so they would push out what it did within hours. To see them too, run `runshed restart` with
+`RUNSHED_DEBUG=1` set, and without it afterwards. A `serve` that ends before it serves, as with a wrong setting, says
+why in a log of its own, like every command. The service's state (what `status` reads) is in `state.json` in the home
+folder.
+
+`runshed serve` also writes its log to standard output (`docker logs` in a container), which the service drops. On a
+Mac, what Python itself prints when it can't start goes to `launchd.log` there; on Linux, to systemd's journal
+(`journalctl --user -u runshed`).
+
+**No secret is in a log:** not what a program gets on standard input or in its environment, a program's output, a
+request's query, headers or body, the App's key or a runner's single-use config (`***` stands in its place). A log does
+name your computer, your repos and your public address.
