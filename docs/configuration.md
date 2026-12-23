@@ -5,8 +5,12 @@ runshed works without any settings of yours. To change something, put it in your
 ## The home folder
 
 `~/.runshed` (`%USERPROFILE%\.runshed` on Windows), or the folder `RUNSHED_HOME` names. It holds your `config.toml`,
-the App's key (a file only you can read, not in a keychain), this computer's ID, the tools, the VMs, and the
-service's state and log.
+the App's key (a file only you can read, not in a keychain), this computer's ID, the tools, the VMs, the service's
+state, and the logs.
+
+`RUNSHED_DEBUG=1` is `--verbose` for where no switch can be passed: a command prints its log's lines on standard error
+as they happen, and with `runshed start` or `restart`, the service's log has each program and request, until it's
+started without ([cli.md](cli.md#logs)).
 
 ## config.toml
 

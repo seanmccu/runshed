@@ -12,9 +12,9 @@ import sys
 import time
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
-from typing import Any, TextIO
+from typing import Any
 
-from . import _checks, _github, _linux, _macos, _pin, _power, _public, _repos, _service, _tools, _windows
+from . import _checks, _github, _linux, _log, _macos, _pin, _power, _public, _repos, _service, _tools, _windows
 from ._errors import GitHubError, RunshedError, SettingsError
 from ._fleet import Backend, Fleet, runner_prefix
 from ._github import AppInfo, GitHub
@@ -23,7 +23,7 @@ from ._linux import SbxLinux
 from ._macos import TartMacos
 from ._report import Report
 from ._runner import Runner
-from ._settings import Settings, System
+from ._settings import DEBUG_ENV_VAR, Settings, System
 from ._windows import WindowsSandbox
 
 APP_NAME = "runshed"
@@ -209,11 +209,12 @@ class Runshed:
 
     # ---- the service ----
 
-    def serve(self, *, ticks: int | None = None, echo: TextIO | None = None) -> None:
-        """The loop the service runs, or a container's command. echo: where the log goes too (standard output).
+    def serve(self, *, ticks: int | None = None, on_start: Callable[[], None] = lambda: None) -> None:
+        """The loop the service runs, or a container's command. on_start: called once no other serve runs here, and
+        before the first line of the log: it moves the log to the service's file, which only one process may write.
         ticks: stop after that many (tests)."""
         lock = _service.SingleInstance(self.data_dir)
-        _service.logger(self.data_dir, echo)
+        on_start()
         stop = _service.stop_file(self.data_dir)
         stop.unlink(missing_ok=True)
         phase = "starting"   # until the first tick ends: it calls GitHub several times for each repo
@@ -317,7 +318,8 @@ class Runshed:
         updated = float(state.get("updated", 0) or 0)
         return bool(state.get("running")) and self._clock() - updated < max(3 * self.settings.poll_seconds, 90)
 
-    def start(self, report: Report) -> None:
+    def start(self, report: Report, *, debug: bool = False) -> None:
+        """debug: the service's log is at debug level, until it's started without."""
         task = self._service()
         report.section("Service")
         for system, why in self._can_start().items():
@@ -325,7 +327,9 @@ class Runshed:
         if (Path(sys.prefix) / "pyvenv.cfg").is_file() and (Path(sys.prefix).parent / "pyproject.toml").is_file():
             report.warn("running from a checkout: the task runs this checkout's environment (uv tool install the "
                         "package for a service that doesn't change with the checkout)")
-        task.install(_service.serve_command(self.settings.config, self.data_dir))
+        if debug:
+            report.say(f"its log is at debug level, as {DEBUG_ENV_VAR} is set: runshed restart without it ends that")
+        task.install(_service.serve_command(self.settings.config, self.data_dir, debug=debug))
         since = self._clock()
         task.start()
         for _ in range(30):
@@ -339,9 +343,10 @@ class Runshed:
                                 "where)")
                 return
             self._sleep(1)
-        report.bad(f"the service didn't start within 30 seconds: see {_service.log_file(self.data_dir)}")
+        report.bad("the service didn't start within 30 seconds: serve's newest log says why, in "
+                   f"{_log.folder(self.data_dir)}")
 
-    def restart(self, report: Report) -> None:
+    def restart(self, report: Report, *, debug: bool = False) -> None:
         """Stops the service and starts it again, but only once start's needs are met: a running service is left
         alone when it couldn't start again."""
         self._service()
@@ -350,7 +355,7 @@ class Runshed:
         except SettingsError as e:
             raise SettingsError([*e.problems, "the service was left as it was"]) from None
         self.stop(report)
-        self.start(report)
+        self.start(report, debug=debug)
 
     def stop(self, report: Report) -> None:
         """Asks serve to stop through the stop file. Without a service (a container), it stops serve all the same,
@@ -404,7 +409,7 @@ class Runshed:
             "fallback": self.fallback(),
             "stale_seconds": self.settings.stale_seconds,
             "slots": state.get("slots", []),
-            "log": str(_service.log_file(folder)),
+            "log": str(_log.service_file(folder)),
         }
 
     def test(self, report: Report, *, probe: bool = True, workflow: bool = False, probe_timeout: float = 900

@@ -4,14 +4,18 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
 import os
+import platform
 import re
+import shlex
 import sys
 import time
+import traceback
 import webbrowser
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
-from typing import Any, TextIO
+from typing import Any, TextIO, cast
 
 from . import _config
 from . import _github as _github_store
@@ -19,11 +23,14 @@ from ._app import APP_NAME, Runshed, fallback_words, repos_from
 from ._checks import LANGUAGES_WORKFLOW, PROBE_WORKFLOW
 from ._errors import RunshedError, SettingsError
 from ._http import UrllibHttp
+from ._log import Printed, RunLog, debug_wanted
 from ._manifest_page import ManifestPage
 from ._paths import home_dir
 from ._report import Level, Line, Report
 from ._runner import SubprocessRunner
-from ._settings import CONFIG_ENV_VAR, DEFAULTS, HOME_ENV_VAR, Settings, load_settings, tables
+from ._settings import CONFIG_ENV_VAR, DEBUG_ENV_VAR, DEFAULTS, HOME_ENV_VAR, Settings, load_settings, tables
+
+log = logging.getLogger(__name__)
 
 PROG = "runshed"
 PORT_HELP = ("the port, on this computer only, of the page that creates the App (default: any free one); choose it to "
@@ -49,6 +56,9 @@ def build_parser() -> argparse.ArgumentParser:
     # The home folder, when it isn't ~/.runshed or the one RUNSHED_HOME names: how start hands it to the service
     p.add_argument("--home", type=Path, help=argparse.SUPPRESS)
     p.add_argument("--quiet", action="store_true", help="print only problems: !! and FAIL lines, warnings and errors")
+    p.add_argument("--verbose", action="store_true",
+                   help=f"also print the log's lines on standard error as they happen: each program that is run and "
+                        f"each web request ({DEBUG_ENV_VAR}=1 does the same)")
     p.add_argument("--version", action="version", version=f"%(prog)s {_version()}")
     sub = p.add_subparsers(dest="command", metavar="<command>", required=True)
 
@@ -304,10 +314,11 @@ downloads to {folder}.""", file=out, flush=True)
                 "deleted the download")
 
 
-def _init(app: Runshed, out: TextIO, report: Report, *, join: bool = False, port: int | None = None) -> int:
+def _init(app: Runshed, out: TextIO, report: Report, *, join: bool = False, port: int | None = None,
+          debug: bool = False) -> int:
     """setup, app, start and test, in order. Each step skips what's done, so it picks up where it stopped.
     join: the App comes from another computer of yours, with a key of this one's own. port: of the page that
-    creates the App."""
+    creates the App. debug: as start's."""
     if app.setup(report, elevate=True, keep_going=True):
         report.say("Reboot, then run runshed init again: it picks up from here.")
         return 0
@@ -323,7 +334,7 @@ def _init(app: Runshed, out: TextIO, report: Report, *, join: bool = False, port
         report.section("Service")
         report.good("running (runshed restart after changing a setting)")
     elif app.has_service:
-        app.start(report)
+        app.start(report, debug=debug)
     else:
         report.section("Service")
         report.warn("not running, and systemd doesn't run this computer (as in a container): start runshed serve, "
@@ -343,12 +354,13 @@ On another computer of yours: runshed init --join.""", file=out)
 Factory = Callable[[Settings, Path], Runshed]   # the settings and the home folder
 
 
-def run(args: argparse.Namespace, out: TextIO, err: TextIO, factory: Factory) -> int:
+def run(args: argparse.Namespace, home: Path, out: TextIO, err: TextIO, factory: Factory,
+        on_serve: Callable[[], None]) -> int:
+    """Runs a command. on_serve: called when serve starts to serve (Runshed.serve's on_start)."""
     def note(text: str) -> None:
         if not args.quiet:
             _message(text, err)
 
-    home = args.home or home_dir(APP_NAME, HOME_ENV_VAR)
     settings = load_settings(args.config, home)
     if args.command == "config":
         if args.json:
@@ -360,11 +372,11 @@ def run(args: argparse.Namespace, out: TextIO, err: TextIO, factory: Factory) ->
     if args.command not in ("serve", "pin") and not getattr(args, "json", False):
         note(_settings_note(settings))
     app = factory(settings, home)
-    show = Printer(out, args.quiet)
-    report = Report(show)
+    report = Report(Printer(out, args.quiet))
+    debug = debug_wanted(DEBUG_ENV_VAR)   # for the service too, which start hands it to; --verbose is this run's only
     match args.command:
         case "init":
-            return _init(app, out, report, join=args.join, port=args.port)
+            return _init(app, out, report, join=args.join, port=args.port, debug=debug)
         case "setup":
             if app.setup(report):
                 return 0
@@ -374,11 +386,11 @@ def run(args: argparse.Namespace, out: TextIO, err: TextIO, factory: Factory) ->
         case "app":
             return _create_app(app, args, out, report)
         case "start":
-            app.start(report)
+            app.start(report, debug=debug)
         case "stop":
             app.stop(report)
         case "restart":
-            app.restart(report)
+            app.restart(report, debug=debug)
         case "status":
             status = app.status()
             if args.json:
@@ -402,7 +414,7 @@ def run(args: argparse.Namespace, out: TextIO, err: TextIO, factory: Factory) ->
             app.pin(target, dry_run=args.dry_run, report=report, checksums=args.checksums,
                     github_token=os.environ.get("GITHUB_TOKEN") or None)
         case "serve":
-            app.serve(echo=out)
+            app.serve(on_start=on_serve)
     return 0 if report.ok else 1
 
 
@@ -412,16 +424,34 @@ def _factory(settings: Settings, home: Path) -> Runshed:
 
 def main(argv: Sequence[str] | None = None, factory: Factory = _factory,
          out: TextIO | None = None, err: TextIO | None = None) -> int:
-    """Runs the command line. Returns the exit code: 0 ok, 1 something failed, 2 usage."""
-    out = out or sys.stdout
-    err = err or sys.stderr
+    """Runs the command line. Returns the exit code: 0 ok, 1 something failed, 2 usage, 130 stopped with Ctrl+C."""
+    screen, trace = out or sys.stdout, err or sys.stderr   # None under pythonw, which has neither
+    out, err = cast(TextIO, Printed(screen)), cast(TextIO, Printed(trace))
     args = build_parser().parse_args(argv)
+    home = args.home or home_dir(APP_NAME, HOME_ENV_VAR)
+    verbose = args.verbose or debug_wanted(DEBUG_ENV_VAR)
+    run_log = RunLog(home, args.command, debug=verbose, trace=trace if verbose else None)
+    log.info(f"{PROG} {_version()}, Python {platform.python_version()}, {platform.platform()}: "
+             f"{shlex.join([PROG, *(sys.argv[1:] if argv is None else argv)])}")
+    if run_log.problem:
+        _message(run_log.problem, err, "warning")
     try:
-        return run(args, out, err, factory)
+        code = run(args, home, out, err, factory, lambda: run_log.to_service(screen))
     except RunshedError as e:
         _message(str(e), err, "error")
-        return 1
+        code = 1
     except KeyboardInterrupt:
         print(file=err)   # off the line the terminal shows ^C on
         _message("stopped", err)
-        return 130
+        code = 130
+    except Exception as e:   # a bug: the log has where, or without one the screen
+        log.exception("an error nobody expected")
+        if run_log.path is None and not verbose:
+            traceback.print_exc(file=err)
+        _message(f"{type(e).__name__}: {e}", err, "error")
+        code = 1
+    if code == 1 and run_log.path is not None:
+        _message(f"the log is {run_log.path}", err)
+    log.info(f"exit {code}")
+    run_log.close()
+    return code
