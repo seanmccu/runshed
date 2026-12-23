@@ -72,6 +72,7 @@ def test_run_starts_the_bootstrap_as_system_and_returns_its_exit_code() -> None:
     assert call[:4] == ("wsb", "exec", "--id", ID) and call[-3:] == ("--run-as", "System", "--raw")
     assert (r"-File C:\ci-tools\bootstrap.ps1 -Dns 1.1.1.1,8.8.8.8 -Block 93.184.215.14,93.184.215.15 "
             "-JitConfig abc+/=") in call[5]
+    assert runner.secrets == ["abc+/="]   # which the log and an error then leave out
 
 
 def test_no_job_runs_without_the_public_address() -> None:

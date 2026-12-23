@@ -151,8 +151,8 @@ class SbxLinux:
         self._attached: dict[str, threading.Event] = {}   # each sandbox's runner, ended when it's set (destroy)
 
     def _sbx(self, *args: str, timeout: float = 120, check: bool = True, input: str | None = None,
-             stop: threading.Event | None = None) -> Completed:
-        return self._runner.run(["sbx", *args], timeout=timeout, check=check, input=input, stop=stop)
+             stop: threading.Event | None = None, secret: str | None = None) -> Completed:
+        return self._runner.run(["sbx", *args], timeout=timeout, check=check, input=input, stop=stop, secret=secret)
 
     @property
     def template(self) -> str:
@@ -283,7 +283,7 @@ class SbxLinux:
         ended = self._attached[handle] = threading.Event()
         try:
             done = self._sbx("exec", handle, RUNNER, "--jitconfig", jit_config, check=False, timeout=timeout,
-                             stop=ended)
+                             stop=ended, secret=jit_config)
         except CommandFailed as e:  # the timeout
             raise RunshedError(f"sandbox {handle}: the job ran over {timeout / 60:g} minutes") from e
         finally:

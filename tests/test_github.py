@@ -40,6 +40,7 @@ def test_the_setup_pages_links_fill_in_what_the_manifest_asks_for() -> None:
 def test_convert_manifest(pem: str) -> None:
     http = FakeHttp().on("POST", r"/app-manifests/abc/conversions$", reply(201, {"id": 5, "slug": "x", "pem": pem}))
     assert _github.convert_manifest(http, "abc") == (5, "x", pem)
+    assert http.secrets == ["abc"]   # it's in the URL, and until it's used it gets the key
     with pytest.raises(GitHubError, match="isn't a code"):
         _github.convert_manifest(http, "a b")
     with pytest.raises(GitHubError, match="works once"):

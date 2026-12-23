@@ -191,6 +191,7 @@ def test_each_job_gets_a_sandbox_from_the_template_and_the_runner_runs_attached(
     assert linux.run("runshed-pc-linux-abc", "abc+/=", 600) == 0
     assert fake.calls[-1] == ("sbx", "exec", "runshed-pc-linux-abc", "/home/agent/actions-runner/run.sh",
                               "--jitconfig", "abc+/=")
+    assert fake.secrets[-1] == "abc+/="   # which the log and an error then leave out
     linux.destroy("runshed-pc-linux-abc")
     assert fake.calls[-1] == ("sbx", "rm", "-f", "runshed-pc-linux-abc")
 
@@ -273,7 +274,7 @@ def test_deleting_a_sandbox_ends_its_runner_when_sbx_doesnt() -> None:
     class Hangs(FakeRunner):
         def run(self, args: Sequence[str], *, input: str | None = None, check: bool = True,
                 timeout: float | None = None, env: Mapping[str, str] | None = None, cwd: Path | None = None,
-                stop: threading.Event | None = None) -> Completed:
+                stop: threading.Event | None = None, secret: str | None = None) -> Completed:
             if tuple(args[:2]) != ("sbx", "exec"):
                 return super().run(args, input=input, check=check, timeout=timeout, env=env, cwd=cwd, stop=stop)
             self.calls.append(tuple(args))

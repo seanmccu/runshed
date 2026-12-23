@@ -215,8 +215,10 @@ class TartMacos:
         # Tart finds softnet on PATH (macOS's, so ":" whatever computer the tests run on)
         return {"TART_HOME": str(tart_home(self._data_dir)), "PATH": f"{self.softnet.parent}:{self._path}"}
 
-    def _tart(self, *args: str, timeout: float = 120, check: bool = True, input: str | None = None) -> Completed:
-        return self._runner.run([str(self.tart), *args], timeout=timeout, check=check, input=input, env=self._env())
+    def _tart(self, *args: str, timeout: float = 120, check: bool = True, input: str | None = None,
+              secret: str | None = None) -> Completed:
+        return self._runner.run([str(self.tart), *args], timeout=timeout, check=check, input=input, env=self._env(),
+                                secret=secret)
 
     # ---- what's there ----
 
@@ -366,7 +368,7 @@ class TartMacos:
             # The guest agent runs commands as the image's user; a login shell gives the runner its usual
             # environment (Homebrew's PATH, LANG), as on GitHub's runners
             done = self._tart("exec", handle, *LOGIN_SHELL, RUNNER, "--jitconfig", jit_config, check=False,
-                              timeout=timeout)
+                              timeout=timeout, secret=jit_config)
         except CommandFailed as e:  # the timeout
             raise RunshedError(f"VM {handle}: the job ran over {timeout / 60:g} minutes") from e
         return done.returncode

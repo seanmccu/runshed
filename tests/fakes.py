@@ -27,14 +27,16 @@ class FakeHttp:
     def __init__(self) -> None:
         self.rules: list[tuple[str, re.Pattern[str], Answer]] = []
         self.requests: list[tuple[str, str, Any, dict[str, str]]] = []
+        self.secrets: list[str | None] = []   # what each request said to keep out of the log
 
     def on(self, method: str, pattern: str, answer: Answer) -> FakeHttp:
         self.rules.insert(0, (method, re.compile(pattern), answer))
         return self
 
     def request(self, method: str, url: str, *, json: Any = None, headers: Mapping[str, str] | None = None,
-                timeout: float = 30) -> Response:
+                timeout: float = 30, secret: str | None = None) -> Response:
         self.requests.append((method, url, json, dict(headers or {})))
+        self.secrets.append(secret)
         for m, pattern, answer in self.rules:
             if m == method and pattern.search(url):
                 return answer(method, url, json) if callable(answer) else answer
@@ -57,6 +59,7 @@ class FakeRunner:
     def __init__(self) -> None:
         self.rules: list[tuple[tuple[str, ...], Script]] = []
         self.calls: list[tuple[str, ...]] = []
+        self.secrets: list[str | None] = []   # what each run said to keep out of the log
 
     def on(self, prefix: Sequence[str], script: Script) -> FakeRunner:
         self.rules.insert(0, (tuple(prefix), script))
@@ -64,8 +67,9 @@ class FakeRunner:
 
     def run(self, args: Sequence[str], *, input: str | None = None, check: bool = True, timeout: float | None = None,
             env: Mapping[str, str] | None = None, cwd: Path | None = None,
-            stop: threading.Event | None = None) -> Completed:
+            stop: threading.Event | None = None, secret: str | None = None) -> Completed:
         self.calls.append(tuple(args))
+        self.secrets.append(secret)
         result: Completed = done()
         for prefix, script in self.rules:
             if tuple(args[: len(prefix)]) == prefix:
