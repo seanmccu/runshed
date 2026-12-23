@@ -36,6 +36,9 @@ uv run python tests/check_repo.py
 
 The tests use fakes for programs and HTTP (`tests/fakes.py`): they never reach GitHub or start a VM.
 
+What a command prints, on which stream and in which form (`AGENTS.md`, Code), is held by `tests/test_cli.py`, and by
+ruff's `T20` rule, which fails a `print` anywhere in the package but `cli.py`.
+
 ## On the machines
 
 CI never starts a VM, and the tests use fakes. So a change to what happens in or around a VM is tested on the

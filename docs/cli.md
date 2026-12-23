@@ -72,18 +72,23 @@ runshed config                  # the settings it reads, checked, as config.toml
 Every command takes these, before its name (`runshed --quiet test`):
 
 - `--config FILE` reads FILE instead of your `config.toml`: [configuration.md](configuration.md).
-- `--quiet` prints only the `!!` (warning) and `FAIL` lines.
+- `--quiet` prints only problems: the `!!` (warning) and `FAIL` lines, and errors.
 
 `runshed --version` prints the version.
+
+What a command found or did, and what it was asked for, goes to standard output: `==>` headings with `ok`, `!!` and
+`FAIL` lines, a table, or JSON. What there is to say about the run itself goes to standard error, as `runshed: ...`:
+`runshed: settings: ...` names the files the settings come from, and `runshed: error: ...` is what ended the command.
 
 | Exit code | Meaning |
 |---|---|
 | 0 | everything passed |
-| 1 | something failed: a `FAIL` line says what |
+| 1 | something failed: a `FAIL` line, or `runshed: error: ...`, says what |
 | 2 | a usage mistake |
 | 130 | stopped with Ctrl+C |
 
-`status` and `config` take `--json`. Read those in a script, not the text, which may change.
+`status` and `config` take `--json`, which prints one JSON object on standard output and nothing else there. Read
+those in a script, not the text, which may change.
 
 **`status --json`** has:
 

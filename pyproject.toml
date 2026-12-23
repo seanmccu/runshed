@@ -70,7 +70,13 @@ src = ["src"]
 include = ["src/**/*.py", "tests/**/*.py", "examples/**/*.py"]
 
 [tool.ruff.lint]
-select = ["E", "F", "W", "I", "B", "UP"]
+select = ["E", "F", "W", "I", "B", "UP", "T20"]
+
+# T20: no print. Only cli.py prints (AGENTS.md); the tests' own scripts and the examples print for whoever runs them
+[tool.ruff.lint.per-file-ignores]
+"src/runshed/cli.py" = ["T20"]
+"tests/**" = ["T20"]
+"examples/**" = ["T20"]
 
 [tool.mypy]
 strict = true

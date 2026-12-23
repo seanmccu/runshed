@@ -70,8 +70,11 @@ Then search them and the commands' `--help` for the old name or value before cal
 - Python 3.12+, typed (mypy strict), standard library plus `cryptography`. The commands are the public interface; the
   Python API is internal. A change to a command, a switch or `--json` output is called out in the PR and in
   `docs/cli.md`.
-- Only `cli.py` prints, reads the terminal or exits. Programs and HTTP go through the `Runner` and `Http` a class is
+- Only `cli.py` prints, reads the terminal or exits (ruff's `T20` fails a `print` elsewhere). Programs and HTTP go through the `Runner` and `Http` a class is
   given, so tests pass fakes. Tests never reach GitHub or start a VM.
+- A printed line is one of two kinds. What a command found or did goes through its `Report`, to standard output (`==>`,
+  `ok`, `!!`, `FAIL`); a table, JSON or text to paste goes there too. A message about the run goes to standard error, as
+  `runshed: error: ...`, `runshed: warning: ...` or `runshed: ...` (`_message` in `cli.py`).
 - Each system is a `Backend` (`src/runshed/_fleet.py`): ready, boot, run, probe, destroy. Its module
   (`_windows.py`, `_linux.py`, `_macos.py`) also has its `setup`. The core knows nothing about VMs.
 - What runs inside a VM lives in `src/runshed/payload/`. The Windows bootstrap is Windows PowerShell 5.1, ASCII,

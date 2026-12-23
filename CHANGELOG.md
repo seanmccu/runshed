@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Features
+  - The error that ends a command is `runshed: error: ...`, no longer `FAIL ...`, and the `settings:` note goes to standard error ([#179](https://github.com/seanmccu/runshed/pull/179))
+
 ## 0.5.0 - 2026-12-22
 
 - Features
