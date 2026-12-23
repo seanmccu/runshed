@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import io
 import itertools
 import json
@@ -18,7 +19,7 @@ from test_macos import MACOS, Vms, installed, tarred
 from test_macos import pinned as macos_pinned
 from test_tools import pinned, zipped
 
-from runshed import _github, _macos, _pin, _repos, _service, _windows
+from runshed import _github, _log, _macos, _pin, _repos, _service, _windows
 from runshed._app import ID_FILE, STATE_SECONDS, Runshed, computer_id, host_name
 from runshed._errors import CommandFailed, RunshedError, SettingsError
 from runshed._http import Response
@@ -65,6 +66,11 @@ def make(tmp_path: Path, runner: FakeRunner | None = None, http: FakeHttp | None
     return Runshed(settings or make_settings(), runner or FakeRunner(), http or github_http(), tmp_path,
                      platform=platform, clock=c, sleep=c.sleep, power=NoPower(), home=tmp_path / "home",
                      answering=answering)
+
+
+def script(call: Sequence[str]) -> str:
+    """The PowerShell script a call runs."""
+    return base64.b64decode(call[-1]).decode("utf-16-le")
 
 
 def texts(report: Report, level: Level | None = None) -> list[str]:
@@ -509,13 +515,15 @@ def test_serve_runs_ticks_writes_state_and_stops_cleanly(tmp_path: Path, pem: st
     _service.write_state(tmp_path, {"handles": {"windows": ["old"], "bsd": ["x"]}})
     runner = FakeRunner()
     out = io.StringIO()
-    make(tmp_path, runner, http).serve(ticks=2, echo=out)
+    run_log = _log.RunLog(tmp_path, "serve")
+    make(tmp_path, runner, http).serve(ticks=2, on_start=lambda: run_log.to_service(out))
+    run_log.close()
     state = _service.read_state(tmp_path)
     assert state is not None and state["running"] is False and state["serve"] == ["windows"]
     assert ("wsb", "stop", "--id", "old") in runner.calls
     assert "aren't downloaded" in str(state["ready"]["windows"])  # no tools yet: no heartbeat
     assert {c[2]["value"] for c in http.calls("PATCH", "variables/RUNSHED_WINDOWS_SEEN")} == {"0"}  # the stop's
-    assert "serving windows jobs" in _service.log_file(tmp_path).read_text(encoding="utf-8")
+    assert "serving windows jobs" in _log.service_file(tmp_path).read_text(encoding="utf-8")
     assert "serving windows jobs" in out.getvalue()   # standard output too: docker logs
 
 
@@ -540,7 +548,12 @@ def test_start_installs_and_starts_the_task_and_waits_for_serve(tmp_path: Path, 
     report = Report()
     app.start(report)
     assert any("serving windows jobs" in t for t in texts(report, Level.OK))
-    assert len([c for c in runner_calls.calls if c[0] == "powershell.exe"]) == 2  # install, start
+    calls = [c for c in runner_calls.calls if c[0] == "powershell.exe"]
+    assert len(calls) == 2 and "--verbose" not in script(calls[0])   # install, start
+    app.start(report, debug=True)   # with RUNSHED_DEBUG, which the task doesn't get
+    calls = [c for c in runner_calls.calls if c[0] == "powershell.exe"]
+    assert "--verbose serve" in script(calls[2])
+    assert any("runshed restart without it ends that" in t for t in texts(report, Level.INFO))
 
 
 def test_start_serves_the_systems_that_are_ready_and_warns_about_the_rest(tmp_path: Path, pem: str) -> None:

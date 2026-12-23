@@ -75,6 +75,11 @@ Then search them and the commands' `--help` for the old name or value before cal
 - A printed line is one of two kinds. What a command found or did goes through its `Report`, to standard output (`==>`,
   `ok`, `!!`, `FAIL`); a table, JSON or text to paste goes there too. A message about the run goes to standard error, as
   `runshed: error: ...`, `runshed: warning: ...` or `runshed: ...` (`_message` in `cli.py`).
+- A module logs through `logging.getLogger(__name__)`. Only `cli.py` decides where the lines go, through `_log.py`:
+  nothing else adds a handler. Every run writes a log, so a line in it must be fit for a bug report. Never log what a
+  program gets on standard input or in its environment, its output, a request's query, headers or body, or what was
+  read from a secrets file. A secret in a program's arguments or a URL is named to `Runner.run` or `Http.request` as
+  `secret`, and `***` stands in its place.
 - Each system is a `Backend` (`src/runshed/_fleet.py`): ready, boot, run, probe, destroy. Its module
   (`_windows.py`, `_linux.py`, `_macos.py`) also has its `setup`. The core knows nothing about VMs.
 - What runs inside a VM lives in `src/runshed/payload/`. The Windows bootstrap is Windows PowerShell 5.1, ASCII,

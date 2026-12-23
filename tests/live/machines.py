@@ -167,13 +167,23 @@ def run_quietly(command: Sequence[str], *, env: dict[str, str] | None = None, ti
                           timeout=timeout, cwd=cwd, check=False)
 
 
+def wait_until(ok: Callable[[], bool], timeout: float) -> bool:
+    deadline = time.time() + timeout   # not monotonic, which stands still while a Mac sleeps
+    while not ok():
+        if time.time() > deadline:
+            return False
+        time.sleep(1)
+    return True
+
+
 class Machine:
     """A throwaway machine: a home folder with its own config.toml and ID, the App's key through a link, and runshed
     serve run by the test. Its runners are named runshed-<host>-<its ID>-..."""
 
     def __init__(self, world: World, name: str, systems: Sequence[str], *, fallback: bool = False,
                  most: int | None = None, service: Mapping[str, object] | None = None,
-                 each: Mapping[str, object] | None = None) -> None:
+                 each: Mapping[str, object] | None = None, debug: bool = False) -> None:
+        self.debug = debug   # RUNSHED_DEBUG: its log has each program and request
         self.world, self.name, self.systems = world, name, tuple(systems)
         self.home = world.folder / name
         self.home.mkdir(parents=True)
@@ -192,7 +202,8 @@ class Machine:
     @property
     def env(self) -> dict[str, str]:
         clean = {k: v for k, v in os.environ.items() if not k.startswith("RUNSHED_")}
-        return clean | {"RUNSHED_HOME": str(self.home), "PYTHONIOENCODING": "utf-8"}
+        return clean | {"RUNSHED_HOME": str(self.home), "PYTHONIOENCODING": "utf-8"} | (
+            {"RUNSHED_DEBUG": "1"} if self.debug else {})
 
     def runshed(self, *args: str, timeout: float = 120) -> subprocess.CompletedProcess[str]:
         if args[:1] and args[0] in ("start", "stop", "restart", "init", "app"):
@@ -301,7 +312,13 @@ class Machine:
         found = re.findall(rf": {re.escape(system)} runner (\S+) for a queued job$", self.log(), re.MULTILINE)
         return [str(name) for name in found]
 
+    def logs(self) -> str:
+        """Every log in its home folder: serve's, and that of each command run on it."""
+        return "\n".join(path.read_text(encoding="utf-8", errors="replace")
+                         for path in sorted((self.home / "logs").glob("*.log*")))
+
     def log(self) -> str:
+        """What serve printed: its log's lines on standard output, and standard error."""
         try:
             return self.output.read_text(encoding="utf-8", errors="replace")
         except OSError:
@@ -324,10 +341,10 @@ class World:
 
     def machine(self, name: str, systems: Sequence[str], *, fallback: bool = False,
                 most: int | None = None, service: Mapping[str, object] | None = None,
-                each: Mapping[str, object] | None = None) -> Machine:
+                each: Mapping[str, object] | None = None, debug: bool = False) -> Machine:
         """A new machine for the scenario. service and each: more of its settings, in [service] and in every
-        system's own table (config_toml)."""
-        made = Machine(self, name, systems, fallback=fallback, most=most, service=service, each=each)
+        system's own table (config_toml). debug: with RUNSHED_DEBUG=1."""
+        made = Machine(self, name, systems, fallback=fallback, most=most, service=service, each=each, debug=debug)
         self.machines.append(made)
         return made
 

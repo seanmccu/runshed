@@ -9,6 +9,7 @@ src/runshed/                       its code: cli.py is the command line; the Pyt
   _app.py                          what the commands do; cli.py turns arguments into calls here and prints the reports
   _checks.py                       what runshed test checks, a function for each section of its report
   _report.py                       what a command found, line by line: the ok, !! and FAIL lines
+  _log.py                          where the log goes: a file for each run, the service's, and the trace of --verbose
   _errors.py                       the errors runshed raises, each saying what to do about it
   _fleet.py                        the service's core: a fresh VM for each queued job; the Backend of each system
   _cancel.py                       the runs the service cancels: to move them off a quiet machine, or for good
@@ -21,7 +22,7 @@ src/runshed/                       its code: cli.py is the command line; the Pyt
   _github.py, _manifest_page.py    the GitHub Apps and the API calls; the page that creates an App
   _keys.py                         the App's key, in a file only you can read
   _repos.py, _workflows.py         repo check and repo add; reading a clone's workflows for where each job runs
-  _service.py                      the service in the background (task, LaunchAgent, systemd unit), state and log
+  _service.py                      the service in the background (task, LaunchAgent, systemd unit), and its state
   _power.py                        a Mac's sleep: the heartbeat is cleared first
   _config.py, _settings.py         reading the settings in layers, and checking them
   _paths.py                        the home folder, ~/.runshed

@@ -111,8 +111,9 @@ def test_the_error_that_ends_a_run_goes_to_standard_error_in_one_form(tmp_path: 
     wrong = tmp_path / "wrong.toml"
     wrong.write_text("[linux]\nmxa = 1\nmin = 2\n", encoding="utf-8")
     code, out, err = run(tmp_path, "--config", str(wrong), "config")
-    assert code == 1 and out == "" and len(err.splitlines()) == 2
-    assert all(line.startswith("runshed: error: ") for line in err.splitlines())
+    *problems, where = err.splitlines()
+    assert code == 1 and out == "" and len(problems) == 2 and where.startswith("runshed: the log is ")
+    assert all(line.startswith("runshed: error: ") for line in problems)
 
 
 def test_ctrl_c_is_a_note_and_exits_with_130(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -262,7 +263,7 @@ class InitApp:
     def running(self) -> bool:
         return self._running
 
-    def start(self, report: Report) -> None:
+    def start(self, report: Report, *, debug: bool = False) -> None:
         self.steps.append("start")
 
     def test(self, report: Report) -> None:

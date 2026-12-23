@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import base64
-import io
 from pathlib import Path
 
 import pytest
@@ -31,33 +30,6 @@ def test_only_one_serve_at_a_time(tmp_path: Path) -> None:
     _service.SingleInstance(tmp_path).release()
 
 
-def test_the_log_goes_to_the_data_folder(tmp_path: Path) -> None:
-    log = _service.logger(tmp_path)
-    log.info("hello")
-    for handler in log.handlers:
-        handler.flush()
-    assert "hello" in _service.log_file(tmp_path).read_text(encoding="utf-8")
-    for handler in list(log.handlers):
-        handler.close()
-        log.removeHandler(handler)
-
-
-def test_the_log_goes_to_standard_output_too_when_there_is_one(tmp_path: Path) -> None:
-    out = io.StringIO()
-    log = _service.logger(tmp_path, out)
-    log.info("hello")
-    assert out.getvalue().endswith(" INFO hello\n")
-    log = _service.logger(tmp_path)   # a later serve under pythonw, with no standard output: the file only
-    log.info("again")
-    for handler in log.handlers:
-        handler.flush()
-    assert "again" not in out.getvalue()
-    assert "hello" in (text := _service.log_file(tmp_path).read_text(encoding="utf-8")) and "again" in text
-    for handler in list(log.handlers):
-        handler.close()
-        log.removeHandler(handler)
-
-
 def test_serve_command_uses_pythonw_when_there_is_one(tmp_path: Path) -> None:
     python = tmp_path / "python.exe"
     home = Path("C:/Users/me/.runshed")
@@ -67,6 +39,7 @@ def test_serve_command_uses_pythonw_when_there_is_one(tmp_path: Path) -> None:
     assert _service.serve_command(Path("C:/my config.toml"), home, str(python)) == [
         str(tmp_path / "pythonw.exe"), "-m", "runshed", "--home", str(home), "--config",
         str(Path("C:/my config.toml")), "serve"]
+    assert _service.serve_command(None, home, str(python), debug=True)[-3:] == [str(home), "--verbose", "serve"]
 
 
 def test_the_task_runs_serve_at_sign_in() -> None:

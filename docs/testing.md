@@ -37,7 +37,9 @@ uv run python tests/check_repo.py
 The tests use fakes for programs and HTTP (`tests/fakes.py`): they never reach GitHub or start a VM.
 
 What a command prints, on which stream and in which form (`AGENTS.md`, Code), is held by `tests/test_cli.py`, and by
-ruff's `T20` rule, which fails a `print` anywhere in the package but `cli.py`.
+ruff's `T20` rule, which fails a `print` anywhere in the package but `cli.py`. What the log has, and that a secret
+never gets there, is held by `tests/test_log.py`, `tests/test_runner.py` and `tests/test_http.py`: they send a made-up
+secret through every way runshed hands one on. The live test's `debug-log` does it with a real job.
 
 ## On the machines
 

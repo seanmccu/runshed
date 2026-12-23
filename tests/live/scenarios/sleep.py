@@ -23,11 +23,11 @@ import re
 import subprocess
 import sys
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from datetime import datetime
 
 from github import variable
-from machines import Machine, Results, Runshed, Skip, Stop, World, keep_awake, running_macos_vms
+from machines import Machine, Results, Runshed, Skip, Stop, World, keep_awake, running_macos_vms, wait_until
 
 from scenarios import Scenario
 
@@ -86,15 +86,6 @@ def dark_wakes(log: str, since: datetime) -> int:
     """How often the Mac woke for some seconds without waking up, since a time, from what pmset -g log printed."""
     found = re.findall(r"^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) \S+ DarkWake\s", log, re.MULTILINE)
     return sum(datetime.fromisoformat(when) >= since for when in found)
-
-
-def wait_until(ok: Callable[[], bool], timeout: float) -> bool:
-    deadline = time.time() + timeout   # not monotonic, which stands still while a Mac sleeps
-    while not ok():
-        if time.time() > deadline:
-            return False
-        time.sleep(1)
-    return True
 
 
 def root(*command: str, ask: bool = False) -> bool:
