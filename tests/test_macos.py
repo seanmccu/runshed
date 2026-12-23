@@ -280,6 +280,7 @@ def test_each_job_gets_a_clone_of_the_base_vm_and_the_runner_runs_attached(tmp_p
     assert vms.calls("exec") == [("exec", name, "true")]
     assert macos.run(name, "abc+/=", 600) == 0
     assert vms.calls("exec")[-1] == ("exec", name, *_macos.LOGIN_SHELL, _macos.RUNNER, "--jitconfig", "abc+/=")
+    assert vms.runner.secrets[-1] == "abc+/="   # which the log and an error then leave out
     macos.destroy(name)
     assert vms.calls("stop")[-1] == ("stop", name, "--timeout", "30")
     assert vms.local == [BASE]

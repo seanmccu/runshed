@@ -3,15 +3,17 @@
 from __future__ import annotations
 
 import json
+import logging
 import socket
 import threading
+import traceback
 from collections.abc import Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
 from runshed._errors import NotRunning
-from runshed._http import UrllibHttp
+from runshed._http import UrllibHttp, WithGitHubToken
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -71,3 +73,35 @@ def test_no_answer_raises_not_running() -> None:
         port = s.getsockname()[1]
         with pytest.raises(NotRunning, match="did not answer"):
             UrllibHttp().request("GET", f"http://127.0.0.1:{port}/", timeout=5)
+
+
+SECRET = "made-up-5ecret"
+
+
+def test_each_request_gets_a_debug_line_without_its_query(server: str, caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.DEBUG, "runshed")
+    UrllibHttp().request("GET", f"{server}/thing?page=2")
+    UrllibHttp().request("GET", f"{server}/missing")
+    assert [line.partition(" after ")[0] for line in caplog.messages] == [
+        f"GET {server}/thing: HTTP 200", f"GET {server}/missing: HTTP 404"]
+    assert all(record.name == "runshed._http" for record in caplog.records)
+
+
+def test_a_secret_in_a_request_never_reaches_the_log(server: str, caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.DEBUG, "runshed")
+    http = WithGitHubToken(UrllibHttp(), SECRET)   # which hands on what to hide
+    answer = http.request("POST", f"{server}/codes/{SECRET}/use?key={SECRET}", json={"key": SECRET},
+                          headers={"Authorization": f"Bearer {SECRET}"}, secret=SECRET)
+    assert answer.json()["token"] == f"Bearer {SECRET}"   # it was sent
+    assert f"POST {server}/codes/***/use: HTTP 201 after " in caplog.text and SECRET not in caplog.text
+
+
+def test_a_secret_isnt_in_the_error_of_a_request_nothing_answered(caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.DEBUG, "runshed")
+    with socket.socket() as s:   # a port nothing listens on: bound, never listening
+        s.bind(("127.0.0.1", 0))
+        url = f"http://127.0.0.1:{s.getsockname()[1]}/codes"
+        with pytest.raises(NotRunning, match=r"/codes/\*\*\* did not answer") as failed:
+            UrllibHttp().request("GET", f"{url}/{SECRET}?key={SECRET}", timeout=5, secret=SECRET)
+    assert SECRET not in "".join(traceback.format_exception(failed.value))
+    assert f"GET {url}/***: no answer (" in caplog.text and SECRET not in caplog.text

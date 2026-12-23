@@ -88,11 +88,11 @@ class WindowsSandbox:
             return "the tools for its sandboxes aren't downloaded for the current pins (run runshed setup)"
         return None
 
-    def _exec(self, handle: str, command: str, timeout: float) -> int | None:
+    def _exec(self, handle: str, command: str, timeout: float, secret: str | None = None) -> int | None:
         """The command's exit code, or None when the sandbox couldn't start it. wsb exits 0 either way once the
         process ran: the process's own code is in its --raw output."""
         done = self._runner.run(["wsb", "exec", "--id", handle, "--command", command, "--run-as", "System", "--raw"],
-                                check=False, timeout=timeout)
+                                check=False, timeout=timeout, secret=secret)
         if not done.ok:
             return None
         try:
@@ -132,7 +132,7 @@ class WindowsSandbox:
             raise RunshedError("the runner's JIT config has characters it shouldn't")
         command = f"{self._bootstrap()} -JitConfig {jit_config}"
         try:
-            code = self._exec(handle, command, timeout)
+            code = self._exec(handle, command, timeout, secret=jit_config)
         except CommandFailed as e:  # the timeout
             raise RunshedError(f"sandbox {handle}: the job ran over {timeout / 60:g} minutes") from e
         if code is None:

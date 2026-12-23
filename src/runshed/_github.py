@@ -75,7 +75,8 @@ def convert_manifest(http: Http, code: str, api: str = API) -> tuple[int, str, s
     A code works once, within an hour. The App's other secrets in the answer are dropped."""
     if not _CODE.fullmatch(code):
         raise GitHubError("GitHub sent back something that isn't a code")
-    answer = http.request("POST", f"{api}/app-manifests/{code}/conversions", timeout=30, headers=_HEADERS)
+    answer = http.request("POST", f"{api}/app-manifests/{code}/conversions", timeout=30, headers=_HEADERS,
+                          secret=code)   # until it's used, it gets the App's private key
     if not answer.ok:
         raise GitHubError(f"GitHub didn't hand over the new App: HTTP {answer.status} (a code works once, within "
                           "an hour; run runshed app again)")
