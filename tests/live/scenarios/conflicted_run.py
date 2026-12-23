@@ -23,7 +23,7 @@ HOLD = 150             # how long a job keeps the VM busy, so that the pull requ
 START_SECONDS = 600    # for that job to start: a Windows VM takes 1 to 4 minutes
 CANCEL_SECONDS = 120   # GitHub works out the conflict within some seconds of the push, and the service polls
 RUN_SECONDS = 600      # for the run that was run again to get the VM and pass
-# What the service logs, once, when its App may not read pull requests (_fleet.NO_PULLS)
+# What the service logs, once, when its App may not read pull requests (_cancel.NO_PULLS)
 NO_PULLS = "may not read pull requests"
 NO_PERMISSION = ("the App the test uses has no Pull requests: Read-only permission, which this check needs: add it "
                  "in the App's settings and accept it on its installation (docs/setup.md, A permission a newer "

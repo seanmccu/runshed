@@ -10,6 +10,7 @@ src/runshed/                       its code: cli.py is the command line; the Pyt
   _report.py                       what a command found, line by line: the ok, !! and FAIL lines
   _errors.py                       the errors runshed raises, each saying what to do about it
   _fleet.py                        the service's core: a fresh VM for each queued job; the Backend of each system
+  _cancel.py                       the runs the service cancels: to move them off a quiet machine, or for good
   _windows.py, _tools.py           Windows jobs in Windows Sandbox: setup and each job's sandbox; the tools it gets
   _linux.py                        Linux jobs in sbx: the template and each job's sandbox
   _macos.py                        macOS jobs in Tart: setup, the base VM and each job's clone
@@ -30,7 +31,7 @@ src/runshed/                       its code: cli.py is the command line; the Pyt
   payload/linux/build.sh           builds the Linux template
   payload/macos/build.sh           builds the macOS base VM
   payload/<system>/probe.*         runshed test's checks of a fresh VM
-tests/                             pytest, with fakes for programs and HTTP (fakes.py)
+tests/                             pytest, with fakes for programs and HTTP (fakes.py) and the fleet (fleet_harness.py)
 tests/check_repo.py                the rules in AGENTS.md a script can check; --fix writes .claude/skills/
 tests/live/                        the live test: real jobs in real VMs, beside the installed service
 tests/live/scenarios/              its scenarios, one in each file, whose docstring says what it checks

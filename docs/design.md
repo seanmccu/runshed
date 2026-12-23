@@ -312,7 +312,7 @@ system's jobs to GitHub's runners while more than that many wait for a free VM o
 ## Runs cancelled for good
 
 Decided 2026-12-21 (#138, #140). The stranded rescue cancels a run only to re-run it. The service can also cancel a
-queued run for good, before it starts a VM for it (`Fleet._drop`):
+queued run for good, before it starts a VM for it (`Canceller.drop` in `_cancel.py`):
 
 - **Before any VM.** In each pass over a repo, the checks that cancel runs come first, and the jobs of a run they
   cancel are taken out of what the rest of the pass sees. So no runner is started for a run cancelled in the same
@@ -361,7 +361,7 @@ merge into the default branch can leave the others with a conflict. Every push q
 job gets the next VM ([Which job gets a free VM](#which-job-gets-a-free-vm)), so the runs most likely to be pointless
 ran first. A workflow's own `concurrency` can cancel its older runs, but each workflow of each served repo has to
 add it, and it does nothing about conflicts. So the service cancels two kinds of queued run
-(`Fleet._cancel_pointless`), each with a `[service]` switch that is on by default:
+(`Canceller.cancel_pointless`), each with a `[service]` switch that is on by default:
 
 - **Obsolete** (`cancel_obsolete_runs`): a newer run of the same workflow, for the same event and branch, is queued
   or in progress. It reads only fields of the runs list the service already fetches, so it costs no call. Only

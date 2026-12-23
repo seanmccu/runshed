@@ -22,7 +22,7 @@ import install  # noqa: E402
 import machines  # noqa: E402
 from scenarios import Found, Scenario, conflicted_run, every, sleep  # noqa: E402
 
-from runshed import _fleet, _macos, _service  # noqa: E402
+from runshed import _cancel, _macos, _service  # noqa: E402
 from runshed._settings import Names, System, load_settings  # noqa: E402
 
 
@@ -327,8 +327,8 @@ def test_a_scenario_that_stops_in_its_last_checks_fails_and_the_next_one_runs(
 
 def test_the_conflict_scenario_knows_the_services_line_for_a_missing_permission() -> None:
     # What the scenario skips on, and the lines both scenarios look for in a machine's log
-    assert conflicted_run.NO_PULLS == _fleet.NO_PULLS
-    source = (machines.ROOT / "src" / "runshed" / "_fleet.py").read_text(encoding="utf-8")
+    assert conflicted_run.NO_PULLS == _cancel.NO_PULLS
+    source = (machines.ROOT / "src" / "runshed" / "_cancel.py").read_text(encoding="utf-8")
     assert 'f"{repo}: its App {NO_PULLS}, so' in source
     assert "cancelled before it started: {why}" in source and '"the PR has a merge conflict"' in source
     assert 'f"run {max(newer, key=lambda r: r.run_number).run_id} is newer"' in source
