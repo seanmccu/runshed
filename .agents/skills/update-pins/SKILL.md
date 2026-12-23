@@ -26,9 +26,9 @@ The facts are in [Updating the pins](../../../docs/releasing.md#updating-the-pin
    the machines get counts, CI's own tools don't. Say the new version and the old one, and link the pull request, as
    [Commits and branches](../../../AGENTS.md#commits-and-branches) says. What to run to apply it goes in the pull
    request's description.
-6. **Run the checks** in `AGENTS.md`. For a tool from a GitHub release, also run
-   `uv run runshed pin --checksums --dry-run`, which fails on a sha256 that isn't its version's. It doesn't check Node.js
-   or the NuGet provider, and neither does CI: download the file and compare its sha256 yourself. Commit and push to the
+6. **Run the checks** in `AGENTS.md`. For a tool the VMs get, also run
+   `uv run runshed pin --checksums --dry-run`, which fails on a sha256 that isn't its version's. It doesn't check the
+   NuGet provider, and neither does CI: download the file and compare its sha256 yourself. Commit and push to the
    pull request's branch, or open one. Renovate stops updating a branch that someone else pushed to.
 7. **Test it on a machine** when the VMs get it: follow [test-on-machines](../test-on-machines/SKILL.md).
 
@@ -42,13 +42,13 @@ updates it: keep the two together.
 
 | Pin | Who updates it | What goes with it |
 |---|---|---|
-| The tools the VMs get, from GitHub releases: the Actions runner, Git, PowerShell, uv, shellcheck, Tart, softnet; and rustup, from its git tags | Renovate, versions only, in one pull request labelled `needs-pin` | `uv run runshed pin --checksums` on its branch writes the sha256s. CI fails until then |
+| The tools the VMs get, from GitHub releases: the Actions runner, Git, PowerShell, uv, shellcheck, Tart, softnet; rustup, from its git tags; and Node.js, from nodejs.org | Renovate, versions only, in one pull request labelled `needs-pin` | `uv run runshed pin --checksums` on its branch writes the sha256s. CI fails until then. Node.js stays on the pinned major version: change to another LTS line by hand, and the comment above it with it |
 | The Linux template's image | Renovate | Its tag (in the comment) and its digest change together |
 | The macOS base VM's image | Renovate, monthly | Only the digest. It has no release date, so the 14 days can't be checked |
-| Node.js and the NuGet provider, for Windows jobs | Nobody: change them by hand | Version and sha256. The comment above each says where the sha256 comes from. Node.js stays on the LTS line that comment names |
+| The NuGet provider, for Windows jobs | Nobody: change it by hand | Version and sha256. The comment above it says where the sha256 comes from |
 | `[linux.sbx]` version | Renovate, with the tools the VMs get | `deb_sha256`, which `runshed pin --checksums` writes. It's the sbx version runshed was tested with, so merge it only after `runshed test` passed with that version installed |
 | CI's actions, and uv in the workflows with `uv_build` in `pyproject.toml` | Renovate, weekly | Nothing |
-| gitleaks and actionlint, in `.github/workflows/ci.yml` | Nobody: change them by hand | Version and sha256, from the release's own checksums file |
+| gitleaks and actionlint, in `.github/workflows/ci.yml` | Renovate, versions only, in a pull request each labelled `needs-pin` | The `_SHA256` below the version, by hand, from the release's own checksums file (its pull request names the line). CI fails until then |
 | Python dependencies, in `pyproject.toml` and `uv.lock` | Renovate, weekly | By hand: `uv lock --upgrade-package <name>`, which keeps to the 14 days |
 
 `uv run runshed pin` takes the first three rows at once, each at least 14 days old. Use it only when asked for an update

@@ -477,8 +477,9 @@ so a new runner leaves 49 days to update. Nothing updated the pins but someone r
   file in a release (the runner has three). So the tools the VMs get come in one PR labelled `needs-pin`; on its
   branch, `runshed pin --checksums` writes the sha256 GitHub publishes for each pinned version. rustup has git tags,
   not GitHub releases: Renovate follows its tags, and `pin` takes its sha256 from the file Rust publishes beside
-  `rustup-init`. CI checks each
-  sha256 against its version, so the PR can't pass without it.
+  `rustup-init`. Node.js has no files on GitHub: both read nodejs.org's list of releases, and `pin` takes the sha256
+  from the release's `SHASUMS256.txt`. CI checks each sha256 against its version, so the PR can't pass without it.
+  gitleaks and actionlint run only in CI, which checks their sha256s as it downloads them: those are set by hand.
 - **Images:** sbx's daily builds have dated tags, so Renovate follows the tag (in the comment above the image) and
   the 14 days hold. The macOS image has only `latest`; a digest has no release date, so Renovate offers it monthly
   without the wait. `runshed pin` still waits 14 days for it. The example container's Ubuntu has dated tags too

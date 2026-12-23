@@ -731,6 +731,10 @@ def test_pin_checksums_keeps_the_versions_and_writes_their_sha256s(tmp_path: Pat
         triple = "windows-msvc" if tool is _pin.WINDOWS_RUSTUP else "linux-gnu"
         http.on("GET", rf"rustup/archive/{rustup}/x86_64-[a-z]+-{triple}/",
                 reply(200, f"{keys[tool.sha_key]} *./rustup-init".encode()))
+    node = str(keys[_pin.NODE.version_key])   # nodejs.org's list, and the release's SHASUMS256.txt
+    http.on("GET", r"nodejs\.org/dist/index\.json$", reply(200, [{"version": f"v{node}", "date": "2026-11-11"}]))
+    http.on("GET", rf"nodejs\.org/dist/v{node}/SHASUMS256\.txt$",
+            reply(200, f"{keys[_pin.NODE.sha_key]}  {_pin.NODE.asset(node)}\n".encode()))
     # the runner's three files come from one release
     http.on("GET", r"repos/actions/runner/releases", reply(200, [{
         "tag_name": "v2.339.0", "published_at": "2026-12-01T00:00:00Z",
@@ -748,7 +752,7 @@ def test_pin_checksums_keeps_the_versions_and_writes_their_sha256s(tmp_path: Pat
     assert {k: v for k, v in after.items() if k != "runner"} == {k: v for k, v in pinned.items() if k != "runner"}
     report = Report()
     make(tmp_path, http=http).pin(config, dry_run=True, report=report, checksums=True)
-    assert report.ok and texts(report, Level.OK) == ["each of the 12 sha256s is its version's"]
+    assert report.ok and texts(report, Level.OK) == ["each of the 13 sha256s is its version's"]
 
 
 def test_the_services_runner_check(tmp_path: Path) -> None:
@@ -1042,6 +1046,9 @@ def test_pin_writes_the_newest_pins(tmp_path: Path) -> None:
     http.on("GET", r"rust-lang/rustup/git/ref/tags/1\.30\.0$", reply(200, {"object": {"type": "commit", "sha": "c"}}))
     http.on("GET", r"rust-lang/rustup/git/commits/c$", reply(200, {"committer": {"date": "2026-01-01T00:00:00Z"}}))
     http.on("GET", r"static\.rust-lang\.org/rustup/archive/1\.30\.0/", reply(200, f"{sha} *./rustup-init".encode()))
+    http.on("GET", r"nodejs\.org/dist/index\.json$", reply(200, [{"version": "v22.99.0", "date": "2026-01-01"}]))
+    http.on("GET", r"nodejs\.org/dist/v22\.99\.0/SHASUMS256\.txt$",
+            reply(200, f"{sha}  node-v22.99.0-win-x64.zip\n".encode()))
     image = "sha256:" + "d" * 64
     http.on("GET", r"hub\.docker\.com/v2/namespaces/sbx/repositories/shell-docker-image/tags", reply(200, {"results": [
         {"name": "latest", "digest": "sha256:" + "e" * 64, "tag_last_pushed": "2026-01-01T00:00:00Z"},
@@ -1070,7 +1077,8 @@ def test_pin_writes_the_newest_pins(tmp_path: Path) -> None:
     assert pins["runner"]["linux_x64_sha256"] == sha and pins["linux"]["shellcheck"]["version"] == "0.12.0"
     assert pins["linux"]["rustup"] == {"version": "1.30.0", "sha256": sha}
     assert pins["windows"]["rustup"] == {"version": "1.30.0", "sha256": sha}
-    assert all("Authorization" not in c[3] for c in http.requests if "rust-lang.org" in c[1])
+    assert pins["windows"]["node"] == {"version": "22.99.0", "sha256": sha}
+    assert all("Authorization" not in c[3] for c in http.requests if "rust-lang.org" in c[1] or "nodejs.org" in c[1])
     assert pins["linux"]["sbx"] == {"version": "0.60.0", "deb_sha256": sha}
     assert pins["linux"]["image"] == f"docker.io/sbx/shell-docker-image@{image}"
     assert f"# renovate: datasource=docker tag=20251231-{'a' * 40}\n" in text

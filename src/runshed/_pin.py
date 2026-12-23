@@ -1,8 +1,8 @@
 """runshed pin: each tool's newest release that is at least 14 days old, with its file's sha256 as GitHub publishes it
-(rustup's: by its git tag's date, with the sha256 its project publishes), the Linux base image's newest daily build
-at least 14 days old, and the macOS base image's latest build once it is 14 days old, by digest, written to the
-package's defaults/config.toml (in a checkout). Also when the pinned Actions runner stops getting jobs, which test
-and the service check."""
+(rustup's: by its git tag's date, with the sha256 its project publishes; Node.js's: the newest of the pinned major
+version, from nodejs.org), the Linux base image's newest daily build at least 14 days old, and the macOS base image's
+latest build once it is 14 days old, by digest, written to the package's defaults/config.toml (in a checkout). Also
+when the pinned Actions runner stops getting jobs, which test and the service check."""
 
 from __future__ import annotations
 
@@ -27,6 +27,7 @@ RUNNER_LIFE = timedelta(days=63)   # GitHub stops sending jobs to a runner this 
 RUNNER_STOP = timedelta(days=61)   # the service stops taking jobs this long after, two days before GitHub stops
 API = "https://api.github.com"
 HUB = "https://hub.docker.com/v2"
+NODE_DIST = "https://nodejs.org/dist"
 BASE_IMAGE_KEY: Key = ("linux", "image")
 MACOS_IMAGE_KEY: Key = ("macos", "image")
 OCI_MANIFEST = "application/vnd.oci.image.manifest.v1+json"
@@ -87,12 +88,26 @@ WINDOWS_RUSTUP = TaggedTool("rust-lang/rustup", ("windows", "rustup", "version")
                             lambda v: f"https://static.rust-lang.org/rustup/archive/{v}/x86_64-pc-windows-msvc/"
                                       "rustup-init.exe.sha256")
 TAGGED = (RUSTUP, WINDOWS_RUSTUP)
+
+
+@dataclass(frozen=True)
+class NodeTool:
+    """Node.js: nodejs.org lists its releases and their dates, and publishes the sha256s of each one's files."""
+
+    repo: str
+    version_key: Key
+    sha_key: Key
+    asset: Callable[[str], str]   # a version -> the file's name
+
+
+NODE = NodeTool("nodejs/node", ("windows", "node", "version"), ("windows", "node", "sha256"),
+                lambda v: f"node-v{v}-win-x64.zip")
 _RELEASE_TAG = re.compile(r"\d+\.\d+\.\d+")
 
 
 @dataclass(frozen=True)
 class Pin:
-    tool: PinnedTool | TaggedTool
+    tool: PinnedTool | TaggedTool | NodeTool
     version: str
     sha256: str
     published: datetime
@@ -190,6 +205,48 @@ def newest_tagged(http: Http, tool: TaggedTool, now: datetime) -> Pin:
 def tagged_of(http: Http, tool: TaggedTool, version: str) -> Pin:
     """The pinned version's sha256: pin --checksums, after Renovate changed the version."""
     return Pin(tool, version, tagged_sha256(http, tool, version), tag_date(http, tool.repo, version))
+
+
+def node_releases(http: Http) -> dict[str, datetime]:
+    """Node.js's releases (X.Y.Z, so no pre-release), each with its date."""
+    answer = http.request("GET", f"{NODE_DIST}/index.json", timeout=30)
+    data = answer.json() if answer.ok else None
+    if not isinstance(data, list):
+        raise GitHubError(f"nodejs.org, Node.js's releases: HTTP {answer.status}")
+    found = {str(r.get("version", "")).removeprefix("v"): r.get("date") for r in data if isinstance(r, dict)}
+    return {version: _when(date).replace(tzinfo=UTC) for version, date in found.items()
+            if _RELEASE_TAG.fullmatch(version) and isinstance(date, str)}
+
+
+def node_sha256(http: Http, version: str) -> str:
+    """The sha256 of the version's file, from the release's SHASUMS256.txt: '<sha256>  <file>' lines."""
+    url, name = f"{NODE_DIST}/v{version}/SHASUMS256.txt", NODE.asset(version)
+    answer = http.request("GET", url, timeout=30)
+    for line in answer.text.splitlines() if answer.ok else []:
+        words = line.split()
+        if len(words) == 2 and words[1] == name and re.fullmatch(r"[0-9a-f]{64}", words[0]):
+            return words[0]
+    raise GitHubError(f"{url} gave no sha256 of {name} (HTTP {answer.status})")
+
+
+def newest_node(http: Http, pinned: str, now: datetime) -> Pin:
+    """Node.js's newest release at least MIN_AGE old with the pinned version's major: another major is chosen by
+    hand."""
+    major = _version_order(pinned)[0]
+    old_enough = {version: date for version, date in node_releases(http).items()
+                  if _version_order(version)[0] == major and now - date >= MIN_AGE}
+    if not old_enough:
+        raise GitHubError(f"{NODE.repo} has no {major}.x release at least {MIN_AGE.days} days old")
+    version = max(old_enough, key=_version_order)
+    return Pin(NODE, version, node_sha256(http, version), old_enough[version])
+
+
+def node_of(http: Http, version: str) -> Pin:
+    """The pinned version's sha256: pin --checksums, after Renovate changed the version."""
+    published = node_releases(http).get(version)
+    if published is None:
+        raise GitHubError(f"{NODE.repo} has no release {version}")
+    return Pin(NODE, version, node_sha256(http, version), published)
 
 
 def _version_order(version: str) -> tuple[int, ...]:
@@ -345,7 +402,8 @@ def pin(http: Http, settings: Settings, config: Path, *, dry_run: bool, report: 
     """Writes the newest pins into config (runshed pin): each tool's newest release and each base image's newest
     build, each at least MIN_AGE old."""
     report.section("Pins")
-    pins = [newest(http, tool, now()) for tool in TOOLS] + [newest_tagged(http, tool, now()) for tool in TAGGED]
+    pins = ([newest(http, tool, now()) for tool in TOOLS] + [newest_tagged(http, tool, now()) for tool in TAGGED]
+            + [newest_node(http, settings.windows.node.version, now())])
     for p in pins:
         report.say(f"{dotted(p.tool.version_key)} = {p.version} ({p.published:%Y-%m-%d})")
     image = newest_image(http, settings.linux.base_image, now())
@@ -368,12 +426,13 @@ def pin(http: Http, settings: Settings, config: Path, *, dry_run: bool, report: 
 
 
 def checksums(http: Http, config: Path, *, dry_run: bool, report: Report) -> None:
-    """Renovate changes a tool's version and not its sha256: this writes the sha256 GitHub publishes for the
+    """Renovate changes a tool's version and not its sha256: this writes the sha256 published for the
     version pinned. A dry run fails on each one that isn't its version's (CI's check)."""
     report.section("Checksums")
     pinned = read(config)
     pins = ([release_of(http, tool, str(pinned.get(tool.version_key, ""))) for tool in TOOLS]
-            + [tagged_of(http, tool, str(pinned.get(tool.version_key, ""))) for tool in TAGGED])
+            + [tagged_of(http, tool, str(pinned.get(tool.version_key, ""))) for tool in TAGGED]
+            + [node_of(http, str(pinned.get(NODE.version_key, "")))])
     wrong = [p for p in pins if pinned.get(p.tool.sha_key) != p.sha256]
     if dry_run:
         for p in wrong:

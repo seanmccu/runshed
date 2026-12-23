@@ -276,14 +276,16 @@ version = "1.29.3"
 sha256 = "38027d51d69a5d05493627a0634dbea52d6cd793c8f072d2373d3f4163eec7db"
 
 # Node.js, the LTS line GitHub's Windows image has (22), from nodejs.org (its SHASUMS256.txt has the sha256 of
-# node-v<version>-win-x64.zip). Neither Renovate nor runshed pin updates it: it isn't a GitHub release.
+# node-v<version>-win-x64.zip). Renovate and runshed pin keep to the major version pinned here: change to another LTS
+# line by hand. Apply with runshed setup, then runshed restart.
 [windows.node]
+# renovate: datasource=node-version depName=node
 version = "22.23.5"
 sha256 = "4a191082e9706866830379d577d2cc8a50c776fcd9436a8d061b063ed0d9a0e3"
 
 # The NuGet provider, which Windows PowerShell's PowerShellGet needs for Install-Module (GitHub's Windows image has it;
 # without it Install-Module asks, and a job can't answer). Microsoft-signed, from the list Install-PackageProvider
-# reads (cdn.oneget.org). Neither Renovate nor runshed pin updates it: it isn't a GitHub release.
+# reads (cdn.oneget.org). Neither Renovate nor runshed pin updates it: Renovate can't read that list.
 [windows.nuget_provider]
 version = "2.8.5.208"
 sha256 = "de2ebfe08d13ab88efc596dcc2aa39982ebc61366a6a222789fadf8f902efc4a"
