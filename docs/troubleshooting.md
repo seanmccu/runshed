@@ -1,7 +1,8 @@
 # Troubleshooting
 
-Every command marks what is wrong with `FAIL`, and what may become a problem with `!!`. Most say what to do. Fix the
-first one, then run the same command again: `init` and `setup` go on from where they stopped.
+Every command marks what is wrong with `FAIL`, and what may become a problem with `!!`. A command that can't go on ends
+with `runshed: error: ...`. Most say what to do. Fix the first one, then run the same command again: `init` and `setup`
+go on from where they stopped.
 
 These show what is going on:
 
