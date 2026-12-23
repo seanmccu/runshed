@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import logging
 import sys
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -32,6 +34,18 @@ def make_settings(platform: str = "win32", **values: str) -> Settings:
         else:
             base[key] = value.split() if isinstance(_DEFAULTS[key], list) else value
     return settings_from_values(base, platform=platform, environ=environ)
+
+
+@pytest.fixture(autouse=True)
+def own_log() -> Iterator[None]:
+    """Each test starts without the handlers another one gave runshed's logger, whose files are closed."""
+    yield
+    logger = logging.getLogger("runshed")
+    for handler in list(logger.handlers):
+        handler.close()
+        logger.removeHandler(handler)
+    logger.setLevel(logging.NOTSET)
+    logger.propagate = True
 
 
 @pytest.fixture(autouse=True)

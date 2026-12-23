@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import platform as platform_module
 import re
@@ -27,10 +28,11 @@ from ._windows import WindowsSandbox
 
 APP_NAME = "runshed"
 STATE_SECONDS = 10   # how often a long pass over the repos rewrites the service's state, well within _running's limit
-_LEVELS = {"info": 20, "warn": 30, "error": 40}
 ID_FILE = "id"   # in the home folder: computer_id
 NO_SYSTEMD = ("systemd doesn't run this computer (as in a container), so runshed has no service here: run runshed "
               "serve in the foreground, as the container's command")
+
+log = logging.getLogger(__name__)
 
 
 def host_name(node: str | None = None) -> str:
@@ -211,7 +213,7 @@ class Runshed:
         """The loop the service runs, or a container's command. echo: where the log goes too (standard output).
         ticks: stop after that many (tests)."""
         lock = _service.SingleInstance(self.data_dir)
-        log = _service.logger(self.data_dir, echo)
+        _service.logger(self.data_dir, echo)
         stop = _service.stop_file(self.data_dir)
         stop.unlink(missing_ok=True)
         phase = "starting"   # until the first tick ends: it calls GitHub several times for each repo
@@ -231,7 +233,6 @@ class Runshed:
             written = self._clock()
 
         fleet = Fleet(self.settings, self.github(), self.backends(), host_name(),
-                      lambda level, text: log.log(_LEVELS.get(level, 20), text),
                       ident=computer_id(self.data_dir), clock=self._clock,
                       runner_check=self.runner_check, progress=progress)
         # launchd, systemd and docker stop serve with SIGTERM: stop as stop does, heartbeat off first
