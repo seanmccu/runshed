@@ -425,9 +425,6 @@ class GitHub:
             raise GitHubError(f"GitHub's answer about {repo} is not what it should be")
         return data
 
-    def is_private(self, repo: str) -> bool:
-        return bool(self.repo(repo).get("private"))
-
     def installed_repos(self) -> dict[str, bool]:
         """The repos the Apps are installed on, each through the App of its owner: each one's owner/name, and
         whether it's private. An archived repo is left out: it runs no jobs, and its variables can't be written.
