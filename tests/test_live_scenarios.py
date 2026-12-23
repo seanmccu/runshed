@@ -112,7 +112,7 @@ def test_the_sleep_scenario_reads_the_macs_last_wake_and_the_services_log() -> N
     assert sleep.between(f"INFO {sleep.OFF}\n", sleep.OFF, sleep.ON) is None   # it never heard the Mac wake
     assert sleep.between(f"INFO {sleep.ON}\n", sleep.OFF, sleep.ON) is None
     source = (ROOT / "src" / "runshed" / "_fleet.py").read_text(encoding="utf-8")
-    assert f'"info", "{sleep.OFF}"' in source and f'"info", "{sleep.ON}"' in source
+    assert f'log.info("{sleep.OFF}")' in source and f'log.info("{sleep.ON}")' in source
 
 
 def test_the_sleep_scenario_sees_a_job_handled_while_the_mac_slept() -> None:

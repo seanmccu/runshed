@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable
 from typing import cast
 
@@ -143,6 +144,20 @@ def job(repo: str = "me/one", label: str = "runshed-windows", n: int = 1, at: fl
     return QueuedJob(repo, n, n, "test", ("self-hosted", label), at)
 
 
+class Records(logging.Handler):
+    """Keeps each line runshed's modules log, with its level. conftest.py takes it off after the test."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.lines: list[tuple[str, str]] = []
+        logger = logging.getLogger("runshed")
+        logger.addHandler(self)
+        logger.setLevel(logging.INFO)
+
+    def emit(self, record: logging.LogRecord) -> None:
+        self.lines.append((record.levelname, record.getMessage()))
+
+
 class Harness:
     def __init__(self, settings: Settings | None = None, runner_check: RunnerCheck | None = None,
                  progress: Callable[[], bool] = lambda: True, *, github: FakeGitHub | None = None,
@@ -150,11 +165,10 @@ class Harness:
         self.github = github or FakeGitHub()
         self.backend = FakeBackend()
         self.now = now or [10_000.0]
-        self.logs: list[tuple[str, str]] = []
+        self.logs = Records().lines   # another harness's lines too, from when this one was made
         self.pending: list[Callable[[], None]] = []
         self.fleet = Fleet(settings or make_settings(), cast(GitHub, self.github), {WIN: self.backend}, "pc",
-                           lambda level, text: self.logs.append((level, text)), ident=ident,
-                           clock=lambda: self.now[0],
+                           ident=ident, clock=lambda: self.now[0],
                            spawn=self.pending.append, runner_check=runner_check, progress=progress)
 
     def run_threads(self) -> None:
