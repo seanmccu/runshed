@@ -10,16 +10,19 @@ old, in one weekly run, grouped by what moves together: the tools the VMs get, C
 `# renovate:` comment directly above a pin in `src/runshed/defaults/config.toml` says where it comes from, and
 `tests/check_repo.py` checks that one of `renovate.json`'s custom managers matches each.
 
-- **The tools the VMs get** (the Actions runner, Git, PowerShell, uv, shellcheck, rustup, Tart, softnet, sbx): Renovate
-  changes the versions only, in one pull request labelled `needs-pin`. On that branch run
+- **The tools the VMs get** (the Actions runner, Git, PowerShell, uv, shellcheck, Node.js, rustup, Tart, softnet, sbx):
+  Renovate changes the versions only, in one pull request labelled `needs-pin`. On that branch run
   `uv run runshed pin --checksums`, then commit and push the defaults: CI fails until the sha256s are the versions'.
+  Node.js stays on the pinned major version: change to another LTS line by hand.
+- **gitleaks and actionlint in CI:** a pull request each, labelled `needs-pin` too, with the version only. Set the
+  `_SHA256` below it in `.github/workflows/ci.yml` by hand: the pull request says where it comes from, and CI fails
+  until it's right.
 - **Digests with no release date** (the macOS base VM's image): monthly, since the 14 days can't be checked.
 - **The example container's base image:** set `ARG SNAPSHOT` in `examples/container/Dockerfile` to the new tag's
   date; `tests/check_repo.py` fails until then.
 - **sbx** (`[linux.sbx]`) comes in the same pull request. It's the version runshed was tested with: install it on each
   Linux computer and run `runshed test` before merging.
-- **Not tracked:** Node.js and the NuGet provider (for Windows jobs), and gitleaks and actionlint in CI. Change those
-  by hand.
+- **Not tracked:** the NuGet provider, for Windows jobs. Change it by hand.
 
 Each pull request says how to apply it: usually, once released, `runshed setup`, `runshed restart` and
 `runshed test` on each machine that uses it. The Actions runner can't wait: GitHub stops sending jobs to a runner 63

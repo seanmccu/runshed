@@ -211,3 +211,46 @@ def test_rustups_sha256_must_be_there() -> None:
 def test_rustup_is_pinned_in_the_defaults_where_its_tool_says() -> None:
     pinned = _pin.read(DEFAULTS)
     assert isinstance(pinned.get(_pin.RUSTUP.version_key), str) and isinstance(pinned.get(_pin.RUSTUP.sha_key), str)
+
+
+def node_http() -> FakeHttp:
+    """nodejs.org's releases: 22.24.0 five days old, 22.23.10 and 22.23.9 old enough, and another major version."""
+    http = FakeHttp().on("GET", r"nodejs\.org/dist/index\.json$", reply(200, [
+        {"version": "v27.0.0-alpha.0.4.0", "date": "2026-11-01"}, {"version": "v24.20.0", "date": "2026-11-01"},
+        {"version": "v22.24.0", "date": "2026-12-07"}, {"version": "v22.23.9", "date": "2026-10-20"},
+        {"version": "v22.23.10", "date": "2026-11-11"}]))   # a number, not text: newer than 22.23.9
+    for version, digit in (("22.24.0", "a"), ("22.23.10", "b")):
+        http.on("GET", rf"nodejs\.org/dist/v{version}/SHASUMS256\.txt$", reply(200, (
+            f"{'0' * 64}  node-v{version}-win-arm64.zip\n{digit * 64}  node-v{version}-win-x64.zip\n"
+            f"{'1' * 64}  win-x64/node.exe\n").encode()))
+    return http
+
+
+def test_node_is_the_newest_release_of_the_pinned_major_at_least_14_days_old() -> None:
+    pin = _pin.newest_node(node_http(), "22.23.9", NOW)
+    assert (pin.version, pin.sha256, pin.published) == ("22.23.10", "b" * 64, datetime(2026, 11, 11, tzinfo=UTC))
+    with pytest.raises(GitHubError, match=r"no 20\.x release at least 14 days old"):
+        _pin.newest_node(node_http(), "20.1.0", NOW)
+
+
+def test_the_pinned_nodes_sha256_is_its_windows_zips() -> None:
+    pin = _pin.node_of(node_http(), "22.24.0")   # however new: Renovate already waited 14 days
+    assert (pin.version, pin.sha256) == ("22.24.0", "a" * 64)
+    with pytest.raises(GitHubError, match=r"no release 22\.0\.0"):
+        _pin.node_of(node_http(), "22.0.0")
+
+
+def test_nodes_releases_and_sha256_must_be_there() -> None:
+    with pytest.raises(GitHubError, match="releases: HTTP 404"):
+        _pin.node_of(FakeHttp(), "22.24.0")
+    http = node_http().on("GET", r"SHASUMS256", reply(404))
+    with pytest.raises(GitHubError, match=r"no sha256 of node-v22\.24\.0-win-x64\.zip .HTTP 404"):
+        _pin.node_of(http, "22.24.0")
+    http = node_http().on("GET", r"SHASUMS256", reply(200, f"{'a' * 64}  node-v22.24.0-linux-x64.tar.gz\n".encode()))
+    with pytest.raises(GitHubError, match=r"no sha256 of node-v22\.24\.0-win-x64\.zip"):
+        _pin.node_of(http, "22.24.0")
+
+
+def test_node_is_pinned_in_the_defaults_where_its_tool_says() -> None:
+    pinned = _pin.read(DEFAULTS)
+    assert isinstance(pinned.get(_pin.NODE.version_key), str) and isinstance(pinned.get(_pin.NODE.sha_key), str)

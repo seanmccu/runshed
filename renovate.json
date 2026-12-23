@@ -46,7 +46,7 @@
     {
       "description": "Tags with a v in front of the version",
       "matchDatasources": ["github-releases"],
-      "matchPackageNames": ["actions/runner", "koalaman/shellcheck", "PowerShell/PowerShell", "git-for-windows/git", "docker/sbx-releases"],
+      "matchPackageNames": ["actions/runner", "koalaman/shellcheck", "PowerShell/PowerShell", "git-for-windows/git", "docker/sbx-releases", "gitleaks/gitleaks", "rhysd/actionlint"],
       "extractVersion": "^v(?<version>.+)$"
     },
     {
@@ -55,9 +55,15 @@
       "versioning": "regex:^(?<major>\\d+)\\.(?<minor>\\d+)\\.(?<patch>\\d+)\\.windows\\.(?<build>\\d+)$"
     },
     {
-      "description": "The tools the VMs get (the Actions runner, Git, PowerShell, uv, shellcheck, rustup, Tart, softnet) and sbx: one PR, weekly like the rest: with the 14-day minimum, a new Actions runner reaches a PR about 21 days after its release, well inside its 63-day deadline. Renovate changes their versions only; runshed pin --checksums writes the sha256s, and CI fails until it has. rustup has git tags, not GitHub releases.",
+      "description": "Node.js for Windows jobs: only releases of the pinned major version, the LTS line GitHub's Windows image has. Another line is chosen by hand.",
+      "matchDatasources": ["node-version"],
       "matchFileNames": ["src/runshed/defaults/config.toml"],
-      "matchDatasources": ["github-releases", "github-tags"],
+      "allowedVersions": "{{major}}.x"
+    },
+    {
+      "description": "The tools the VMs get (the Actions runner, Git, PowerShell, uv, shellcheck, Node.js, rustup, Tart, softnet) and sbx: one PR, weekly like the rest: with the 14-day minimum, a new Actions runner reaches a PR about 21 days after its release, well inside its 63-day deadline. Renovate changes their versions only; runshed pin --checksums writes the sha256s, and CI fails until it has. rustup has git tags and Node.js has nodejs.org's list, not GitHub releases.",
+      "matchFileNames": ["src/runshed/defaults/config.toml"],
+      "matchDatasources": ["github-releases", "github-tags", "node-version"],
       "groupName": "VM tools",
       "addLabels": ["needs-pin"],
       "prBodyNotes": [
@@ -110,6 +116,15 @@
       "matchFileNames": [".github/workflows/**"],
       "prBodyNotes": [
         "**Apply:** nothing on the machines. CI on this PR is the test. pick.yml runs in the repos that call it, at the commit they pin."
+      ]
+    },
+    {
+      "description": "gitleaks and actionlint in CI: Renovate changes the version only, and CI fails until the sha256 below it is that version's",
+      "matchFileNames": [".github/workflows/**"],
+      "matchPackageNames": ["gitleaks/gitleaks", "rhysd/actionlint"],
+      "addLabels": ["needs-pin"],
+      "prBodyNotes": [
+        "**Before merging:** this PR changes the version only. On this branch set the tool's `_SHA256` below it in `.github/workflows/ci.yml`, commit and push: CI fails until then. It's in the checksums file of the tool's GitHub release: gitleaks' is the line for `gitleaks_<version>_linux_x64.tar.gz` in `gitleaks_<version>_checksums.txt`, actionlint's the line for `actionlint_<version>_linux_amd64.tar.gz` in `actionlint_<version>_checksums.txt`."
       ]
     },
     {
