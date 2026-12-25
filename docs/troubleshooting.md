@@ -112,6 +112,16 @@ free one.
 **"The key was not stored: check that ... is the App's ID".** The App ID is a number on the App's page, under About,
 and the key has to be one of that App's private keys (a `.pem` file).
 
+**"App ... can't sign in".** GitHub refuses the App's key, or didn't answer. If only this computer's key was deleted
+there, store a new one: `runshed app --app-id <ID> --key <file>`. If the App is gone from GitHub, run `runshed stop`,
+`runshed app --remove <ID>`, then `runshed start` for the Apps that are left.
+
+**"App ... belongs to ... too, whose repos App ... serves".** Two Apps of one account are stored, and only the first is
+used. Remove the other in the same way.
+
+**"runshed is running, and needs its Apps' keys until it stops".** `app --remove` changes nothing while the service
+runs, or a `runshed serve` does: it needs the key to turn its heartbeat off. Run `runshed stop` first.
+
 **"App ... is installed on ..., not on ..., which owns it".** One App serves one account. Uninstall it from the other
 account, and keep the App private. For an organization's repos, make its own App:
 [setup.md](setup.md#repos-in-an-organization).

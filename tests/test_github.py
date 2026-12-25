@@ -5,6 +5,7 @@ from pathlib import Path
 from urllib.parse import parse_qsl, urlsplit
 
 import pytest
+from cryptography.hazmat.primitives import serialization
 from fakes import FakeHttp, github_http, reply
 
 from runshed import _github
@@ -220,6 +221,29 @@ def test_the_app_stored_first_stays_where_it_is(tmp_path: Path, pem: str) -> Non
     assert _github.store(tmp_path, 5, pem) == first
     org = _github.store(tmp_path, 8, pem)
     assert _github.stored(tmp_path) == [first, org]
+
+
+def test_remove_deletes_one_app_in_either_layout(tmp_path: Path, pem: str) -> None:
+    folder = tmp_path / "github-app"
+    folder.mkdir()
+    (folder / "app-id").write_text("5\n", encoding="utf-8")
+    (folder / "key.pem").write_text(pem, encoding="utf-8")
+    [first] = _github.stored(tmp_path)
+    org, other = _github.store(tmp_path, 8, pem), _github.store(tmp_path, 9, pem)
+    (org.key_file.parent / "key.pem.tmp").write_text(pem, encoding="utf-8")   # a write that was cut off: a key too
+    _github.remove(tmp_path, 8)
+    assert _github.stored(tmp_path) == [first, other] and not org.key_file.parent.exists()
+    _github.remove(tmp_path, 5)
+    assert _github.stored(tmp_path) == [other] and [p.name for p in folder.iterdir()] == ["9"]
+
+
+def test_fingerprint_is_the_public_keys_whatever_the_file_looks_like(pem: str) -> None:
+    found = _github.fingerprint(pem)
+    assert re.fullmatch(r"SHA256:[A-Za-z0-9+/]{43}=", found)
+    pkcs1 = _github.load_key(pem).private_bytes(serialization.Encoding.PEM,   # how GitHub writes it
+                                                serialization.PrivateFormat.TraditionalOpenSSL,
+                                                serialization.NoEncryption()).decode()
+    assert pkcs1 != pem and _github.fingerprint(pkcs1) == found
 
 
 def test_accepted_is_what_the_apps_one_installation_may_do(app: _github.StoredApp) -> None:

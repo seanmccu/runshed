@@ -115,6 +115,12 @@ runshed refuses an App installed on any other account. An organization's repos n
    pick workflow: one that allows only its own organization's actions, or only selected ones, needs
    `seanmccu/runshed/.github/workflows/pick.yml@*` allowed.
 
+To stop serving an account's repos on a computer, run `runshed stop` (a job running there fails: check `runshed status`
+first), `runshed app --remove <ID>`, then `runshed start` for the other accounts. The ID is on the App's page, and an ID
+that isn't stored lists the ones that are. `app --remove` says what is left to do on GitHub, with the fingerprint of the
+key to delete there. In a container: `docker compose stop`, `docker compose run --rm runshed runshed app --remove <ID>`,
+then `docker compose up -d`.
+
 The service serves each account's repos through that account's App. Each App has its own limit of calls an hour, so
 the heartbeat counts against each separately. An organization can set `RUNSHED_<SYSTEM>_FALLBACK` once as an
 organization variable instead of each repo's.

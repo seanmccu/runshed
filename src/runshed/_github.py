@@ -11,8 +11,10 @@ queued run's pull request has a merge conflict.
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import re
+import shutil
 import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
@@ -170,6 +172,24 @@ def store(data_dir: Path, app_id: int, pem: str) -> StoredApp:
     return StoredApp(app_id, key)
 
 
+def remove(data_dir: Path, app_id: int) -> None:
+    """Deletes an App's ID and private key from this computer, in either layout. The other Apps stay."""
+    root = app_dir(data_dir)
+    first = _first_layout(root)
+    if first is not None and first.app_id == app_id:
+        first.key_file.unlink()
+        (root / "app-id").unlink()
+    if (root / str(app_id)).is_dir():
+        shutil.rmtree(root / str(app_id))
+
+
+def fingerprint(pem: str) -> str:
+    """What GitHub calls this key on the App's settings page, which lists one key per computer."""
+    public = load_key(pem).public_key().public_bytes(serialization.Encoding.DER,
+                                                     serialization.PublicFormat.SubjectPublicKeyInfo)
+    return f"SHA256:{base64.b64encode(hashlib.sha256(public).digest()).decode()}"
+
+
 def load_key(pem: str) -> rsa.RSAPrivateKey:
     try:
         key = serialization.load_pem_private_key(pem.encode(), password=None)
@@ -252,6 +272,11 @@ class AppInfo:
     owner: str                  # the account that owns it: the only one it may be installed on, whose repos it serves
     organization: bool          # whether that account is an organization
     permissions: dict[str, str]
+
+
+def app_url(info: AppInfo) -> str:
+    """The App's own settings page, with its private keys."""
+    return f"{apps_url(info.owner if info.organization else None)}/{info.slug}"
 
 
 _REPO_PATH = re.compile(r"/repos/([^/?]+)/")

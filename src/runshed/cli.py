@@ -80,13 +80,16 @@ def build_parser() -> argparse.ArgumentParser:
                "Sandbox for Windows jobs, the Hypervisor Platform for Linux jobs; elevated, once; then reboot); for "
                "Windows jobs, the tools; for Linux jobs, the sbx template (on a Linux computer, KVM, the kvm group "
                "and lingering first); for macOS jobs, Tart and its base VM")
-    c = cmd("app", "create runshed's GitHub App in your browser, or store one you have; one App serves one "
-                   "account's repos, so an organization's repos need an App of its own (--org)")
+    c = cmd("app", "create runshed's GitHub App in your browser, store one you have, or remove a stored one; one "
+                   "App serves one account's repos, so an organization's repos need an App of its own (--org)")
     c.epilog = (f"The App's permissions: {_github_store.PERMISSIONS_TEXT}. Pull requests is only for cancelling a "
                 "queued run whose pull request has a merge conflict ([service] cancel_conflicted_runs): an App "
                 "without it works, and runshed test says how to add it.")
     how = c.add_mutually_exclusive_group()   # storing an App opens no page
     how.add_argument("--app-id", type=int, help="an App you have: its ID")
+    how.add_argument("--remove", type=int, metavar="ID",
+                     help="delete a stored App's key from this computer (an ID that isn't stored lists the Apps that "
+                          "are); stop the service first. With the last App, the service is removed too")
     how.add_argument("--port", type=_port, help=PORT_HELP)
     c.add_argument("--key", type=Path, metavar="PEM", help="an App you have: a private key for this computer")
     c.add_argument("--name", help="the name the new App is offered under (default: [github] app_name, and for an "
@@ -383,6 +386,10 @@ def run(args: argparse.Namespace, home: Path, out: TextIO, err: TextIO, factory:
             first = "" if _github_store.stored(app.data_dir) else "runshed app (once), then "
             start = "runshed start" if app.has_service else "runshed serve (the container's command)"
             report.say(f"Next: {first}{start} and runshed test")
+        case "app" if args.remove is not None:
+            if args.key is not None or args.name is not None or args.org is not None:
+                raise SettingsError(["--remove takes only the App's ID, not --key, --name or --org"])
+            app.remove_app(report, args.remove)
         case "app":
             return _create_app(app, args, out, report)
         case "start":

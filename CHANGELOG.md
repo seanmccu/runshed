@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Features
+  - `runshed app --remove ID` takes a stored GitHub App off this computer, and says what is left to do on GitHub ([#190](https://github.com/seanmccu/runshed/pull/190))
   - Every command leaves a log of the programs it ran and the requests it made, without secrets, and one that fails says where it is; `--verbose` or `RUNSHED_DEBUG=1` shows it as it happens ([#181](https://github.com/seanmccu/runshed/pull/181))
   - The error that ends a command is `runshed: error: ...`, no longer `FAIL ...`, and the `settings:` note goes to standard error ([#179](https://github.com/seanmccu/runshed/pull/179))
 

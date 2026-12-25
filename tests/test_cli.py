@@ -137,6 +137,20 @@ def test_github_with_an_app_you_have(tmp_path: Path, pem: str) -> None:
     assert code == 1 and "not an organization's name" in err
 
 
+def test_app_remove(tmp_path: Path, pem: str) -> None:
+    from runshed import _github
+    app = _github.store(tmp_path / "data", 5, pem)
+    code, _, err = run(tmp_path, "app", "--remove", "6")
+    assert code == 1 and "runshed: error: App runshed of me (ID 5)\n" in err
+    for extra in (["--key", "k.pem"], ["--name", "x"], ["--org", "acme"]):
+        code, _, err = run(tmp_path, "app", "--remove", "5", *extra)
+        assert code == 1 and "--remove takes only the App's ID" in err
+    assert _github.stored(tmp_path / "data") == [app]
+    code, out, _ = run(tmp_path, "app", "--remove", "5")
+    assert code == 0 and "    ok removed App runshed of me (ID 5) and its key" in out
+    assert _github.stored(tmp_path / "data") == []
+
+
 def test_a_key_github_refuses_is_not_stored(tmp_path: Path, pem: str) -> None:
     from runshed import _github
     key = tmp_path / "k.pem"
@@ -159,10 +173,11 @@ def test_a_key_github_refuses_is_not_stored(tmp_path: Path, pem: str) -> None:
 @pytest.mark.parametrize(("argv", "problem"), [
     (["init", "--join", "--port", "8765"], "not allowed with argument --join"),
     (["app", "--app-id", "5", "--key", "k.pem", "--port", "8765"], "not allowed with argument --app-id"),
+    (["app", "--remove", "5", "--app-id", "5"], "not allowed with argument --remove"),
     (["app", "--port", "0"], "'0' is not a port"),
     (["init", "--port", "65536"], "'65536' is not a port"),
     (["init", "--port", "web"], "'web' is not a port")])
-def test_port_is_only_for_the_page(argv: list[str], problem: str, capsys: pytest.CaptureFixture[str]) -> None:
+def test_switches_that_dont_go_together(argv: list[str], problem: str, capsys: pytest.CaptureFixture[str]) -> None:
     with pytest.raises(SystemExit) as stopped:
         cli.main(argv)
     assert stopped.value.code == 2 and problem in capsys.readouterr().err

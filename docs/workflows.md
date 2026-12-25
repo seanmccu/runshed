@@ -163,7 +163,8 @@ else in the workflow changes: the pick job's inputs and outputs are the same.
 
 To stop using runshed on a machine for good, change its jobs' `runs-on` back to GitHub's runners first, or they keep
 waiting for it. With the pick job, set `fallback = true` and `runshed restart` first instead, or delete the repo's
-`RUNSHED_<SYSTEM>_FALLBACK` variable.
+`RUNSHED_<SYSTEM>_FALLBACK` variable. Then `runshed stop`, and `runshed app --remove <ID>` for each App: that deletes
+its key from the machine, and with the last App the service.
 
 ## Secrets
 
