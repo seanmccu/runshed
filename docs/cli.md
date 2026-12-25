@@ -8,7 +8,7 @@ the only public interface: the Python package behind them may change in any rele
 ```sh
 runshed init                    # setup, app, start and test, asking for the rights it needs
 runshed setup                   # what this computer needs for each system
-runshed app                     # create runshed's GitHub App in your browser, or store one you have
+runshed app                     # create runshed's GitHub App in your browser, store one you have, or remove one
 ```
 
 - **`init`** runs `setup`, `app`, `start` and `test`. Run it again after the reboot it asks for, or to pick up where it
@@ -24,6 +24,9 @@ runshed app                     # create runshed's GitHub App in your browser, o
   organization's App, for its repos. `--port PORT`: as for `init`. The App's permissions: Administration, Actions and
   Variables (Read and write), Metadata and Pull requests (Read-only). What its key can do with them:
   [isolation.md](isolation.md#the-github-app).
+  `--remove ID`: delete a stored App's key from this computer, and say what is left to do on GitHub. Stop the service
+  first: it refuses while runshed runs. An ID that isn't stored lists the Apps that are. With the last App, the service
+  is removed too; `runshed app`, then `runshed start`, sets both up again.
 
 ## The service
 

@@ -207,6 +207,58 @@ class Runshed:
         _github.store(self.data_dir, app_id, pem)
         return info
 
+    def remove_app(self, report: Report, app_id: int) -> None:
+        """Deletes an App's key from this computer, and says what is left to do on GitHub. Refuses while serve runs:
+        it needs the key of each App it started with, to sign in and to clear its heartbeat as it stops. Without the
+        last App serve can't run, so the service goes too, instead of failing at every start."""
+        stored = _github.stored(self.data_dir)
+        found = next((app for app in stored if app.app_id == app_id), None)
+        if found is None:
+            raise SettingsError([f"no App {app_id} on this computer" + (", which has:" if stored else " (it has none)"),
+                                 *(self._describe(app)[0] for app in stored)])
+        name, info = self._describe(found)   # while its key is still here to ask GitHub with
+        try:
+            key = _github.fingerprint(found.key_file.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, SettingsError):
+            key = "its fingerprint can't be read"
+        try:
+            lock = _service.SingleInstance(self.data_dir)   # no serve runs, and none starts until this is done
+        except RunshedError:
+            container = "" if self.has_service else " (in a container, docker compose stop)"
+            raise RunshedError(f"runshed is running, and needs its Apps' keys until it stops, so App {app_id} was not "
+                               f"removed. Run runshed stop{container}, which fails the jobs running here, then "
+                               "this again") from None
+        try:
+            last = len(stored) == 1
+            if last and self._task is not None:
+                self._task.remove()
+            _github.remove(self.data_dir, app_id)
+        finally:
+            lock.release()
+        report.good(f"removed {name if info is not None else f'App {app_id}'} and its key from this computer")
+        report.say("Left to do on GitHub" + (":" if info is not None else ", unless the App is gone from there:"))
+        page = _github.app_url(info) if info is not None else "the App's settings page"
+        install = _github.install_url(info.slug) if info is not None else "the App's settings page, Install App"
+        report.say(f"- if another computer uses the App, delete this computer's key ({key}): {page}")
+        report.say(f"- if none does, uninstall the App: {install}")
+        report.say("- in each repo no computer serves now, change runs-on back to GitHub's runners")
+        start = "runshed start" if self.has_service else "runshed serve (the container's command)"
+        if not last:
+            report.say(f"Next: {start}, to serve the other Apps' repos")
+        elif self._task is not None:
+            report.say(f"No App is left, so the {self._task.kind} was removed too. To serve repos here again: runshed "
+                       f"app, then {start}")
+        else:
+            report.say(f"No App is left. To serve repos here again: runshed app, then {start}")
+
+    def _describe(self, app: _github.StoredApp) -> tuple[str, AppInfo | None]:
+        """A stored App in words, with its name and account when GitHub gives them: not for one deleted there."""
+        try:
+            info = GitHub(self._http, [app], clock=self._clock).info(app)
+        except (RunshedError, OSError, ValueError) as e:
+            return f"App {app.app_id} (GitHub didn't say whose it is: {e})", None
+        return f"App {info.slug} of {info.owner} (ID {app.app_id})", info
+
     # ---- the service ----
 
     def serve(self, *, ticks: int | None = None, on_start: Callable[[], None] = lambda: None) -> None:

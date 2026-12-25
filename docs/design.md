@@ -522,6 +522,10 @@ single-use runners, a heartbeat per repo, through an App the organization owns.
   `github-app/app-id` and `key.pem`, where a running service reads it. The other way, one public App installed on
   each account with a list of the accounts to serve, was turned down: anyone could install a public App, and a
   mistake in that list would run a stranger's pull requests on the user's machines.
+- **Removing an App needs the service stopped** (runshed#183, decided 2026-12-25). `runshed app --remove` refuses while
+  serve runs, which needs each App's key to sign in and to clear its heartbeat. It doesn't stop the service itself:
+  that fails the jobs of every account, so the user picks the moment. With the last App it removes the service too,
+  which would otherwise fail at each start, every minute on a Mac or Linux; `start` installs it again.
 - **The page that creates an App stays on `127.0.0.1`,** also on a computer without a browser (runshed#85, decided
   2026-12-17): its form carries the state that ties GitHub's answer to this setup, so nobody else on the network may
   open it. An SSH tunnel reaches it (`--port`), or the App is made by hand from a link in docs/setup.md.

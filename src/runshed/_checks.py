@@ -68,8 +68,8 @@ def apps(report: Report, github: GitHub, settings: Settings, stored: Sequence[St
         try:
             info = github.info(app)
         except GitHubError as e:
-            report.bad(f"App {app.app_id} can't sign in ({e}): if it's gone from GitHub, delete its key "
-                       f"({app.key_file})")
+            report.bad(f"App {app.app_id} can't sign in ({e}): if it's gone from GitHub, run runshed app "
+                       f"--remove {app.app_id}")
             continue
         infos.append(info)
         report.good(f"App {info.slug} of {info.owner}; pick its repos at {_github.install_url(info.slug)}")
@@ -99,13 +99,12 @@ def apps(report: Report, github: GitHub, settings: Settings, stored: Sequence[St
                             "merge conflict isn't cancelled: set Pull requests to Read-only in the App's "
                             "settings, accept the new permission on its installation, then runshed restart (or "
                             "set [service] cancel_conflicted_runs = false)")
-    keys = {app.app_id: app.key_file for app in stored}
     owners = Counter(i.owner.lower() for i in infos)
     for info in infos:
         serving = github.app_for(info.owner) if owners[info.owner.lower()] > 1 else None
         if serving is not None and serving.app_id != info.app_id:
             report.warn(f"App {info.slug} belongs to {info.owner} too, whose repos App {serving.app_id} serves: "
-                        f"delete its key ({keys[info.app_id]})")
+                        f"run runshed app --remove {info.app_id}")
     return infos
 
 

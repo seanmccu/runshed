@@ -13,7 +13,7 @@ from typing import Any
 
 import pytest
 from conftest import make_settings
-from fakes import FakeHttp, FakeRunner, done, missing, reply
+from fakes import FakeHttp, FakeRunner, done, github_http, missing, reply
 from test_app import PUBLIC, RUNNER, Clock, fallback_on, make, no_ports, probe_http, texts
 from test_tools import pinned
 
@@ -430,11 +430,19 @@ def test_test_serves_every_private_repo_the_app_is_installed_on(tmp_path: Path, 
 
 def test_test_warns_of_two_apps_for_one_account(tmp_path: Path, pem: str) -> None:
     _github.store(tmp_path, 5, pem)
-    second = _github.store(tmp_path, 6, pem)
+    _github.store(tmp_path, 6, pem)
     report = Report()
     make(tmp_path, FakeRunner(), probe_http()).test(report, probe=False)
-    assert texts(report, Level.WARN)[0] == (f"App runshed belongs to me too, whose repos App 5 serves: delete its "
-                                            f"key ({second.key_file})")
+    assert texts(report, Level.WARN)[0] == ("App runshed belongs to me too, whose repos App 5 serves: run runshed app "
+                                            "--remove 6")
+
+
+def test_test_says_how_to_remove_an_app_that_cant_sign_in(app: _github.StoredApp) -> None:
+    report = Report()
+    http = github_http().on("GET", r"/app$", reply(404))
+    assert _checks.apps(report, _github.GitHub(http, [app]), make_settings(), [app]) == []
+    [problem] = texts(report, Level.FAIL)
+    assert problem.endswith("if it's gone from GitHub, run runshed app --remove 42")
 
 
 def test_test_counts_the_heartbeat_against_each_apps_own_limit(tmp_path: Path, pem: str) -> None:

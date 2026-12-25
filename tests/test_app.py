@@ -21,7 +21,7 @@ from test_tools import pinned, zipped
 
 from runshed import _github, _log, _macos, _pin, _repos, _service, _windows
 from runshed._app import ID_FILE, STATE_SECONDS, Runshed, computer_id, host_name
-from runshed._errors import CommandFailed, RunshedError, SettingsError
+from runshed._errors import CommandFailed, NotRunning, RunshedError, SettingsError
 from runshed._http import Response
 from runshed._linux import template_tag
 from runshed._macos import BASE_PREFIX, BUILD_PREFIX, SHUTDOWN, TartMacos, base_name
@@ -505,6 +505,87 @@ def test_the_app_from_a_manifest_and_by_hand(tmp_path: Path, pem: str) -> None:
     assert (app.connect_app(6, key).slug, app.connect_app(6, key).owner) == ("runshed", "me")
     with pytest.raises(SettingsError, match="runshed app"):
         make(tmp_path / "empty").github()
+
+
+def test_remove_app_leaves_the_others_and_the_service(tmp_path: Path, pem: str) -> None:
+    mine = _github.store(tmp_path, 5, pem)
+    _github.store(tmp_path, 8, pem)
+    runner, report = FakeRunner(), Report()
+    make(tmp_path, runner, org_http()).remove_app(report, 8)
+    assert _github.stored(tmp_path) == [mine] and runner.calls == []
+    assert texts(report, Level.OK) == ["removed App runshed-acme of acme (ID 8) and its key from this computer"]
+    said = "\n".join(texts(report, Level.INFO))
+    assert f"({_github.fingerprint(pem)}): https://github.com/organizations/acme/settings/apps/runshed-acme" in said
+    assert "uninstall the App: https://github.com/apps/runshed-acme/installations/new" in said
+    assert texts(report)[-1] == "Next: runshed start, to serve the other Apps' repos"
+    # Its account's repos are still served
+    assert make(tmp_path).github().installed_repos() == {"me/one": True, "me/two": True}
+
+
+def test_remove_app_takes_the_service_away_with_the_last_app(tmp_path: Path, pem: str) -> None:
+    _github.store(tmp_path, 5, pem)
+    runner, report = FakeRunner(), Report()
+    make(tmp_path, runner).remove_app(report, 5)
+    [call] = runner.calls
+    assert "Unregister-ScheduledTask -TaskName 'runshed'" in script(call) and _github.stored(tmp_path) == []
+    assert "https://github.com/settings/apps/runshed" in "\n".join(texts(report))
+    assert texts(report)[-1] == ("No App is left, so the scheduled task was removed too. To serve repos here again: "
+                                 "runshed app, then runshed start")
+
+
+def test_remove_app_keeps_the_key_when_the_service_cant_be_removed(tmp_path: Path, pem: str) -> None:
+    app = _github.store(tmp_path, 5, pem)
+    with pytest.raises(NotRunning):
+        make(tmp_path, FakeRunner().on(["powershell.exe"], missing("powershell.exe"))).remove_app(Report(), 5)
+    assert _github.stored(tmp_path) == [app]   # so the command can be run again
+    _service.SingleInstance(tmp_path).release()   # and serve can start
+
+
+def test_remove_app_refuses_while_serve_runs(tmp_path: Path, pem: str, systemd_marker: Path) -> None:
+    app = _github.store(tmp_path, 5, pem)
+    serve = _service.SingleInstance(tmp_path)   # also one that hasn't written its state yet
+    runner = FakeRunner()
+    with pytest.raises(RunshedError, match="App 5 was not removed. Run runshed stop, which fails the jobs"):
+        make(tmp_path, runner).remove_app(Report(), 5)
+    systemd_marker.rmdir()
+    with pytest.raises(RunshedError, match="in a container, docker compose stop"):
+        make(tmp_path, runner, settings=make_settings(platform="linux"), platform="linux").remove_app(Report(), 5)
+    serve.release()
+    assert _github.stored(tmp_path) == [app] and runner.calls == []
+
+
+def test_remove_app_in_a_container(tmp_path: Path, pem: str, systemd_marker: Path) -> None:
+    systemd_marker.rmdir()
+    _github.store(tmp_path, 5, pem)
+    report = Report()
+    make(tmp_path, settings=make_settings(platform="linux"), platform="linux").remove_app(report, 5)
+    assert texts(report)[-1] == ("No App is left. To serve repos here again: runshed app, then runshed serve (the "
+                                 "container's command)")
+
+
+def test_remove_app_works_for_one_gone_from_github_or_with_a_broken_key(tmp_path: Path, pem: str) -> None:
+    _github.store(tmp_path, 5, pem)
+    _github.store(tmp_path, 8, pem).key_file.write_text("not a key", encoding="utf-8")
+    app = make(tmp_path, http=github_http().on("GET", r"/app$", reply(404)))
+    for app_id in (8, 5):
+        report = Report()
+        app.remove_app(report, app_id)
+        assert texts(report, Level.OK) == [f"removed App {app_id} and its key from this computer"]
+        assert "Left to do on GitHub, unless the App is gone from there:" in texts(report)
+    assert _github.stored(tmp_path) == []
+
+
+def test_remove_app_lists_the_stored_apps_for_an_id_that_isnt_stored(tmp_path: Path, pem: str) -> None:
+    app = make(tmp_path)
+    with pytest.raises(SettingsError) as none:
+        app.remove_app(Report(), 9)
+    assert none.value.problems == ["no App 9 on this computer (it has none)"]
+    apps = [_github.store(tmp_path, app_id, pem) for app_id in (5, 8)]
+    with pytest.raises(SettingsError) as unknown:
+        app.remove_app(Report(), 9)
+    assert unknown.value.problems == ["no App 9 on this computer, which has:", "App runshed of me (ID 5)",
+                                      "App runshed of me (ID 8)"]
+    assert _github.stored(tmp_path) == apps
 
 
 def test_serve_runs_ticks_writes_state_and_stops_cleanly(tmp_path: Path, pem: str) -> None:
