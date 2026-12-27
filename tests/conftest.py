@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import sys
 from collections.abc import Iterator
 from pathlib import Path
@@ -13,7 +14,7 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 sys.path.insert(0, str(Path(__file__).parent))
 
 from runshed import _config, _github, _service, _windows  # noqa: E402
-from runshed._settings import DEBUG_ENV_VAR, DEFAULTS, PREFIX, Settings, settings_from_values  # noqa: E402
+from runshed._settings import DEFAULTS, PREFIX, Settings, settings_from_values  # noqa: E402
 
 _DEFAULTS = _config.read(DEFAULTS)
 _BY_ENV = {_config.env_name(PREFIX, key): key for key in _DEFAULTS}
@@ -37,10 +38,16 @@ def make_settings(platform: str = "win32", **values: str) -> Settings:
 
 
 @pytest.fixture(autouse=True)
-def own_log(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    """Each test starts without the trace, whatever this computer's environment asks for, and without the handlers
-    another test gave runshed's logger, whose files are closed."""
-    monkeypatch.delenv(DEBUG_ENV_VAR, raising=False)
+def no_runshed_variables(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each test starts without this computer's RUNSHED_ variables: its config.toml, home folder, settings and trace.
+    A command a test runs reads the real environment."""
+    for name in [name for name in os.environ if name.startswith(f"{PREFIX}_")]:
+        monkeypatch.delenv(name)
+
+
+@pytest.fixture(autouse=True)
+def own_log() -> Iterator[None]:
+    """Each test starts without the handlers another test gave runshed's logger, whose files are closed."""
     yield
     logger = logging.getLogger("runshed")
     for handler in list(logger.handlers):

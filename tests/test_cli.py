@@ -22,7 +22,7 @@ def settings_for_windows(monkeypatch: pytest.MonkeyPatch) -> None:
     """The app below runs as on Windows (platform="win32"), so its settings must be Windows' too, whatever runs the
     tests: on Linux they would serve no system."""
     real = cli.load_settings
-    monkeypatch.setattr(cli, "load_settings", lambda config, home: real(config, home, platform="win32", environ={}))
+    monkeypatch.setattr(cli, "load_settings", lambda config, home: real(config, home, platform="win32"))
 
 
 def run(tmp_path: Path, *argv: str, runner: FakeRunner | None = None, http: FakeHttp | None = None
@@ -205,8 +205,20 @@ def test_setup_and_its_next_step(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 def test_pin_refuses_an_installed_copy_of_the_defaults(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     http = FakeHttp().on("GET", r"releases", reply(200, []))
     code, _, err = run(tmp_path, "pin", "--dry-run", http=http)
-    # In a checkout the defaults are writable, so pin goes on and fails on the empty release list instead
-    assert code == 1 and ("no release" in err or "installed" in err)
+    assert code == 1 and "has no release at least 14 days old" in err   # in this checkout it goes on, to GitHub
+    http.requests.clear()
+    monkeypatch.setattr(cli, "DEFAULTS", tmp_path / "site-packages" / "runshed" / "defaults" / "config.toml")
+    code, _, err = run(tmp_path, "pin", "--dry-run", http=http)
+    assert code == 1 and "Run it in a checkout: uv run runshed pin" in err and http.requests == []
+
+
+def test_pin_target_is_the_defaults_of_a_checkout(tmp_path: Path) -> None:
+    defaults = tmp_path / "src" / "runshed" / "defaults" / "config.toml"
+    for installed in (defaults, Path("config.toml")):   # no pyproject.toml above it, and no folder to look in
+        with pytest.raises(SettingsError, match="this runshed is installed"):
+            _config.pin_target(installed, "runshed")
+    (tmp_path / "pyproject.toml").touch()
+    assert _config.pin_target(defaults, "runshed") == defaults
 
 
 def test_quiet_prints_only_problems(tmp_path: Path) -> None:
