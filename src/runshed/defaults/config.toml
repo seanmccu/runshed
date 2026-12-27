@@ -15,8 +15,8 @@
 # app --org): pick them on the App's install page, and the service sees a change within 5 minutes. A public repo is skipped with a warning (anyone can open a pull request
 # there). repos, as "owner/name", narrows that to those repos; [] serves them all. Apply with runshed restart.
 repos = []
-# A private repo with the probe workflow (.github/workflows/runshed-probe.yml), which runshed test starts to
-# check what a job can and can't reach. "": test skips the probe.
+# A private repo with the probe workflow (.github/workflows/runshed-probe.yml) and the languages workflow, which
+# runshed test --workflow starts to check what a job can and can't reach and set up. It fails without a repo ("").
 probe_repo = ""
 # The name runshed app offers the new GitHub App under (names are global on GitHub)
 app_name = "runshed"
@@ -143,7 +143,7 @@ cpus = 4
 # renovate: datasource=docker tag=20261203-c279c9da843e51b135a5be3750ffcdf8078485b4
 image = "docker.io/sbx/shell-docker-image@sha256:327fe312f898c1895624025a3f8a3131c35a8d7f840e4bf40e88af13af42bd7b"
 
-# The sbx version this is tested with: setup and test warn when another one is installed. The example container
+# The sbx version this is tested with: setup warns when another one is installed. The example container
 # (examples/container) installs it, its Ubuntu 24.04 package checked against deb_sha256. Apply by installing that
 # version (or docker compose build for the container), then runshed setup and runshed restart.
 [linux.sbx]
@@ -239,7 +239,7 @@ fallback = false
 # before a job is queued (a job starts a few seconds sooner; it holds the memory, and you can't open Windows Sandbox
 # yourself meanwhile). Apply with runshed restart.
 warm = 0
-# Memory per sandbox in MB (Windows raises anything under 2048). Apply with runshed restart.
+# Memory per sandbox in MB (at least 2048). Apply with runshed restart.
 memory_mb = 4096
 # DNS servers a sandbox uses: public ones, since every private address is blocked from inside. Apply with
 # runshed restart.

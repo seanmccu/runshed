@@ -106,7 +106,8 @@ def build_parser() -> argparse.ArgumentParser:
     c.add_argument("--json", action="store_true", help="as JSON")
     c = cmd("test", "check the settings, the App, the repos and this computer, then boot a fresh VM on each "
                     "system and check what a job in it can and can't reach")
-    c.add_argument("--no-probe", action="store_true", help="skip the VMs: only the settings, the App and the repos")
+    c.add_argument("--no-probe", action="store_true", help="skip the VMs: only the settings, the App, the repos, this "
+                                                             "computer and the service")
     c.add_argument("--workflow", action="store_true",
                    help=f"also run the probe workflow ({PROBE_WORKFLOW}) and the languages workflow "
                         f"({LANGUAGES_WORKFLOW}) in [github] probe_repo, through GitHub")

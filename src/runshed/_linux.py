@@ -133,7 +133,7 @@ class LinuxHost:
             if not self.systemd:
                 return ("this container can't open /dev/kvm: add the computer's kvm group to it (--group-add with "
                         "the group's ID, from getent group kvm on the computer)")
-            return ("this session can't open /dev/kvm: runshed setup adds you to the kvm group, then reboot (signing "
+            return ("this session can't open /dev/kvm: runshed init adds you to the kvm group, then reboot (signing "
                     "out isn't enough while lingering keeps your services running)")
         return None
 

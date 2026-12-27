@@ -158,7 +158,7 @@ class LinuxSettings:
     memory_mb: int
     cpus: int
     base_image: str     # repo@sha256:..., what each job's sandbox is built from
-    sbx: Tool           # the sbx it's tested with (setup and test warn when another one is installed); its Ubuntu
+    sbx: Tool           # the sbx it's tested with (setup warns when another one is installed); its Ubuntu
                         # 24.04 package's sha256, which the example container checks
     runner: Tool
     shellcheck: Tool
