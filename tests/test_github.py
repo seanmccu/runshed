@@ -154,6 +154,17 @@ def test_a_get_is_cached_by_etag(app: _github.StoredApp) -> None:
     assert http.calls("GET", "/repos/me/one$")[1][3]["If-None-Match"] == '"v1"'
 
 
+def test_only_the_answers_used_last_are_kept(app: _github.StoredApp, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(_github, "CACHED_ANSWERS", 2)
+    http = github_http().on("GET", r"/repos/me/\w+$", lambda *_: (
+        reply(304) if "If-None-Match" in http.requests[-1][3] else reply(200, {"private": True}, {"ETag": '"v1"'})))
+    client = gh(http, app)
+    for name in ("a", "b", "a", "c", "a", "b"):   # c takes the place of b: a was used after it
+        assert client.repo(f"me/{name}") == {"private": True}
+    assert [(r[1][-1], "If-None-Match" in r[3]) for r in http.calls("GET", r"/repos/me/\w+$")] == [
+        ("a", False), ("b", False), ("a", True), ("c", False), ("a", True), ("b", False)]
+
+
 def test_errors_say_what_failed(app: _github.StoredApp) -> None:
     http = github_http().on("GET", r"/repos/me/one$", reply(403, {"message": "no"}))
     with pytest.raises(GitHubError, match="HTTP 403"):
