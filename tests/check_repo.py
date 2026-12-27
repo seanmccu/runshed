@@ -11,7 +11,8 @@
   every page in docs/
 - each '# renovate:' comment is matched by one of renovate.json's custom managers, so no pin goes unwatched
 - the example container (examples/container/Dockerfile) pins each image by tag and digest, takes Ubuntu's packages
-  from the base image's date, and gets the uv CI uses
+  from the base image's date
+- uv is one version in CI, publish.yml, the build backend (uv_build in pyproject.toml) and the example container
 - every agent skill (.agents/skills/<name>/SKILL.md) has its pointer for Claude Code (.claude/skills/<name>/SKILL.md),
   with the same name and description and the fixed text. --fix writes the pointers
 """
@@ -30,7 +31,13 @@ ROOT = Path(__file__).resolve().parent.parent
 CONFIG = ROOT / "src" / "runshed" / "defaults" / "config.toml"
 RENOVATE = ROOT / "renovate.json"
 DOCKERFILE = ROOT / "examples" / "container" / "Dockerfile"
-CI = ROOT / ".github" / "workflows" / "ci.yml"
+# Where uv's version is pinned. The Windows jobs' uv, in the defaults, is a pin of its own
+UV_PINS = {
+    ".github/workflows/ci.yml": r"^\s*UV_VERSION: (\S+)$",
+    ".github/workflows/publish.yml": r"^\s*UV_VERSION: (\S+)$",
+    "pyproject.toml": r'"uv_build==([^"]+)"',
+    "examples/container/Dockerfile": r"^COPY --from=ghcr\.io/astral-sh/uv:(\S+)@",
+}
 RENOVATE_COMMENT = re.compile(r"^[ \t]*# renovate:", re.MULTILINE)
 DOC_PATH = re.compile(r"`((?:src|tests|examples|\.github)/[A-Za-z0-9_./-]+)`")
 # A Markdown link to a file here, a heading, or both
@@ -174,10 +181,9 @@ def check_renovate(files: list[str]) -> None:
             fail(f"{path}: {comments} '# renovate:' comments, but renovate.json's managers match {found}")
 
 
-def container_problems(dockerfile: str, ci: str) -> list[str]:
-    """The example container's pins: each image by tag and digest (Renovate updates both), Ubuntu's packages from
-    the snapshot of the base image's date (Renovate changes the tag only: the date follows by hand), and uv the
-    version CI uses (Renovate's uv group changes both)."""
+def container_problems(dockerfile: str) -> list[str]:
+    """The example container's pins: each image by tag and digest (Renovate updates both), and Ubuntu's packages from
+    the snapshot of the base image's date (Renovate changes the tag only: the date follows by hand)."""
     name = "examples/container/Dockerfile"
     problems = [f"{name}: {image} is not pinned by tag and digest"
                 for image in re.findall(r"^(?:FROM\s+|COPY --from=)(\S+)", dockerfile, re.MULTILINE)
@@ -189,12 +195,17 @@ def container_problems(dockerfile: str, ci: str) -> list[str]:
     elif base.group(1) != snapshot.group(1):
         problems.append(f"{name}: SNAPSHOT is {snapshot.group(1)}, but the base image is from {base.group(1)}: set "
                         f"SNAPSHOT={base.group(1)}T000000Z")
-    uv = re.search(r"^COPY --from=ghcr\.io/astral-sh/uv:(\S+)@", dockerfile, re.MULTILINE)
-    ci_uv = re.search(r"^\s*UV_VERSION: (\S+)$", ci, re.MULTILINE)
-    if uv is None or ci_uv is None or uv.group(1) != ci_uv.group(1):
-        problems.append(f"{name}: uv {uv.group(1) if uv else '(none)'}, but CI uses "
-                        f"{ci_uv.group(1) if ci_uv else '(none)'}")
     return problems
+
+
+def uv_problems(root: Path) -> list[str]:
+    """uv is one version wherever UV_PINS has it (Renovate's uv group changes them together)."""
+    pins = {name: re.search(pattern, (root / name).read_text(encoding="utf-8"), re.MULTILINE)
+            for name, pattern in UV_PINS.items()}
+    versions = {name: found.group(1) if found else "(none)" for name, found in pins.items()}
+    if len(set(versions.values())) == 1 and "(none)" not in versions.values():
+        return []
+    return ["uv isn't one version: " + ", ".join(f"{version} in {name}" for name, version in versions.items())]
 
 
 def skill_names(root: Path, folder: str) -> list[str]:
@@ -290,7 +301,8 @@ def main() -> int:
     check_no_keys(files)
     failures.extend(doc_problems(ROOT))
     check_renovate(files)
-    failures.extend(container_problems(DOCKERFILE.read_text(encoding="utf-8"), CI.read_text(encoding="utf-8")))
+    failures.extend(container_problems(DOCKERFILE.read_text(encoding="utf-8")))
+    failures.extend(uv_problems(ROOT))
     failures.extend(skill_problems(ROOT))
     for text in failures:
         print(f"FAIL {text}")
