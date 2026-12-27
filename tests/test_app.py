@@ -526,8 +526,9 @@ def test_remove_app_takes_the_service_away_with_the_last_app(tmp_path: Path, pem
     _github.store(tmp_path, 5, pem)
     runner, report = FakeRunner(), Report()
     make(tmp_path, runner).remove_app(report, 5)
-    [call] = runner.calls
-    assert "Unregister-ScheduledTask -TaskName 'runshed'" in script(call) and _github.stored(tmp_path) == []
+    remove, look = map(script, runner.calls)
+    assert "Unregister-ScheduledTask -TaskName 'runshed'" in remove and "Get-ScheduledTask" in look
+    assert _github.stored(tmp_path) == []
     assert "https://github.com/settings/apps/runshed" in "\n".join(texts(report))
     assert texts(report)[-1] == ("No App is left, so the scheduled task was removed too. To serve repos here again: "
                                  "runshed app, then runshed start")
@@ -539,6 +540,33 @@ def test_remove_app_keeps_the_key_when_the_service_cant_be_removed(tmp_path: Pat
         make(tmp_path, FakeRunner().on(["powershell.exe"], missing("powershell.exe"))).remove_app(Report(), 5)
     assert _github.stored(tmp_path) == [app]   # so the command can be run again
     _service.SingleInstance(tmp_path).release()   # and serve can start
+
+
+def test_remove_app_keeps_the_key_while_the_service_is_still_there(tmp_path: Path, pem: str) -> None:
+    def refused(args: Sequence[str]) -> Completed:
+        return done("Ready\n") if "Get-ScheduledTask" in script(args) else done("", 1, "Access is denied.")
+
+    app, report = _github.store(tmp_path, 5, pem), Report()
+    with pytest.raises(RunshedError, match=r"task runshed couldn't be removed \(it is still there: Ready\), so "
+                                           r"App 5 was not removed either\. Run this again, in a terminal opened with"):
+        make(tmp_path, FakeRunner().on(["powershell.exe"], refused)).remove_app(report, 5)
+    assert _github.stored(tmp_path) == [app] and report.lines == []
+    make(tmp_path).remove_app(report, 5)   # again, where Windows allows it
+    assert _github.stored(tmp_path) == [] and "the scheduled task was removed too" in texts(report)[-1]
+
+
+@pytest.mark.parametrize(("platform", "look", "answer"), [
+    ("win32", ["powershell.exe"], done("", 1, "No MSFT_ScheduledTask objects found")),
+    ("darwin", ["launchctl", "print"], done("", 113, "Could not find service")),
+    ("linux", ["systemctl", "--user", "show"], done("LoadState=not-found\nActiveState=inactive\n")),
+    ("linux", ["systemctl", "--user"], done("", 1, "Failed to connect to bus"))])
+def test_remove_app_goes_on_once_the_service_is_gone(tmp_path: Path, pem: str, platform: str, look: list[str],
+                                                     answer: Completed) -> None:
+    _github.store(tmp_path, 5, pem)
+    report = Report()
+    make(tmp_path, FakeRunner().on(look, answer), settings=make_settings(platform=platform),
+         platform=platform).remove_app(report, 5)
+    assert _github.stored(tmp_path) == [] and "was removed too" in texts(report)[-1]
 
 
 def test_remove_app_refuses_while_serve_runs(tmp_path: Path, pem: str, systemd_marker: Path) -> None:
