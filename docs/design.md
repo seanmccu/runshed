@@ -484,7 +484,8 @@ so a new runner leaves 49 days to update. Nothing updated the pins but someone r
   the 14 days hold. The macOS image has only `latest`; a digest has no release date, so Renovate offers it monthly
   without the wait. `runshed pin` still waits 14 days for it. The example container's Ubuntu has dated tags too
   (`noble-<yyyymmdd>`); its package snapshot's date follows the tag by hand, which `tests/check_repo.py` checks, and
-  its uv image moves with CI's uv.
+  its uv image comes in the same PR as CI's uv. ghcr.io gives no release date, so Renovate offers the newest image
+  without the wait: when that is ahead of CI's uv, it's set to CI's version by hand, which the same script checks.
 - **Not a scheduled workflow running `pin`,** the first version of this change: a pull request opened with
   `GITHUB_TOKEN` starts no CI, it needed a repo setting that lets Actions open PRs, and it was a second way to do what
   Renovate does.
