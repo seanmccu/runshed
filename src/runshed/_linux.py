@@ -27,6 +27,7 @@ from __future__ import annotations
 import getpass
 import hashlib
 import json
+import logging
 import os
 import platform as platform_module
 import re
@@ -44,6 +45,8 @@ from ._listener import HostListener
 from ._report import Report
 from ._runner import Check, Completed, Runner, checks
 from ._settings import LinuxSettings, System
+
+log = logging.getLogger(__name__)
 
 REGISTRY = "docker.io/library/"  # where sbx keeps saved templates
 RUNNER = "/home/agent/actions-runner/run.sh"
@@ -261,20 +264,28 @@ class SbxLinux:
     def boot(self, name: str) -> str:
         """A sandbox from the template, denied the private ranges and this computer's public address (looked up now,
         before the sandbox: no address, no job), and allowed its languages' sites ([service] languages). Both rules
-        are scoped to the sandbox, and sbx deletes them with it; the deny wins over any allow."""
-        denied = (*PRIVATE, *(f"{address}/32" for address in self._public()))
-        self._sbx("create", "--name", name, "--no-progress", "-t", REGISTRY + self.template,
-                  "--cpus", str(self._linux.cpus), "--memory", f"{self._linux.memory_mb}m", "shell", timeout=300)
-        rules = [("deny", denied, "denying it the private addresses")]
+        are scoped to the sandbox, and sbx deletes them with it; the deny wins over any allow. When any of it fails,
+        sbx create too (one that timed out may have made the sandbox), the sandbox is deleted."""
+        public = self._public()
+        rules = [("deny", (*PRIVATE, *(f"{address}/32" for address in public)), "denying it the private addresses")]
         if self._linux.sites:
             rules.append(("allow", self._linux.sites, "allowing it its languages' sites"))
-        for verb, resources, what in rules:
+        try:
+            self._sbx("create", "--name", name, "--no-progress", "-t", REGISTRY + self.template,
+                      "--cpus", str(self._linux.cpus), "--memory", f"{self._linux.memory_mb}m", "shell", timeout=300)
+            for verb, resources, what in rules:
+                try:
+                    self._sbx("policy", verb, "network", "--sandbox", name, ",".join(resources),
+                              timeout=RULE_SECONDS)
+                except RunshedError as e:
+                    why = e.output.strip()[:200] if isinstance(e, CommandFailed) else str(e)
+                    raise RunshedError(f"sandbox {name}: {what} failed, so it was deleted: {why}") from e
+        except BaseException:
             try:
-                self._sbx("policy", verb, "network", "--sandbox", name, ",".join(resources), timeout=RULE_SECONDS)
-            except RunshedError as e:
                 self.destroy(name)
-                why = e.output.strip()[:200] if isinstance(e, CommandFailed) else str(e)
-                raise RunshedError(f"sandbox {name}: {what} failed, so it was deleted: {why}") from e
+            except RunshedError as e:
+                log.error(f"{name}: its start failed; deleting its sandbox: {e}")
+            raise
         return name
 
     def run(self, handle: str, jit_config: str, timeout: float) -> int:

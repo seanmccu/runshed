@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 from conftest import make_settings
-from fakes import FakeRunner, done, missing
+from fakes import FakeRunner, Script, done, missing
 
 from runshed._errors import CommandFailed, RunshedError
 from runshed._linux import (
@@ -257,13 +257,26 @@ def test_a_sandbox_the_deny_rule_failed_for_is_deleted() -> None:
     assert fake.calls[-1] == ("sbx", "rm", "-f", "runshed-pc-linux-abc")
 
 
+@pytest.mark.parametrize("create", [done("", 1, "error: no space"), CommandFailed(["sbx"], -1, "timed out: no space")])
+@pytest.mark.parametrize("rm", [done("", 1, "not found"), CommandFailed(["sbx", "rm"], -1, "rm timed out")])
+def test_a_sandbox_whose_create_failed_is_deleted(create: Script, rm: Script,
+                                                  caplog: pytest.LogCaptureFixture) -> None:
+    fake = FakeRunner().on(["sbx", "create"], create).on(["sbx", "rm"], rm)
+    with pytest.raises(CommandFailed, match="no space"):
+        SbxLinux(fake, LINUX, public=public).boot("runshed-pc-linux-abc")
+    assert [c[1] for c in fake.calls] == ["create", "rm"]
+    assert fake.calls[-1] == ("sbx", "rm", "-f", "runshed-pc-linux-abc")
+    assert ("rm timed out" in caplog.text) is isinstance(rm, Exception)   # logged, and the first error stays
+
+
 def test_run_refuses_an_odd_jit_config_and_reports_a_timeout() -> None:
     with pytest.raises(RunshedError, match="characters"):
         SbxLinux(FakeRunner(), LINUX).run("x", "abc; rm -rf /", 600)
     fake = FakeRunner().on(["sbx", "exec"], CommandFailed(["sbx"], -1, "timed out"))
     with pytest.raises(RunshedError, match="ran over 10 minutes"):
-        SbxLinux(fake, LINUX).run("x", "abc", 600)
-    assert SbxLinux(FakeRunner().on(["sbx", "exec"], done("", 3)), LINUX).run("x", "abc", 600) == 3
+        SbxLinux(fake, LINUX, public=public).run("x", "abc", 600)
+    failed = FakeRunner().on(["sbx", "exec"], done("", 3))
+    assert SbxLinux(failed, LINUX, public=public).run("x", "abc", 600) == 3
 
 
 def test_deleting_a_sandbox_ends_its_runner_when_sbx_doesnt() -> None:
