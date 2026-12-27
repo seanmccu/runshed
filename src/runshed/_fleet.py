@@ -166,7 +166,7 @@ class Fleet:
         self.last_tick = now
         with self._lock:
             self.slots = [s for s in self.slots if s.phase != "done"]
-        self.ready = {system: backend.ready() for system, backend in self._backends.items()}
+        self.ready = {system: self._why_not_ready(backend) for system, backend in self._backends.items()}
         self._check_runner(now)
         if self.runner_stops is not None and now >= self.runner_stops[0]:
             self.ready = {system: self.runner_stops[1] for system in self.ready}
@@ -196,6 +196,14 @@ class Fleet:
         self.canceller.forget_dropped(now)
         self._expire(now)
         self._keep_warm(now)
+
+    def _why_not_ready(self, backend: Backend) -> str | None:
+        """What keeps a system's jobs from running here now, or None. A check that raises counts as a reason too: it
+        mustn't end the pass, which the other systems need."""
+        try:
+            return backend.ready()
+        except Exception as e:  # noqa: BLE001 (whatever it is, it's this system's alone)
+            return f"its check failed: {e}"
 
     def _each(self) -> Iterator[str]:
         """The served repos, for a pass that calls GitHub for each: the pass ends early when progress says the

@@ -58,7 +58,8 @@ The checks a VM runs are in `src/runshed/payload/<system>/probe.*`, and the same
 
 `tests/live` tests runshed through real jobs in real VMs, scenario by scenario, on the computer it runs on: beside
 the installed service, which keeps serving its own jobs. An agent runs it from start to end, with no steps by hand.
-pytest doesn't run it, and CI doesn't either. Only its own parts that need no VM are in `tests/test_live.py`.
+pytest doesn't run it, and CI doesn't either. Only its own parts that need no VM are in
+`tests/test_live.py`, and its scenarios' in `tests/test_live_scenarios.py`.
 
 ```sh
 uv run python tests/live list                  # each scenario, and what it checks
@@ -71,8 +72,9 @@ tag or commit of this repo, or a wheel, each installed in a venv of its own that
 oldest runshed it needs, and with an older one it's a `SKIP` that names it.
 
 The `update` scenario starts a machine on the newest release on PyPI, then updates it in place to the runshed under
-test. It's a `SKIP` until a release has the test's names (0.4.0 doesn't): until then, `LIVE_UPDATE_FROM` names
-the runshed to start from, as `--runshed` names one, such as an older commit of this repo.
+test. `LIVE_UPDATE_FROM` names another runshed to start from, as `--runshed` names one, such as an older commit of
+this repo. The scenario is a `SKIP` when that is a release without the test's names (0.4.0 and older), or the release
+under test itself.
 
 A scenario that sends a job to GitHub's runners spends paid Actions minutes, and runs only with `--paid`. `overflow`
 is one: it puts this checkout's `pick.yml` into the run's repo, with the test's variable names and labels in place of

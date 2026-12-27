@@ -17,6 +17,7 @@ import re
 import shutil
 import threading
 import time
+from collections import OrderedDict
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
@@ -35,6 +36,7 @@ API = "https://api.github.com"
 NEW_APP_URL = "https://github.com/settings/apps/new"
 APPS_URL = "https://github.com/settings/apps"
 REPOS_PAGE = 100   # repos per page of the installation's list
+CACHED_ANSWERS = 1000   # GET answers kept for their ETag: many times what one pass over the repos reads
 PERMISSIONS = {"administration": "write", "actions": "write", "actions_variables": "write", "metadata": "read",
                "pull_requests": "read"}
 # The same, in the words of GitHub's form, for an App made by hand
@@ -177,6 +179,7 @@ def remove(data_dir: Path, app_id: int) -> None:
     root = app_dir(data_dir)
     first = _first_layout(root)
     if first is not None and first.app_id == app_id:
+        (root / "key.pem.tmp").unlink(missing_ok=True)   # a write that was cut off (write_private): a key too
         first.key_file.unlink()
         (root / "app-id").unlink()
     if (root / str(app_id)).is_dir():
@@ -285,7 +288,8 @@ _REPO_PATH = re.compile(r"/repos/([^/?]+)/")
 class GitHub:
     """GitHub's API as runshed's Apps, one per account, each through its one installation, on the account that owns
     it. A repo's calls go through the App of the repo's owner. Safe to use from several threads.
-    GET answers are cached with their ETag: GitHub doesn't count a 304 against the rate limit."""
+    GET answers are cached with their ETag: GitHub doesn't count a 304 against the rate limit. The CACHED_ANSWERS used
+    last are kept: each run has paths of its own, which nothing asks for once it's over."""
 
     def __init__(self, http: Http, apps: Sequence[StoredApp], api: str = API,
                  clock: Callable[[], float] = time.time) -> None:
@@ -298,7 +302,7 @@ class GitHub:
         self._lock = threading.Lock()
         self._infos: dict[int, AppInfo] = {}
         self._tokens: dict[int, tuple[str, float]] = {}
-        self._etags: dict[tuple[int, str], tuple[str, Any]] = {}
+        self._etags: OrderedDict[tuple[int, str], tuple[str, Any]] = OrderedDict()   # the one used last at the end
         self._default_branches: dict[str, str] = {}   # each installed repo's, as installed_repos last listed them
 
     # ---- signing in ----
@@ -410,10 +414,13 @@ class GitHub:
         """A request as an App's installation: app's, else the one _route picks. Raises GitHubError unless it
         succeeds (or its status is in ok_statuses, which returns None)."""
         app = app or self._route(path)
+        key = (app.app_id, path)
         cached = None
         if method == "GET":
             with self._lock:
-                cached = self._etags.get((app.app_id, path))
+                cached = self._etags.get(key)
+                if cached is not None:
+                    self._etags.move_to_end(key)
         answer = self.send(method, path, body, etag=cached[0] if cached else None, app=app)
         if answer.status == 304 and cached is not None:
             return cached[1]
@@ -430,7 +437,10 @@ class GitHub:
         etag = {k.lower(): v for k, v in answer.headers.items()}.get("etag")
         if method == "GET" and etag:
             with self._lock:
-                self._etags[(app.app_id, path)] = (etag, data)
+                self._etags[key] = (etag, data)
+                self._etags.move_to_end(key)
+                while len(self._etags) > CACHED_ANSWERS:
+                    self._etags.popitem(last=False)
         return data
 
     def send(self, method: str, path: str, body: Any = None, *, etag: str | None = None,

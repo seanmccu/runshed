@@ -210,7 +210,8 @@ class Runshed:
     def remove_app(self, report: Report, app_id: int) -> None:
         """Deletes an App's key from this computer, and says what is left to do on GitHub. Refuses while serve runs:
         it needs the key of each App it started with, to sign in and to clear its heartbeat as it stops. Without the
-        last App serve can't run, so the service goes too, instead of failing at every start."""
+        last App serve can't run, so the service goes too, instead of failing at every start. A service that is still
+        there afterwards keeps the key here: the command can then be run again."""
         stored = _github.stored(self.data_dir)
         found = next((app for app in stored if app.app_id == app_id), None)
         if found is None:
@@ -232,6 +233,10 @@ class Runshed:
             last = len(stored) == 1
             if last and self._task is not None:
                 self._task.remove()
+                if (state := self._task.state()) is not None:
+                    where = ", in a terminal opened with Run as administrator" if self._platform == "win32" else ""
+                    raise RunshedError(f"the {self._task.kind} {_service.TASK} couldn't be removed (it is still there: "
+                                       f"{state}), so App {app_id} was not removed either. Run this again{where}")
             _github.remove(self.data_dir, app_id)
         finally:
             lock.release()
@@ -281,8 +286,13 @@ class Runshed:
             return not stop.exists()
 
         def write(*, running: bool) -> None:
+            """Writes the state file. One that can't be written is only logged, and the next write tries again:
+            Windows refuses to replace it while another program reads it, which mustn't end the jobs running here."""
             nonlocal written
-            self._write_state(fleet, running=running, phase=phase if running else "stopped")
+            try:
+                self._write_state(fleet, running=running, phase=phase if running else "stopped")
+            except OSError as e:
+                log.warning(f"can't write the service's state, which runshed status reads: {e}")
             written = self._clock()
 
         fleet = Fleet(self.settings, self.github(), self.backends(), host_name(),

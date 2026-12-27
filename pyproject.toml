@@ -1,5 +1,4 @@
-# runshed as a Python package. Install for use: uv tool install runshed (until its first release on PyPI:
-# uv tool install git+https://github.com/seanmccu/runshed)
+# runshed as a Python package. Install for use: uv tool install runshed.
 # Work on it: uv sync, then uv run pytest, uv run ruff check, uv run mypy (CONTRIBUTING.md).
 [project]
 name = "runshed"
@@ -15,6 +14,7 @@ classifiers = [
     "Intended Audience :: Developers",
     "Operating System :: MacOS",
     "Operating System :: Microsoft :: Windows",
+    "Operating System :: POSIX :: Linux",
     "Programming Language :: Python :: 3 :: Only",
     "Topic :: Software Development :: Build Tools",
     "Typing :: Typed",
@@ -59,7 +59,7 @@ addopts = "-q -n auto"
 source = ["src"]
 
 [tool.coverage.report]
-fail_under = 85
+fail_under = 95
 show_missing = true
 skip_covered = true
 

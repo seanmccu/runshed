@@ -196,7 +196,7 @@ def systems(report: Report, backends: Mapping[System, Backend], host: LinuxHost 
             report.good("lingering is on: the service starts at boot, without anyone signed in")
         else:
             report.bad(f"lingering is off, so the service runs only while you're signed in: sudo loginctl "
-                       f"enable-linger {host.user} (runshed setup does it)")
+                       f"enable-linger {host.user} (runshed init does it)")
 
 
 def service(report: Report, status: Mapping[str, Any]) -> None:

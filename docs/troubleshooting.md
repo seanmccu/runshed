@@ -22,8 +22,8 @@ A command that fails says last where its log is: each program it ran and each re
 **"... isn't one of these settings".** A key in your `config.toml`, or a `RUNSHED_*` variable, that runshed doesn't
 read: usually a typing mistake. [configuration.md](configuration.md#settings) lists them.
 
-**"... sets ..., a pin: pins stay in ...".** Versions, images and sha256s can't be set in your `config.toml`: they
-change with a new version of runshed.
+**"...: pins stay in ...".** Versions, images and sha256s can't be set in your `config.toml` or with a `RUNSHED_*`
+variable: they change with a new version of runshed.
 
 **"service.systems: this computer can't run ... jobs".** A Windows PC serves `windows` and `linux`, a Mac `macos`, and a
 Linux computer `linux`.
@@ -112,8 +112,8 @@ free one.
 **"The key was not stored: check that ... is the App's ID".** The App ID is a number on the App's page, under About,
 and the key has to be one of that App's private keys (a `.pem` file).
 
-**"App ... can't sign in".** GitHub refuses the App's key, or didn't answer. If only this computer's key was deleted
-there, store a new one: `runshed app --app-id <ID> --key <file>`. If the App is gone from GitHub, run `runshed stop`,
+**"App ... can't sign in".** GitHub refuses the App's key. If only this computer's key was deleted there, store a new
+one: `runshed app --app-id <ID> --key <file>`. If the App is gone from GitHub, run `runshed stop`,
 `runshed app --remove <ID>`, then `runshed start` for the Apps that are left.
 
 **"App ... belongs to ... too, whose repos App ... serves".** Two Apps of one account are stored, and only the first is
@@ -121,6 +121,10 @@ used. Remove the other in the same way.
 
 **"runshed is running, and needs its Apps' keys until it stops".** `app --remove` changes nothing while the service
 runs, or a `runshed serve` does: it needs the key to turn its heartbeat off. Run `runshed stop` first.
+
+**"... couldn't be removed (it is still there: ...), so App ... was not removed either".** `app --remove` takes the
+service away with the last App, and the system refused that. The App's key is still here, so run the command again: on
+Windows, in a terminal opened with Run as administrator.
 
 **"App ... is installed on ..., not on ..., which owns it".** One App serves one account. Uninstall it from the other
 account, and keep the App private. For an organization's repos, make its own App:

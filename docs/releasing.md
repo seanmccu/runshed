@@ -22,7 +22,10 @@ old, in one weekly run, grouped by what moves together: the tools the VMs get, C
   date; `tests/check_repo.py` fails until then.
 - **sbx** (`[linux.sbx]`) comes in the same pull request. It's the version runshed was tested with: install it on each
   Linux computer and run `runshed test` before merging.
-- **Not tracked:** the NuGet provider, for Windows jobs. Change it by hand.
+- **uv** in the workflows, `uv_build` and the example container's uv image come in one pull request, and have to be one
+  version. Renovate may offer a newer image: set it to the others' version by hand. `tests/check_repo.py` fails until
+  then.
+- **Not tracked:** the NuGet provider, for Windows jobs, and the actions in `examples/*.yml`. Change them by hand.
 
 Each pull request says how to apply it: usually, once released, `runshed setup`, `runshed restart` and
 `runshed test` on each machine that uses it. The Actions runner can't wait: GitHub stops sending jobs to a runner 63

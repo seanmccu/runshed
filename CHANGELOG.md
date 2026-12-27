@@ -6,6 +6,14 @@
   - `runshed app --remove ID` takes a stored GitHub App off this computer, and says what is left to do on GitHub ([#190](https://github.com/seanmccu/runshed/pull/190))
   - Every command leaves a log of the programs it ran and the requests it made, without secrets, and one that fails says where it is; `--verbose` or `RUNSHED_DEBUG=1` shows it as it happens ([#181](https://github.com/seanmccu/runshed/pull/181))
   - The error that ends a command is `runshed: error: ...`, no longer `FAIL ...`, and the `settings:` note goes to standard error ([#179](https://github.com/seanmccu/runshed/pull/179))
+- Bugfixes
+  - When a system's check fails, as while sbx doesn't answer, the other systems' jobs still run ([#202](https://github.com/seanmccu/runshed/pull/202))
+  - The service and its jobs go on when `state.json` can't be written, as while another program reads it ([#202](https://github.com/seanmccu/runshed/pull/202))
+  - The service's memory no longer grows with every run it has seen ([#202](https://github.com/seanmccu/runshed/pull/202))
+  - A Windows or Linux sandbox whose start fails is deleted, so a Windows one no longer blocks the next jobs ([#203](https://github.com/seanmccu/runshed/pull/203))
+  - A Linux job's runner is ended also when deleting its sandbox times out ([#203](https://github.com/seanmccu/runshed/pull/203))
+  - The public address is looked up again before a warm Linux sandbox's job, and a new sandbox takes the job when it changed ([#203](https://github.com/seanmccu/runshed/pull/203))
+  - `runshed test` names `runshed init`, not `setup`, as what turns lingering on ([#204](https://github.com/seanmccu/runshed/pull/204))
 
 ## 0.5.0 - 2026-12-22
 

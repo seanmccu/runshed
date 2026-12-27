@@ -7,7 +7,8 @@ What a job can and can't reach on each system, and how `runshed test` checks it.
 CI runs whatever code a push or pull request brings, some of it written by agents. So:
 
 - **One job per VM.** A VM and its runner are never reused.
-- **Never a public repo.** The service skips one, and `test` fails on it.
+- **Never a public repo.** The service skips one. `test` fails on one that `[github] repos` names, and warns
+  about any other the App reaches.
 - **No secrets in a job here** but its `GITHUB_TOKEN`. runshed doesn't check this, so it's up to the repos you
   serve: [workflows.md](workflows.md#secrets).
 - **A service on the host** that listens on localhost only is out of every VM's reach.
@@ -65,8 +66,8 @@ So before each Windows or macOS job, runshed looks up this computer's public IPv
 `1.1.1.1/cdn-cgi/trace` and `checkip.amazonaws.com`, blocking every address either gives) and blocks it in the VM: in
 the sandbox's firewall, or in softnet's list. If neither answers, no job starts, and a warm macOS VM is replaced when
 the address changed since it started. Linux jobs get it in their sandbox's deny rule, looked up the same way before
-each job, and no job starts without it; a bare address doesn't pass sbx's policy either, and the probe checks that
-too.
+each job: no job starts without it, and a warm sandbox is replaced when it changed. A bare address doesn't pass sbx's
+policy either, and the probe checks that too.
 
 ## Limits
 
@@ -90,8 +91,8 @@ the home folder (`~/.runshed`), one per machine, never in a VM or a repo. One Ap
 so only the account that owns it can install it, and the service refuses an App installed on any other account (one
 made public could be), so it never serves a stranger's repos.
 
-**Runner names** carry the computer's name (`runshed-<computer>-<system>-<id>`), which the served repos' job logs and
-runner lists show.
+**Runner names** carry the computer's name (`runshed-<computer>-<ID>-<system>-<random>`, with the ID runshed gave the
+computer), which the served repos' job logs and runner lists show.
 
 ## How `runshed test` checks it
 

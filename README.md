@@ -193,7 +193,8 @@ CI runs whatever code a push or pull request brings, some of it written by agent
   address, which a router's NAT loopback would lead home from. Linux jobs reach only the sites sbx's policy and their
   languages allow; Windows and macOS jobs reach the rest of the internet.
 - **Nothing from the host** but read-only tools: no folder of yours, no clipboard, no Docker socket.
-- **Never a public repo.** The service skips one, and `test` fails on it.
+- **Never a public repo.** The service skips one. `test` fails on one that `[github] repos` names, and warns
+  about any other the App reaches.
 - **No secrets in a job here** but its `GITHUB_TOKEN`. runshed doesn't check this, so it's up to the repos you
   serve: [workflows.md](https://github.com/seanmccu/runshed/blob/main/docs/workflows.md#secrets).
 

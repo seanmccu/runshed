@@ -102,14 +102,15 @@ those in a script, not the text, which may change.
 | `running` | whether the service runs |
 | `phase` | while running: `starting` until its first pass over the repos ends, then `serving`; else `null` |
 | `task`, `service` | the state of the scheduled task, LaunchAgent or systemd service, and which of the three; both `null` where there is none, as in a container |
-| `heartbeat_seconds_ago` | how old its heartbeat is |
+| `updated_seconds_ago` | how long ago the service last wrote its state, which the rest is read from; `null` when it never did |
+| `heartbeat_seconds_ago` | how old its heartbeat is; `null` when it hasn't sent one since it started or last woke |
 | `stale_seconds` | older than this, the heartbeat counts as off |
 | `systems` | the systems it serves |
 | `repos` | the repos it serves now |
 | `repos_filter` | `[github] repos`; empty: all |
 | `fallback` | each system's setting |
 | `ready` | each system: `null`, or why it isn't |
-| `slots` | each VM: `name`, `phase`, `repo` |
+| `slots` | each VM: `name`, `system`, `phase`, `repo` (`null` while it waits for a job), `created` (Unix time, in seconds), and `error` (`null`, or what went wrong) |
 | `log` | where its log is |
 
 ## Logs

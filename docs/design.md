@@ -147,8 +147,8 @@ enforced outside it, as agent sandboxes in sbx have, and doesn't touch WSL.
 - **Attached:** sbx stops a sandbox once nothing is attached to it, so the runner runs attached (`sbx exec`) for
   the whole job. Deleting the sandbox should end that `sbx exec`, but sbx doesn't always (0.55.0, seen
   2026-12-21): it then runs until the job's timeout, with the runner still registered. So runshed ends it itself
-  once `sbx rm -f` has returned. And when `stop` stops waiting for a VM's thread, it removes that VM's runner
-  itself: the thread ends with the service.
+  once `sbx rm -f` has returned or timed out. And when `stop` stops waiting for a VM's thread, it removes that VM's
+  runner itself: the thread ends with the service.
 - **The Docker sign-in** (checked 2026-12-17, #84): sbx keeps it fresh by itself while it's used, renewing a
   15-minute access token every 10 minutes with a refresh token that changes each time. When Docker refuses a renewal,
   sbx drops the sign-in and every command fails at once with "not signed in to Docker", so the `sbx ls` before each
@@ -484,7 +484,8 @@ so a new runner leaves 49 days to update. Nothing updated the pins but someone r
   the 14 days hold. The macOS image has only `latest`; a digest has no release date, so Renovate offers it monthly
   without the wait. `runshed pin` still waits 14 days for it. The example container's Ubuntu has dated tags too
   (`noble-<yyyymmdd>`); its package snapshot's date follows the tag by hand, which `tests/check_repo.py` checks, and
-  its uv image moves with CI's uv.
+  its uv image comes in the same PR as CI's uv. ghcr.io gives no release date, so Renovate offers the newest image
+  without the wait: when that is ahead of CI's uv, it's set to CI's version by hand, which the same script checks.
 - **Not a scheduled workflow running `pin`,** the first version of this change: a pull request opened with
   `GITHUB_TOKEN` starts no CI, it needed a repo setting that lets Actions open PRs, and it was a second way to do what
   Renovate does.

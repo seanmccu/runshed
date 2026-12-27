@@ -5,9 +5,9 @@ from typing import Any
 
 import pytest
 from conftest import make_settings
-from fleet_harness import WIN, FakeGitHub, Harness, job, two_computers
+from fleet_harness import WIN, FakeBackend, FakeGitHub, Harness, job, two_computers
 
-from runshed._errors import GitHubError
+from runshed._errors import CommandFailed, GitHubError
 from runshed._fleet import REPOS_RETRY_SECONDS, REPOS_SECONDS, RUNNER_CHECK_SECONDS
 from runshed._github import ActiveJobs, RunnerInfo
 from runshed._settings import Names, Settings, System
@@ -67,6 +67,22 @@ def test_a_system_that_isnt_ready_gets_no_runners() -> None:
     h.github.jobs["me/one"] = [job()]
     h.fleet.tick()
     assert h.github.made == []
+
+
+def test_a_system_whose_check_fails_isnt_ready_and_the_others_go_on() -> None:
+    linux = FakeBackend()
+    h = Harness(make_settings(RUNSHED_SERVICE_SYSTEMS="windows linux"), linux=linux)
+    linux.ready_error = CommandFailed(["sbx", "secret", "ls"], -1, "timed out after 60 s")
+    h.github.jobs["me/one"] = [job(), job(label="runshed-linux", n=2)]
+    h.fleet.tick()
+    assert [slot.system for slot in h.fleet.slots] == [WIN]
+    assert {name for _, name, _ in h.github.variables} == {"RUNSHED_WINDOWS_SEEN"}
+    why = h.fleet.view()["ready"]
+    assert why["windows"] is None and why["linux"].startswith("its check failed: sbx secret ls failed")
+    assert h.said("linux jobs can't run here: its check failed: sbx secret ls failed")
+    linux.ready_error = None
+    h.fleet.tick()
+    assert [slot.system for slot in h.fleet.slots] == [WIN, System.LINUX]
 
 
 def test_public_repos_are_skipped_with_a_warning() -> None:

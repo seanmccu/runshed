@@ -39,7 +39,7 @@ sbx login
 sbx policy init balanced
 ```
 
-`winget` installs the newest sbx. runshed is tested with one version, and `setup` and `test` warn when yours is
+`winget` installs the newest sbx. runshed is tested with one version, and `setup` warns when yours is
 another: that is expected, and it may well work.
 
 `setup` then downloads the jobs' tools: the Actions runner, Git for Windows (with Git Bash), PowerShell 7, uv,

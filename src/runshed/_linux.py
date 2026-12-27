@@ -27,6 +27,7 @@ from __future__ import annotations
 import getpass
 import hashlib
 import json
+import logging
 import os
 import platform as platform_module
 import re
@@ -44,6 +45,8 @@ from ._listener import HostListener
 from ._report import Report
 from ._runner import Check, Completed, Runner, checks
 from ._settings import LinuxSettings, System
+
+log = logging.getLogger(__name__)
 
 REGISTRY = "docker.io/library/"  # where sbx keeps saved templates
 RUNNER = "/home/agent/actions-runner/run.sh"
@@ -130,7 +133,7 @@ class LinuxHost:
             if not self.systemd:
                 return ("this container can't open /dev/kvm: add the computer's kvm group to it (--group-add with "
                         "the group's ID, from getent group kvm on the computer)")
-            return ("this session can't open /dev/kvm: runshed setup adds you to the kvm group, then reboot (signing "
+            return ("this session can't open /dev/kvm: runshed init adds you to the kvm group, then reboot (signing "
                     "out isn't enough while lingering keeps your services running)")
         return None
 
@@ -149,6 +152,7 @@ class SbxLinux:
         self._listener = listener   # probe's second port on this computer, which an allowed name leads to
         self._sleep = sleep
         self._attached: dict[str, threading.Event] = {}   # each sandbox's runner, ended when it's set (destroy)
+        self._denied: dict[str, tuple[str, ...]] = {}   # the public addresses each sandbox's deny rule has
 
     def _sbx(self, *args: str, timeout: float = 120, check: bool = True, input: str | None = None,
              stop: threading.Event | None = None, secret: str | None = None) -> Completed:
@@ -261,25 +265,40 @@ class SbxLinux:
     def boot(self, name: str) -> str:
         """A sandbox from the template, denied the private ranges and this computer's public address (looked up now,
         before the sandbox: no address, no job), and allowed its languages' sites ([service] languages). Both rules
-        are scoped to the sandbox, and sbx deletes them with it; the deny wins over any allow."""
-        denied = (*PRIVATE, *(f"{address}/32" for address in self._public()))
-        self._sbx("create", "--name", name, "--no-progress", "-t", REGISTRY + self.template,
-                  "--cpus", str(self._linux.cpus), "--memory", f"{self._linux.memory_mb}m", "shell", timeout=300)
-        rules = [("deny", denied, "denying it the private addresses")]
+        are scoped to the sandbox, and sbx deletes them with it; the deny wins over any allow. When any of it fails,
+        sbx create too (one that timed out may have made the sandbox), the sandbox is deleted."""
+        public = self._public()
+        rules = [("deny", (*PRIVATE, *(f"{address}/32" for address in public)), "denying it the private addresses")]
         if self._linux.sites:
             rules.append(("allow", self._linux.sites, "allowing it its languages' sites"))
-        for verb, resources, what in rules:
+        try:
+            self._sbx("create", "--name", name, "--no-progress", "-t", REGISTRY + self.template,
+                      "--cpus", str(self._linux.cpus), "--memory", f"{self._linux.memory_mb}m", "shell", timeout=300)
+            for verb, resources, what in rules:
+                try:
+                    self._sbx("policy", verb, "network", "--sandbox", name, ",".join(resources),
+                              timeout=RULE_SECONDS)
+                except RunshedError as e:
+                    why = e.output.strip()[:200] if isinstance(e, CommandFailed) else str(e)
+                    raise RunshedError(f"sandbox {name}: {what} failed, so it was deleted: {why}") from e
+        except BaseException:
             try:
-                self._sbx("policy", verb, "network", "--sandbox", name, ",".join(resources), timeout=RULE_SECONDS)
-            except RunshedError as e:
                 self.destroy(name)
-                why = e.output.strip()[:200] if isinstance(e, CommandFailed) else str(e)
-                raise RunshedError(f"sandbox {name}: {what} failed, so it was deleted: {why}") from e
+            except RunshedError as e:
+                log.error(f"{name}: its start failed; deleting its sandbox: {e}")
+            raise
+        self._denied[name] = public
         return name
 
     def run(self, handle: str, jit_config: str, timeout: float) -> int:
         if not _JIT.fullmatch(jit_config):
             raise RunshedError("the runner's JIT config has characters it shouldn't")
+        # A warm sandbox may have waited a while: the public address is looked up again, and when it changed since the
+        # sandbox was made, a new sandbox takes the job
+        denied = self._denied.get(handle)
+        if denied is None or not set(self._public()) <= set(denied):
+            self.destroy(handle)
+            self.boot(handle)
         ended = self._attached[handle] = threading.Event()
         try:
             done = self._sbx("exec", handle, RUNNER, "--jitconfig", jit_config, check=False, timeout=timeout,
@@ -344,12 +363,16 @@ class SbxLinux:
         return True, f"its languages' {len(sites)} sites are allowed ([service] languages)"
 
     def destroy(self, handle: str) -> None:
-        """Deletes the sandbox, then ends its runner's sbx exec: sbx should end it, but doesn't always (0.55.0), and
-        run would then wait for the job's timeout, keeping the runner registered and the VM's place taken."""
-        self._sbx("rm", "-f", handle, check=False, timeout=300)
-        ended = self._attached.get(handle)
-        if ended is not None:
-            ended.set()
+        """Deletes the sandbox, then ends its runner's sbx exec, also when sbx rm timed out: sbx should end it, but
+        doesn't always (0.55.0), and run would then wait for the job's timeout, keeping the runner registered and the
+        VM's place taken."""
+        try:
+            self._sbx("rm", "-f", handle, check=False, timeout=300)
+        finally:
+            self._denied.pop(handle, None)
+            ended = self._attached.get(handle)
+            if ended is not None:
+                ended.set()
 
 
 def host_setup(host: LinuxHost, report: Report, *, elevate: bool = False) -> bool:
