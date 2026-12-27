@@ -9,6 +9,7 @@ runs the runner as a standard user until its one job is done; wsb stop deletes i
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import time
@@ -22,6 +23,8 @@ from ._http import Http
 from ._report import Report
 from ._runner import Check, Runner
 from ._settings import System, WindowsSettings
+
+log = logging.getLogger(__name__)
 
 SANDBOX_TOOLS = r"C:\ci-tools"
 # The Windows Sandbox that comes with Windows; the version with the wsb command replaces it from the Microsoft Store
@@ -112,14 +115,19 @@ class WindowsSandbox:
         if not found:
             raise RunshedError(f"wsb start didn't say which sandbox it started: {out.strip()[:200]}")
         handle = found.group(0)
-        deadline = self._clock() + BOOT_SECONDS
-        while True:  # wsb exec works once the sandbox has signed in
-            if self._exec(handle, "cmd.exe /c exit 0", 60) == 0:
-                return handle
-            if self._clock() > deadline:
+        try:
+            deadline = self._clock() + BOOT_SECONDS
+            while self._exec(handle, "cmd.exe /c exit 0", 60) != 0:  # it works once the sandbox has signed in
+                if self._clock() > deadline:
+                    raise RunshedError(f"sandbox {handle} for {name} didn't answer within {BOOT_SECONDS} s")
+                self._sleep(3)
+        except BaseException:   # only boot knows the sandbox's ID, so nothing else could delete it
+            try:
                 self.destroy(handle)
-                raise RunshedError(f"sandbox {handle} for {name} didn't answer within {BOOT_SECONDS} s")
-            self._sleep(3)
+            except RunshedError as e:
+                log.error(f"{name}: its start failed; deleting its sandbox {handle}: {e}")
+            raise
+        return handle
 
     def _bootstrap(self) -> str:
         """The bootstrap's command, up to what's for a job or the checks. The public address is looked up now, as the

@@ -10,6 +10,9 @@
   - When a system's check fails, as while sbx doesn't answer, the other systems' jobs still run ([#202](https://github.com/seanmccu/runshed/pull/202))
   - The service and its jobs go on when `state.json` can't be written, as while another program reads it ([#202](https://github.com/seanmccu/runshed/pull/202))
   - The service's memory no longer grows with every run it has seen ([#202](https://github.com/seanmccu/runshed/pull/202))
+  - A Windows or Linux sandbox whose start fails is deleted, so a Windows one no longer blocks the next jobs ([#203](https://github.com/seanmccu/runshed/pull/203))
+  - A Linux job's runner is ended also when deleting its sandbox times out ([#203](https://github.com/seanmccu/runshed/pull/203))
+  - The public address is looked up again before a warm Linux sandbox's job, and a new sandbox takes the job when it changed ([#203](https://github.com/seanmccu/runshed/pull/203))
 
 ## 0.5.0 - 2026-12-22
 

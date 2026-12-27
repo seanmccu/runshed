@@ -5,12 +5,13 @@ import socket
 import threading
 import time
 from collections.abc import Mapping, Sequence
+from contextlib import nullcontext
 from dataclasses import replace
 from pathlib import Path
 
 import pytest
 from conftest import make_settings
-from fakes import FakeRunner, done, missing
+from fakes import FakeRunner, Script, done, missing
 
 from runshed._errors import CommandFailed, RunshedError
 from runshed._linux import (
@@ -257,16 +258,65 @@ def test_a_sandbox_the_deny_rule_failed_for_is_deleted() -> None:
     assert fake.calls[-1] == ("sbx", "rm", "-f", "runshed-pc-linux-abc")
 
 
+@pytest.mark.parametrize("create", [done("", 1, "error: no space"), CommandFailed(["sbx"], -1, "timed out: no space")])
+@pytest.mark.parametrize("rm", [done("", 1, "not found"), CommandFailed(["sbx", "rm"], -1, "rm timed out")])
+def test_a_sandbox_whose_create_failed_is_deleted(create: Script, rm: Script,
+                                                  caplog: pytest.LogCaptureFixture) -> None:
+    fake = FakeRunner().on(["sbx", "create"], create).on(["sbx", "rm"], rm)
+    with pytest.raises(CommandFailed, match="no space"):
+        SbxLinux(fake, LINUX, public=public).boot("runshed-pc-linux-abc")
+    assert [c[1] for c in fake.calls] == ["create", "rm"]
+    assert fake.calls[-1] == ("sbx", "rm", "-f", "runshed-pc-linux-abc")
+    assert ("rm timed out" in caplog.text) is isinstance(rm, Exception)   # logged, and the first error stays
+
+
+def test_a_warm_sandbox_is_replaced_when_the_public_address_changed() -> None:
+    fake = FakeRunner()
+    found = [("93.184.215.14", "93.184.215.15")]
+    linux = SbxLinux(fake, LINUX, public=lambda: found[0])
+    linux.boot("x")
+    found[0] = ("93.184.215.14",)   # one of the two it was made with: it stays
+    fake.calls.clear()
+    assert linux.run("x", "abc", 600) == 0
+    assert [c[1] for c in fake.calls] == ["exec"]
+    found[0] = ("93.184.215.99",)
+    fake.calls.clear()
+    assert linux.run("x", "abc", 600) == 0
+    assert [c[1] for c in fake.calls] == ["rm", "create", "policy", "policy", "exec"]
+    assert fake.calls[0] == ("sbx", "rm", "-f", "x") and fake.calls[2][2] == "deny"
+    assert fake.calls[2][-1].endswith(",93.184.215.99/32")
+    linux.destroy("x")
+    assert linux._denied == {}   # kept only as long as the sandbox
+
+
+def test_no_job_runs_in_a_warm_sandbox_without_the_public_address() -> None:
+    fake = FakeRunner()
+    answers = iter([public()])
+
+    def once() -> tuple[str, ...]:
+        for answer in answers:
+            return answer
+        raise RunshedError("can't find this computer's public address")
+
+    linux = SbxLinux(fake, LINUX, public=once)
+    linux.boot("x")
+    with pytest.raises(RunshedError, match="public address"):
+        linux.run("x", "abc", 600)
+    assert not [c for c in fake.calls if c[1] == "exec"]
+
+
 def test_run_refuses_an_odd_jit_config_and_reports_a_timeout() -> None:
     with pytest.raises(RunshedError, match="characters"):
         SbxLinux(FakeRunner(), LINUX).run("x", "abc; rm -rf /", 600)
     fake = FakeRunner().on(["sbx", "exec"], CommandFailed(["sbx"], -1, "timed out"))
     with pytest.raises(RunshedError, match="ran over 10 minutes"):
-        SbxLinux(fake, LINUX).run("x", "abc", 600)
-    assert SbxLinux(FakeRunner().on(["sbx", "exec"], done("", 3)), LINUX).run("x", "abc", 600) == 3
+        SbxLinux(fake, LINUX, public=public).run("x", "abc", 600)
+    failed = FakeRunner().on(["sbx", "exec"], done("", 3))
+    assert SbxLinux(failed, LINUX, public=public).run("x", "abc", 600) == 3
 
 
-def test_deleting_a_sandbox_ends_its_runner_when_sbx_doesnt() -> None:
+@pytest.mark.parametrize("rm", [done(), CommandFailed(["sbx", "rm"], -1, "timed out after 300 s")])
+def test_deleting_a_sandbox_ends_its_runner_when_sbx_doesnt(rm: Script) -> None:
     # sbx 0.55.0 doesn't always end an attached sbx exec when its sandbox is deleted: it then runs until it's ended
     attached = threading.Event()
     ended: list[bool] = []
@@ -283,15 +333,19 @@ def test_deleting_a_sandbox_ends_its_runner_when_sbx_doesnt() -> None:
             return done("", 1)
 
     fake = Hangs()
-    linux = SbxLinux(fake, LINUX)
+    linux = SbxLinux(fake, LINUX, public=public)
+    linux.boot("runshed-pc-linux-abc")
+    fake.on(["sbx", "rm"], rm)
     codes: list[int] = []
     thread = threading.Thread(target=lambda: codes.append(linux.run("runshed-pc-linux-abc", "abc", 600)))
     thread.start()
     assert attached.wait(5)
-    linux.destroy("runshed-pc-linux-abc")
+    with pytest.raises(CommandFailed) if isinstance(rm, Exception) else nullcontext():
+        linux.destroy("runshed-pc-linux-abc")
     thread.join(10)
     assert ended == [True] and codes == [1]
     assert fake.calls[-1] == ("sbx", "rm", "-f", "runshed-pc-linux-abc")
+    fake.on(["sbx", "rm"], done())
     linux.destroy("runshed-pc-linux-abc")   # again, with nothing attached: only sbx rm
 
 

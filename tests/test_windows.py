@@ -4,7 +4,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 import pytest
-from fakes import FakeRunner, done, missing
+from fakes import FakeRunner, Script, done, missing
 
 from runshed._errors import CommandFailed, RunshedError
 from runshed._public import missing as no_lookup
@@ -55,6 +55,18 @@ def test_boot_gives_up_and_deletes_a_sandbox_that_never_answers() -> None:
     with pytest.raises(RunshedError, match="didn't answer"):
         sandbox(runner).boot("x")
     assert ("wsb", "stop", "--id", ID) in runner.calls
+
+
+@pytest.mark.parametrize(("answer", "error"), [
+    (CommandFailed(["wsb", "exec"], -1, "timed out after 60 s"), "timed out"), (done("odd"), "no exit code")])
+@pytest.mark.parametrize("stop", [done(), CommandFailed(["wsb", "stop"], -1, "stop timed out")])
+def test_boot_deletes_the_sandbox_when_waiting_for_it_fails(answer: Script, error: str, stop: Script,
+                                                            caplog: pytest.LogCaptureFixture) -> None:
+    runner = FakeRunner().on(["wsb", "start"], done(ID)).on(["wsb", "exec"], answer).on(["wsb", "stop"], stop)
+    with pytest.raises(RunshedError, match=error):
+        sandbox(runner).boot("x")
+    assert runner.calls[-1] == ("wsb", "stop", "--id", ID)
+    assert ("stop timed out" in caplog.text) is isinstance(stop, Exception)   # logged, and the first error stays
 
 
 def test_boot_needs_an_id_and_the_tools() -> None:

@@ -65,8 +65,8 @@ So before each Windows or macOS job, runshed looks up this computer's public IPv
 `1.1.1.1/cdn-cgi/trace` and `checkip.amazonaws.com`, blocking every address either gives) and blocks it in the VM: in
 the sandbox's firewall, or in softnet's list. If neither answers, no job starts, and a warm macOS VM is replaced when
 the address changed since it started. Linux jobs get it in their sandbox's deny rule, looked up the same way before
-each job, and no job starts without it; a bare address doesn't pass sbx's policy either, and the probe checks that
-too.
+each job: no job starts without it, and a warm sandbox is replaced when it changed. A bare address doesn't pass sbx's
+policy either, and the probe checks that too.
 
 ## Limits
 
