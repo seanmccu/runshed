@@ -270,6 +270,41 @@ def test_a_sandbox_whose_create_failed_is_deleted(create: Script, rm: Script,
     assert ("rm timed out" in caplog.text) is isinstance(rm, Exception)   # logged, and the first error stays
 
 
+def test_a_warm_sandbox_is_replaced_when_the_public_address_changed() -> None:
+    fake = FakeRunner()
+    found = [("93.184.215.14", "93.184.215.15")]
+    linux = SbxLinux(fake, LINUX, public=lambda: found[0])
+    linux.boot("x")
+    found[0] = ("93.184.215.14",)   # one of the two it was made with: it stays
+    fake.calls.clear()
+    assert linux.run("x", "abc", 600) == 0
+    assert [c[1] for c in fake.calls] == ["exec"]
+    found[0] = ("93.184.215.99",)
+    fake.calls.clear()
+    assert linux.run("x", "abc", 600) == 0
+    assert [c[1] for c in fake.calls] == ["rm", "create", "policy", "policy", "exec"]
+    assert fake.calls[0] == ("sbx", "rm", "-f", "x") and fake.calls[2][2] == "deny"
+    assert fake.calls[2][-1].endswith(",93.184.215.99/32")
+    linux.destroy("x")
+    assert linux._denied == {}   # kept only as long as the sandbox
+
+
+def test_no_job_runs_in_a_warm_sandbox_without_the_public_address() -> None:
+    fake = FakeRunner()
+    answers = iter([public()])
+
+    def once() -> tuple[str, ...]:
+        for answer in answers:
+            return answer
+        raise RunshedError("can't find this computer's public address")
+
+    linux = SbxLinux(fake, LINUX, public=once)
+    linux.boot("x")
+    with pytest.raises(RunshedError, match="public address"):
+        linux.run("x", "abc", 600)
+    assert not [c for c in fake.calls if c[1] == "exec"]
+
+
 def test_run_refuses_an_odd_jit_config_and_reports_a_timeout() -> None:
     with pytest.raises(RunshedError, match="characters"):
         SbxLinux(FakeRunner(), LINUX).run("x", "abc; rm -rf /", 600)
