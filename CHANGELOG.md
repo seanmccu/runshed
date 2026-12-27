@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.6.0 - 2026-12-27
 
 - Features
   - `runshed app --remove ID` takes a stored GitHub App off this computer, and says what is left to do on GitHub ([#190](https://github.com/seanmccu/runshed/pull/190))
