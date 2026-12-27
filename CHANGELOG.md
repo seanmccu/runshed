@@ -13,6 +13,7 @@
   - A Windows or Linux sandbox whose start fails is deleted, so a Windows one no longer blocks the next jobs ([#203](https://github.com/seanmccu/runshed/pull/203))
   - A Linux job's runner is ended also when deleting its sandbox times out ([#203](https://github.com/seanmccu/runshed/pull/203))
   - The public address is looked up again before a warm Linux sandbox's job, and a new sandbox takes the job when it changed ([#203](https://github.com/seanmccu/runshed/pull/203))
+  - `runshed test` names `runshed init`, not `setup`, as what turns lingering on ([#204](https://github.com/seanmccu/runshed/pull/204))
 
 ## 0.5.0 - 2026-12-22
 

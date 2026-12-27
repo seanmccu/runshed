@@ -38,7 +38,7 @@ class NotRunning(RunshedError):
 
 
 class GitHubError(RunshedError):
-    """GitHub refused a request or didn't answer."""
+    """GitHub refused a request, or its answer can't be used. No answer at all is NotRunning."""
 
 
 class NoPermission(GitHubError):

@@ -67,8 +67,8 @@ While a run uses the checkout, don't run `uv sync` or `uv run` in it: they can r
   `<machine>/state.json`.
 - **`SKIP`** names a scenario that can't run, and why: the runshed under test is older than it needs, it spends paid
   minutes and the run has no `--paid`, it puts the Mac to sleep and the run has no `--sleep`, or this computer can't (two machines can't share Windows on one computer). It
-  isn't a failure. `update` skips until a release has the test's names: `LIVE_UPDATE_FROM=<a commit>` runs it from
-  that commit instead ([docs/testing.md](../../../docs/testing.md#the-live-test)).
+  isn't a failure. `update` starts from the last release: `LIVE_UPDATE_FROM=<a commit>` runs it from that commit
+  instead ([docs/testing.md](../../../docs/testing.md#the-live-test)).
 
 The test covers the systems this computer serves. A change to the others is tested on their computers: ask the
 maintainer, and say in the pull request what wasn't run.
@@ -119,7 +119,8 @@ pull request.
 - **Show that it fails** with the code it tests broken: put that bug into `src/` in the working tree, run the scenario,
   see its `FAIL`, and revert it. Say in the pull request what you broke and which check failed. A check that depends on
   timing, such as which machine polls first, says so.
-- **Its harness parts that need no VM** get unit tests in `tests/test_live.py`.
+- **Its harness parts that need no VM** get unit tests in `tests/test_live.py`, and a scenario's in
+  `tests/test_live_scenarios.py`.
 
 ## Report it
 
