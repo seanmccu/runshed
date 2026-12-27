@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import base64
+import hashlib
 import re
 from pathlib import Path
 from urllib.parse import parse_qsl, urlsplit
@@ -95,7 +97,6 @@ def test_an_app_installed_on_another_account_is_refused(app: _github.StoredApp) 
 def org_http(pem_apps: dict[int, str]) -> FakeHttp:
     """Two Apps: 42 owned by me, 43 by the organization acme, each installed on its owner, each with its token. A
     JWT names its App in its claims (iss)."""
-    import base64
     import json
 
     def app_of(headers: dict[str, str]) -> int:
@@ -249,9 +250,21 @@ def test_remove_deletes_one_app_in_either_layout(tmp_path: Path, pem: str) -> No
     assert _github.stored(tmp_path) == [other] and [p.name for p in folder.iterdir()] == ["9"]
 
 
+def test_remove_deletes_an_app_stored_in_both_layouts(tmp_path: Path, pem: str) -> None:
+    folder = _github.store(tmp_path, 5, pem).key_file.parent.parent
+    (folder / "app-id").write_text("5\n", encoding="utf-8")
+    (folder / "key.pem").write_text(pem, encoding="utf-8")
+    _github.remove(tmp_path, 5)
+    assert _github.stored(tmp_path) == [] and list(folder.iterdir()) == []
+
+
 def test_fingerprint_is_the_public_keys_whatever_the_file_looks_like(pem: str) -> None:
     found = _github.fingerprint(pem)
-    assert re.fullmatch(r"SHA256:[A-Za-z0-9+/]{43}=", found)
+    # As GitHub's docs work it out with openssl: the SHA-256 of the public key's DER, which its PEM holds as base64
+    public = _github.load_key(pem).public_key().public_bytes(
+        serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo).decode()
+    der = base64.b64decode("".join(public.splitlines()[1:-1]))
+    assert found == f"SHA256:{base64.b64encode(hashlib.sha256(der).digest()).decode()}"
     pkcs1 = _github.load_key(pem).private_bytes(serialization.Encoding.PEM,   # how GitHub writes it
                                                 serialization.PrivateFormat.TraditionalOpenSSL,
                                                 serialization.NoEncryption()).decode()

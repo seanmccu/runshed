@@ -569,6 +569,21 @@ def test_remove_app_goes_on_once_the_service_is_gone(tmp_path: Path, pem: str, p
     assert _github.stored(tmp_path) == [] and "was removed too" in texts(report)[-1]
 
 
+def test_no_serve_can_start_while_remove_app_works(tmp_path: Path, pem: str) -> None:
+    _github.store(tmp_path, 5, pem)
+    tried: list[str] = []
+
+    def start_serve(args: Sequence[str]) -> Completed:
+        with pytest.raises(RunshedError, match="already running"):
+            _service.SingleInstance(tmp_path)
+        tried.append(script(args).split(" ")[0])
+        return done()
+
+    make(tmp_path, FakeRunner().on(["powershell.exe"], start_serve)).remove_app(Report(), 5)
+    assert tried[0] == "Unregister-ScheduledTask"
+    _service.SingleInstance(tmp_path).release()
+
+
 def test_remove_app_refuses_while_serve_runs(tmp_path: Path, pem: str, systemd_marker: Path) -> None:
     app = _github.store(tmp_path, 5, pem)
     serve = _service.SingleInstance(tmp_path)   # also one that hasn't written its state yet
@@ -601,6 +616,13 @@ def test_remove_app_works_for_one_gone_from_github_or_with_a_broken_key(tmp_path
         assert texts(report, Level.OK) == [f"removed App {app_id} and its key from this computer"]
         assert "Left to do on GitHub, unless the App is gone from there:" in texts(report)
     assert _github.stored(tmp_path) == []
+
+
+def test_remove_app_works_for_a_key_file_that_isnt_text(tmp_path: Path, pem: str) -> None:
+    _github.store(tmp_path, 5, pem).key_file.write_bytes(b"\xff\xfe\x00")
+    report = Report()
+    make(tmp_path).remove_app(report, 5)
+    assert _github.stored(tmp_path) == [] and "(its fingerprint can't be read)" in "\n".join(texts(report))
 
 
 def test_remove_app_lists_the_stored_apps_for_an_id_that_isnt_stored(tmp_path: Path, pem: str) -> None:
