@@ -179,6 +179,7 @@ def remove(data_dir: Path, app_id: int) -> None:
     root = app_dir(data_dir)
     first = _first_layout(root)
     if first is not None and first.app_id == app_id:
+        (root / "key.pem.tmp").unlink(missing_ok=True)   # a write that was cut off (write_private): a key too
         first.key_file.unlink()
         (root / "app-id").unlink()
     if (root / str(app_id)).is_dir():

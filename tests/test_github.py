@@ -241,7 +241,8 @@ def test_remove_deletes_one_app_in_either_layout(tmp_path: Path, pem: str) -> No
     (folder / "key.pem").write_text(pem, encoding="utf-8")
     [first] = _github.stored(tmp_path)
     org, other = _github.store(tmp_path, 8, pem), _github.store(tmp_path, 9, pem)
-    (org.key_file.parent / "key.pem.tmp").write_text(pem, encoding="utf-8")   # a write that was cut off: a key too
+    for app in (first, org):   # a write that was cut off: a key too
+        (app.key_file.parent / "key.pem.tmp").write_text(pem, encoding="utf-8")
     _github.remove(tmp_path, 8)
     assert _github.stored(tmp_path) == [first, other] and not org.key_file.parent.exists()
     _github.remove(tmp_path, 5)
