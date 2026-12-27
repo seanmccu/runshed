@@ -526,8 +526,9 @@ def test_remove_app_takes_the_service_away_with_the_last_app(tmp_path: Path, pem
     _github.store(tmp_path, 5, pem)
     runner, report = FakeRunner(), Report()
     make(tmp_path, runner).remove_app(report, 5)
-    [call] = runner.calls
-    assert "Unregister-ScheduledTask -TaskName 'runshed'" in script(call) and _github.stored(tmp_path) == []
+    remove, look = map(script, runner.calls)
+    assert "Unregister-ScheduledTask -TaskName 'runshed'" in remove and "Get-ScheduledTask" in look
+    assert _github.stored(tmp_path) == []
     assert "https://github.com/settings/apps/runshed" in "\n".join(texts(report))
     assert texts(report)[-1] == ("No App is left, so the scheduled task was removed too. To serve repos here again: "
                                  "runshed app, then runshed start")
@@ -539,6 +540,48 @@ def test_remove_app_keeps_the_key_when_the_service_cant_be_removed(tmp_path: Pat
         make(tmp_path, FakeRunner().on(["powershell.exe"], missing("powershell.exe"))).remove_app(Report(), 5)
     assert _github.stored(tmp_path) == [app]   # so the command can be run again
     _service.SingleInstance(tmp_path).release()   # and serve can start
+
+
+def test_remove_app_keeps_the_key_while_the_service_is_still_there(tmp_path: Path, pem: str) -> None:
+    def refused(args: Sequence[str]) -> Completed:
+        return done("Ready\n") if "Get-ScheduledTask" in script(args) else done("", 1, "Access is denied.")
+
+    app, report = _github.store(tmp_path, 5, pem), Report()
+    with pytest.raises(RunshedError, match=r"task runshed couldn't be removed \(it is still there: Ready\), so "
+                                           r"App 5 was not removed either\. Run this again, in a terminal opened with"):
+        make(tmp_path, FakeRunner().on(["powershell.exe"], refused)).remove_app(report, 5)
+    assert _github.stored(tmp_path) == [app] and report.lines == []
+    make(tmp_path).remove_app(report, 5)   # again, where Windows allows it
+    assert _github.stored(tmp_path) == [] and "the scheduled task was removed too" in texts(report)[-1]
+
+
+@pytest.mark.parametrize(("platform", "look", "answer"), [
+    ("win32", ["powershell.exe"], done("", 1, "No MSFT_ScheduledTask objects found")),
+    ("darwin", ["launchctl", "print"], done("", 113, "Could not find service")),
+    ("linux", ["systemctl", "--user", "show"], done("LoadState=not-found\nActiveState=inactive\n")),
+    ("linux", ["systemctl", "--user"], done("", 1, "Failed to connect to bus"))])
+def test_remove_app_goes_on_once_the_service_is_gone(tmp_path: Path, pem: str, platform: str, look: list[str],
+                                                     answer: Completed) -> None:
+    _github.store(tmp_path, 5, pem)
+    report = Report()
+    make(tmp_path, FakeRunner().on(look, answer), settings=make_settings(platform=platform),
+         platform=platform).remove_app(report, 5)
+    assert _github.stored(tmp_path) == [] and "was removed too" in texts(report)[-1]
+
+
+def test_no_serve_can_start_while_remove_app_works(tmp_path: Path, pem: str) -> None:
+    _github.store(tmp_path, 5, pem)
+    tried: list[str] = []
+
+    def start_serve(args: Sequence[str]) -> Completed:
+        with pytest.raises(RunshedError, match="already running"):
+            _service.SingleInstance(tmp_path)
+        tried.append(script(args).split(" ")[0])
+        return done()
+
+    make(tmp_path, FakeRunner().on(["powershell.exe"], start_serve)).remove_app(Report(), 5)
+    assert tried[0] == "Unregister-ScheduledTask"
+    _service.SingleInstance(tmp_path).release()
 
 
 def test_remove_app_refuses_while_serve_runs(tmp_path: Path, pem: str, systemd_marker: Path) -> None:
@@ -573,6 +616,13 @@ def test_remove_app_works_for_one_gone_from_github_or_with_a_broken_key(tmp_path
         assert texts(report, Level.OK) == [f"removed App {app_id} and its key from this computer"]
         assert "Left to do on GitHub, unless the App is gone from there:" in texts(report)
     assert _github.stored(tmp_path) == []
+
+
+def test_remove_app_works_for_a_key_file_that_isnt_text(tmp_path: Path, pem: str) -> None:
+    _github.store(tmp_path, 5, pem).key_file.write_bytes(b"\xff\xfe\x00")
+    report = Report()
+    make(tmp_path).remove_app(report, 5)
+    assert _github.stored(tmp_path) == [] and "(its fingerprint can't be read)" in "\n".join(texts(report))
 
 
 def test_remove_app_lists_the_stored_apps_for_an_id_that_isnt_stored(tmp_path: Path, pem: str) -> None:
@@ -724,6 +774,32 @@ def test_start_succeeds_while_a_slow_first_tick_runs(tmp_path: Path, pem: str,
     make(tmp_path, FakeRunner(), http, settings, clock=clock).start(report)
     assert texts(report, Level.OK)[-1].startswith("serving windows jobs of 12 repos")
     assert clock.now - began < 10 and not texts(report, Level.FAIL)
+
+
+def test_serve_goes_on_when_its_state_cant_be_written(tmp_path: Path, pem: str, monkeypatch: pytest.MonkeyPatch,
+                                                      caplog: pytest.LogCaptureFixture) -> None:
+    """Windows refuses to replace the state file while another program reads it: here at the start, between the repos
+    of the first pass, after that pass, and at the stop."""
+    _github.store(tmp_path, 5, pem)
+    clock = Clock()
+    http = many_repos(clock)
+    write = _service.write_state
+    refused: list[str] = []
+
+    def replace_file(folder: Path, state: dict[str, Any]) -> None:
+        if state["phase"] != "serving" or "serving" not in refused:
+            refused.append(state["phase"])
+            raise PermissionError(13, "Access is denied")
+        write(folder, state)
+
+    monkeypatch.setattr(_service, "write_state", replace_file)
+    make(tmp_path, http=http, settings=make_settings(RUNSHED_GITHUB_REPOS=""), clock=clock).serve(ticks=2)
+    assert refused.count("starting") > 2 and refused[-2:] == ["serving", "stopped"]
+    assert len(http.calls("GET", r"/actions/runs\?")) == 2 * 24   # both passes looked at every repo's jobs
+    state = _service.read_state(tmp_path)
+    assert state is not None and state["phase"] == "serving"   # the second pass wrote it again
+    assert caplog.text.count("can't write the service's state") == len(refused)
+    _service.SingleInstance(tmp_path).release()   # the stop went on to its end
 
 
 def test_stop_during_a_slow_first_tick_ends_it_between_repos(tmp_path: Path, pem: str) -> None:

@@ -9,7 +9,7 @@ from typing import cast
 from conftest import make_settings
 
 from runshed._errors import GitHubError
-from runshed._fleet import Fleet, RunnerCheck
+from runshed._fleet import Backend, Fleet, RunnerCheck
 from runshed._github import ActiveJobs, GitHub, Jit, QueuedJob, RunnerInfo
 from runshed._settings import Settings, System
 
@@ -117,6 +117,7 @@ class FakeBackend:
 
     def __init__(self) -> None:
         self.why: str | None = None
+        self.ready_error: Exception | None = None
         self.booted: list[str] = []
         self.ran: list[tuple[str, str]] = []
         self.destroyed: list[str] = []
@@ -124,6 +125,8 @@ class FakeBackend:
         self.boot_error: Exception | None = None
 
     def ready(self) -> str | None:
+        if self.ready_error:
+            raise self.ready_error
         return self.why
 
     def boot(self, name: str) -> str:
@@ -161,13 +164,16 @@ class Records(logging.Handler):
 class Harness:
     def __init__(self, settings: Settings | None = None, runner_check: RunnerCheck | None = None,
                  progress: Callable[[], bool] = lambda: True, *, github: FakeGitHub | None = None,
-                 ident: str = "a1b2c3", now: list[float] | None = None) -> None:
+                 ident: str = "a1b2c3", now: list[float] | None = None, linux: FakeBackend | None = None) -> None:
         self.github = github or FakeGitHub()
         self.backend = FakeBackend()
         self.now = now or [10_000.0]
         self.logs = Records().lines   # another harness's lines too, from when this one was made
         self.pending: list[Callable[[], None]] = []
-        self.fleet = Fleet(settings or make_settings(), cast(GitHub, self.github), {WIN: self.backend}, "pc",
+        backends: dict[System, Backend] = {WIN: self.backend}
+        if linux is not None:
+            backends[System.LINUX] = linux
+        self.fleet = Fleet(settings or make_settings(), cast(GitHub, self.github), backends, "pc",
                            ident=ident, clock=lambda: self.now[0],
                            spawn=self.pending.append, runner_check=runner_check, progress=progress)
 

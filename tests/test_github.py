@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import base64
+import hashlib
 import re
 from pathlib import Path
 from urllib.parse import parse_qsl, urlsplit
@@ -95,7 +97,6 @@ def test_an_app_installed_on_another_account_is_refused(app: _github.StoredApp) 
 def org_http(pem_apps: dict[int, str]) -> FakeHttp:
     """Two Apps: 42 owned by me, 43 by the organization acme, each installed on its owner, each with its token. A
     JWT names its App in its claims (iss)."""
-    import base64
     import json
 
     def app_of(headers: dict[str, str]) -> int:
@@ -152,6 +153,17 @@ def test_a_get_is_cached_by_etag(app: _github.StoredApp) -> None:
     assert client.repo("me/one") == {"private": True}
     assert client.repo("me/one") == {"private": True}
     assert http.calls("GET", "/repos/me/one$")[1][3]["If-None-Match"] == '"v1"'
+
+
+def test_only_the_answers_used_last_are_kept(app: _github.StoredApp, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(_github, "CACHED_ANSWERS", 2)
+    http = github_http().on("GET", r"/repos/me/\w+$", lambda *_: (
+        reply(304) if "If-None-Match" in http.requests[-1][3] else reply(200, {"private": True}, {"ETag": '"v1"'})))
+    client = gh(http, app)
+    for name in ("a", "b", "a", "c", "a", "b"):   # c takes the place of b: a was used after it
+        assert client.repo(f"me/{name}") == {"private": True}
+    assert [(r[1][-1], "If-None-Match" in r[3]) for r in http.calls("GET", r"/repos/me/\w+$")] == [
+        ("a", False), ("b", False), ("a", True), ("c", False), ("a", True), ("b", False)]
 
 
 def test_errors_say_what_failed(app: _github.StoredApp) -> None:
@@ -230,16 +242,29 @@ def test_remove_deletes_one_app_in_either_layout(tmp_path: Path, pem: str) -> No
     (folder / "key.pem").write_text(pem, encoding="utf-8")
     [first] = _github.stored(tmp_path)
     org, other = _github.store(tmp_path, 8, pem), _github.store(tmp_path, 9, pem)
-    (org.key_file.parent / "key.pem.tmp").write_text(pem, encoding="utf-8")   # a write that was cut off: a key too
+    for app in (first, org):   # a write that was cut off: a key too
+        (app.key_file.parent / "key.pem.tmp").write_text(pem, encoding="utf-8")
     _github.remove(tmp_path, 8)
     assert _github.stored(tmp_path) == [first, other] and not org.key_file.parent.exists()
     _github.remove(tmp_path, 5)
     assert _github.stored(tmp_path) == [other] and [p.name for p in folder.iterdir()] == ["9"]
 
 
+def test_remove_deletes_an_app_stored_in_both_layouts(tmp_path: Path, pem: str) -> None:
+    folder = _github.store(tmp_path, 5, pem).key_file.parent.parent
+    (folder / "app-id").write_text("5\n", encoding="utf-8")
+    (folder / "key.pem").write_text(pem, encoding="utf-8")
+    _github.remove(tmp_path, 5)
+    assert _github.stored(tmp_path) == [] and list(folder.iterdir()) == []
+
+
 def test_fingerprint_is_the_public_keys_whatever_the_file_looks_like(pem: str) -> None:
     found = _github.fingerprint(pem)
-    assert re.fullmatch(r"SHA256:[A-Za-z0-9+/]{43}=", found)
+    # As GitHub's docs work it out with openssl: the SHA-256 of the public key's DER, which its PEM holds as base64
+    public = _github.load_key(pem).public_key().public_bytes(
+        serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo).decode()
+    der = base64.b64decode("".join(public.splitlines()[1:-1]))
+    assert found == f"SHA256:{base64.b64encode(hashlib.sha256(der).digest()).decode()}"
     pkcs1 = _github.load_key(pem).private_bytes(serialization.Encoding.PEM,   # how GitHub writes it
                                                 serialization.PrivateFormat.TraditionalOpenSSL,
                                                 serialization.NoEncryption()).decode()
