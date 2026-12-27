@@ -726,6 +726,32 @@ def test_start_succeeds_while_a_slow_first_tick_runs(tmp_path: Path, pem: str,
     assert clock.now - began < 10 and not texts(report, Level.FAIL)
 
 
+def test_serve_goes_on_when_its_state_cant_be_written(tmp_path: Path, pem: str, monkeypatch: pytest.MonkeyPatch,
+                                                      caplog: pytest.LogCaptureFixture) -> None:
+    """Windows refuses to replace the state file while another program reads it: here at the start, between the repos
+    of the first pass, after that pass, and at the stop."""
+    _github.store(tmp_path, 5, pem)
+    clock = Clock()
+    http = many_repos(clock)
+    write = _service.write_state
+    refused: list[str] = []
+
+    def replace_file(folder: Path, state: dict[str, Any]) -> None:
+        if state["phase"] != "serving" or "serving" not in refused:
+            refused.append(state["phase"])
+            raise PermissionError(13, "Access is denied")
+        write(folder, state)
+
+    monkeypatch.setattr(_service, "write_state", replace_file)
+    make(tmp_path, http=http, settings=make_settings(RUNSHED_GITHUB_REPOS=""), clock=clock).serve(ticks=2)
+    assert refused.count("starting") > 2 and refused[-2:] == ["serving", "stopped"]
+    assert len(http.calls("GET", r"/actions/runs\?")) == 2 * 24   # both passes looked at every repo's jobs
+    state = _service.read_state(tmp_path)
+    assert state is not None and state["phase"] == "serving"   # the second pass wrote it again
+    assert caplog.text.count("can't write the service's state") == len(refused)
+    _service.SingleInstance(tmp_path).release()   # the stop went on to its end
+
+
 def test_stop_during_a_slow_first_tick_ends_it_between_repos(tmp_path: Path, pem: str) -> None:
     _github.store(tmp_path, 5, pem)
     clock = Clock()

@@ -281,8 +281,13 @@ class Runshed:
             return not stop.exists()
 
         def write(*, running: bool) -> None:
+            """Writes the state file. One that can't be written is only logged, and the next write tries again:
+            Windows refuses to replace it while another program reads it, which mustn't end the jobs running here."""
             nonlocal written
-            self._write_state(fleet, running=running, phase=phase if running else "stopped")
+            try:
+                self._write_state(fleet, running=running, phase=phase if running else "stopped")
+            except OSError as e:
+                log.warning(f"can't write the service's state, which runshed status reads: {e}")
             written = self._clock()
 
         fleet = Fleet(self.settings, self.github(), self.backends(), host_name(),
