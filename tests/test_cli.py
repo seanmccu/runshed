@@ -22,7 +22,7 @@ def settings_for_windows(monkeypatch: pytest.MonkeyPatch) -> None:
     """The app below runs as on Windows (platform="win32"), so its settings must be Windows' too, whatever runs the
     tests: on Linux they would serve no system."""
     real = cli.load_settings
-    monkeypatch.setattr(cli, "load_settings", lambda config, home: real(config, home, platform="win32", environ={}))
+    monkeypatch.setattr(cli, "load_settings", lambda config, home: real(config, home, platform="win32"))
 
 
 def run(tmp_path: Path, *argv: str, runner: FakeRunner | None = None, http: FakeHttp | None = None
