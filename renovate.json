@@ -1,7 +1,18 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-  "description": "Dependency update PRs for runshed: only versions at least 14 days old, GitHub Actions pinned by commit. One weekly run for everything, grouped by what moves together: the VM tools, CI's actions, uv and the lock file. Plan and rationale: docs/design.md, Keeping the pins current.",
+  "description": "Dependency update PRs for runshed: only versions at least 14 days old, GitHub Actions pinned by commit. One weekly run for everything, grouped by what moves together: the VM tools, CI's actions, uv and the lock file. ignorePaths is config:recommended's list without **/examples/**, so the example container is updated too; the actions in examples/*.yml still aren't, since Renovate looks for actions in .github only. Plan and rationale: docs/design.md, Keeping the pins current.",
   "extends": ["config:recommended", "schedule:weekly", "helpers:pinGitHubActionDigests"],
+  "ignorePaths": [
+    "**/node_modules/**",
+    "**/bower_components/**",
+    "**/vendor/**",
+    "**/__tests__/**",
+    "**/test/**",
+    "**/tests/**",
+    "**/__fixtures__/**",
+    "**/.mise/locks/**",
+    "**/.config/mise/locks/**"
+  ],
   "timezone": "UTC",
   "minimumReleaseAge": "14 days",
   "internalChecksFilter": "strict",
@@ -134,17 +145,20 @@
       "separateMajorMinor": false
     },
     {
-      "description": "uv in the workflows, the build backend (uv_build, which Renovate matches as uv-build) and the example container's uv image move together, so CI and publish.yml never build with one uv and another backend, and tests/check_repo.py's check that the container gets CI's uv holds. The VM tools' uv stays in its group: it needs runshed pin --checksums.",
+      "description": "uv in the workflows, the build backend (uv_build, which Renovate matches as uv-build) and the example container's uv image move together, so CI and publish.yml never build with one uv and another backend: tests/check_repo.py fails unless all four are one version. The VM tools' uv stays in its group: it needs runshed pin --checksums.",
       "matchPackageNames": ["astral-sh/uv", "uv-build", "ghcr.io/astral-sh/uv"],
       "matchFileNames": [".github/workflows/**", "pyproject.toml", "examples/container/Dockerfile"],
       "groupName": "uv",
       "separateMajorMinor": false
     },
     {
-      "description": "ghcr.io may give no release date: the same uv on GitHub releases, in the same group, has one, and the 14-day minimum holds for it",
+      "description": "ghcr.io gives no release date, so Renovate offers the container's newest uv image without the 14-day wait. The workflows' uv, from GitHub releases in the same group, does wait: when the image is ahead of it, the image is set back by hand, and tests/check_repo.py fails until then.",
       "matchDatasources": ["docker"],
       "matchPackageNames": ["ghcr.io/astral-sh/uv"],
-      "minimumReleaseAgeBehaviour": "timestamp-optional"
+      "minimumReleaseAgeBehaviour": "timestamp-optional",
+      "prBodyNotes": [
+        "**Before merging:** when the uv image in `examples/container/Dockerfile` is a newer version than the workflows' uv, set its tag to the workflows' version and its digest to that tag's (`docker buildx imagetools inspect ghcr.io/astral-sh/uv:<version>`, the first `Digest`), commit and push: `tests/check_repo.py` fails until then. A container built from a clone gets it with `git pull`, `docker compose build` and `docker compose up -d`."
+      ]
     }
   ]
 }
