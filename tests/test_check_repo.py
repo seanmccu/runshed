@@ -1,8 +1,9 @@
 """tests/check_repo.py's checks of the agent skills and their pointers (each way they can fail, and --fix), of
-the example container's pins, and of the links between the docs."""
+the example container's pins, of uv's version, and of the links between the docs."""
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import check_repo as check
@@ -12,23 +13,35 @@ SKILL = "---\nname: {name}\ndescription: Do it. Use when asked.\n---\n\n# Steps\
 
 
 def test_the_example_containers_pins_pass_as_they_are() -> None:
-    assert check.container_problems(check.DOCKERFILE.read_text(encoding="utf-8"),
-                                    check.CI.read_text(encoding="utf-8")) == []
+    assert check.container_problems(check.DOCKERFILE.read_text(encoding="utf-8")) == []
 
 
-def test_the_example_container_needs_digests_the_base_images_date_and_cis_uv() -> None:
+def test_the_example_container_needs_digests_and_the_base_images_date() -> None:
     dockerfile = check.DOCKERFILE.read_text(encoding="utf-8")
-    ci = check.CI.read_text(encoding="utf-8")
     base = dockerfile.split("FROM ubuntu:", 1)[1].split("@", 1)[0]
     # What Renovate's pull request for a newer base image changes: the tag (and its digest), not SNAPSHOT
     newer = dockerfile.replace(f"FROM ubuntu:{base}@", "FROM ubuntu:noble-20991231@")
-    assert check.container_problems(newer, ci) == [
+    assert check.container_problems(newer) == [
         f"examples/container/Dockerfile: SNAPSHOT is {base[6:14]}, but the base image is from 20991231: set "
         "SNAPSHOT=20991231T000000Z"]
     unpinned = dockerfile.replace(f"FROM ubuntu:{base}@sha256:", "FROM ubuntu@nope:")
-    assert any("is not pinned by tag and digest" in p for p in check.container_problems(unpinned, ci))
-    other_uv = ci.replace("UV_VERSION: ", "UV_VERSION: 9.", 1)
-    assert [p for p in check.container_problems(dockerfile, other_uv) if "but CI uses 9." in p]
+    assert any("is not pinned by tag and digest" in p for p in check.container_problems(unpinned))
+
+
+@pytest.mark.parametrize("changed", check.UV_PINS)
+def test_uv_is_one_version_wherever_it_is_pinned(tmp_path: Path, changed: str) -> None:
+    for name in check.UV_PINS:
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text((check.ROOT / name).read_text(encoding="utf-8"), encoding="utf-8")
+    assert check.uv_problems(tmp_path) == []
+    text = (tmp_path / changed).read_text(encoding="utf-8")
+    pin = re.search(check.UV_PINS[changed], text, re.MULTILINE)
+    assert pin is not None
+    (tmp_path / changed).write_text(text[:pin.start(1)] + "9." + text[pin.start(1):], encoding="utf-8")
+    found = check.uv_problems(tmp_path)
+    assert len(found) == 1 and f"9.{pin.group(1)} in {changed}" in found[0]
+    (tmp_path / changed).write_text("", encoding="utf-8")
+    assert f"(none) in {changed}" in check.uv_problems(tmp_path)[0]
 
 
 def _skill(root: Path, name: str = "do-it", content: str = SKILL) -> Path:

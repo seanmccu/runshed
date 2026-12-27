@@ -47,12 +47,15 @@ updates it: keep the two together.
 | The macOS base VM's image | Renovate, monthly | Only the digest. It has no release date, so the 14 days can't be checked |
 | The NuGet provider, for Windows jobs | Nobody: change it by hand | Version and sha256. The comment above it says where the sha256 comes from |
 | `[linux.sbx]` version | Renovate, with the tools the VMs get | `deb_sha256`, which `runshed pin --checksums` writes. It's the sbx version runshed was tested with, so merge it only after `runshed test` passed with that version installed |
-| CI's actions, and uv in the workflows with `uv_build` in `pyproject.toml` | Renovate, weekly | Nothing |
+| CI's actions | Renovate, weekly | Nothing |
+| uv in the workflows, `uv_build` in `pyproject.toml` and the example container's uv image (`examples/container/Dockerfile`) | Renovate, weekly, in one pull request | All four are one version: `tests/check_repo.py` fails until they are. ghcr.io gives no release date, so Renovate offers the newest image, often newer than the others' version. Then set the image by hand to their version, with that tag's digest (`docker buildx imagetools inspect ghcr.io/astral-sh/uv:<version>`, the first `Digest`). Windows jobs' uv is separate, in the first row |
+| The example container's Ubuntu image, in `examples/container/Dockerfile` | Renovate, weekly | Its tag and its digest change together. `ARG SNAPSHOT` below it, by hand, to the new tag's date: `tests/check_repo.py` fails until then |
+| The actions in the example workflows (`examples/*.yml`) | Nobody: change them by hand | The commit and the version in the comment behind it. The probe repo has a copy of `examples/runshed-languages.yml` |
 | gitleaks and actionlint, in `.github/workflows/ci.yml` | Renovate, versions only, in a pull request each labelled `needs-pin` | The `_SHA256` below the version, by hand, from the release's own checksums file (its pull request names the line). CI fails until then |
 | Python dependencies, in `pyproject.toml` and `uv.lock` | Renovate, weekly | By hand: `uv lock --upgrade-package <name>`, which keeps to the 14 days |
 
-`uv run runshed pin` takes the first three rows at once, each at least 14 days old. Use it only when asked for an update
-outside Renovate. `--dry-run` shows the pins first.
+`uv run runshed pin` takes the first three rows and sbx (`[linux.sbx]`) at once, each at least 14 days old. Use it only
+when asked for an update outside Renovate. `--dry-run` shows the pins first.
 
 ## The Actions runner's deadline
 
