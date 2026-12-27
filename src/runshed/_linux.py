@@ -355,12 +355,15 @@ class SbxLinux:
         return True, f"its languages' {len(sites)} sites are allowed ([service] languages)"
 
     def destroy(self, handle: str) -> None:
-        """Deletes the sandbox, then ends its runner's sbx exec: sbx should end it, but doesn't always (0.55.0), and
-        run would then wait for the job's timeout, keeping the runner registered and the VM's place taken."""
-        self._sbx("rm", "-f", handle, check=False, timeout=300)
-        ended = self._attached.get(handle)
-        if ended is not None:
-            ended.set()
+        """Deletes the sandbox, then ends its runner's sbx exec, also when sbx rm timed out: sbx should end it, but
+        doesn't always (0.55.0), and run would then wait for the job's timeout, keeping the runner registered and the
+        VM's place taken."""
+        try:
+            self._sbx("rm", "-f", handle, check=False, timeout=300)
+        finally:
+            ended = self._attached.get(handle)
+            if ended is not None:
+                ended.set()
 
 
 def host_setup(host: LinuxHost, report: Report, *, elevate: bool = False) -> bool:

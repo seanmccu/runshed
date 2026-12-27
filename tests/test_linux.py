@@ -5,6 +5,7 @@ import socket
 import threading
 import time
 from collections.abc import Mapping, Sequence
+from contextlib import nullcontext
 from dataclasses import replace
 from pathlib import Path
 
@@ -279,7 +280,8 @@ def test_run_refuses_an_odd_jit_config_and_reports_a_timeout() -> None:
     assert SbxLinux(failed, LINUX, public=public).run("x", "abc", 600) == 3
 
 
-def test_deleting_a_sandbox_ends_its_runner_when_sbx_doesnt() -> None:
+@pytest.mark.parametrize("rm", [done(), CommandFailed(["sbx", "rm"], -1, "timed out after 300 s")])
+def test_deleting_a_sandbox_ends_its_runner_when_sbx_doesnt(rm: Script) -> None:
     # sbx 0.55.0 doesn't always end an attached sbx exec when its sandbox is deleted: it then runs until it's ended
     attached = threading.Event()
     ended: list[bool] = []
@@ -296,15 +298,19 @@ def test_deleting_a_sandbox_ends_its_runner_when_sbx_doesnt() -> None:
             return done("", 1)
 
     fake = Hangs()
-    linux = SbxLinux(fake, LINUX)
+    linux = SbxLinux(fake, LINUX, public=public)
+    linux.boot("runshed-pc-linux-abc")
+    fake.on(["sbx", "rm"], rm)
     codes: list[int] = []
     thread = threading.Thread(target=lambda: codes.append(linux.run("runshed-pc-linux-abc", "abc", 600)))
     thread.start()
     assert attached.wait(5)
-    linux.destroy("runshed-pc-linux-abc")
+    with pytest.raises(CommandFailed) if isinstance(rm, Exception) else nullcontext():
+        linux.destroy("runshed-pc-linux-abc")
     thread.join(10)
     assert ended == [True] and codes == [1]
     assert fake.calls[-1] == ("sbx", "rm", "-f", "runshed-pc-linux-abc")
+    fake.on(["sbx", "rm"], done())
     linux.destroy("runshed-pc-linux-abc")   # again, with nothing attached: only sbx rm
 
 
