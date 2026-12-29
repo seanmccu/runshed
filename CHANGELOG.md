@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- Dependency updates
+  - Actions runner 2.339.0 (was 2.338.2) in every job, without Node.js 20 ([#208](https://github.com/seanmccu/runshed/pull/208))
+  - sbx 0.56.0 (was 0.55.0) is the version Linux jobs are tested with ([#208](https://github.com/seanmccu/runshed/pull/208))
+  - Tart 2.43.0 (was 2.42.0) for macOS jobs ([#208](https://github.com/seanmccu/runshed/pull/208))
+  - PowerShell 7.7.1 (was 7.7.0) in Windows jobs ([#208](https://github.com/seanmccu/runshed/pull/208))
+  - uv 0.13.15 (was 0.13.12) in Windows jobs ([#208](https://github.com/seanmccu/runshed/pull/208))
+  - Node.js 22.24.0 (was 22.23.5) in Windows jobs, a security release ([#208](https://github.com/seanmccu/runshed/pull/208))
+
 ## 0.6.0 - 2026-12-27
 
 - Features
