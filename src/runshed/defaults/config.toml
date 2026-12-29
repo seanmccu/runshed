@@ -106,9 +106,9 @@ sites = ["sh.rustup.rs", "static.rust-lang.org", "index.crates.io", "static.crat
 [runner]
 # renovate: datasource=github-releases depName=actions/runner
 version = "2.339.0"
-win_x64_sha256 = "a1f17aa987fc8158bc7521d284912267a0d01b7c2c4684b33c86783b5e8221cc"
-linux_x64_sha256 = "baebf204307bac6193480852732f0aba2ae97b6c5597c244f4d5558390147c40"
-osx_arm64_sha256 = "25a065af409ffa317ab4d5a3b614dd15fc9c40f2172bc1b35a1b1258e919a388"
+win_x64_sha256 = "49e22434985b55afba13e17301bdb2a67eee043f5528f65f261a6e7dda2bfded"
+linux_x64_sha256 = "f0838d46be1acab720e7d01fdb60ff7b3b5b6c763c3de9d045aadfcbbb4a1599"
+osx_arm64_sha256 = "663c02b9a236af59c56083952e19e0e8a92db6118f6dd6bb57f65bb40085d1a0"
 
 # ---- Linux jobs, in sbx (Docker Sandboxes) -----------------------------------------------------------
 # Each job gets a new sandbox (a microVM) from a template runshed setup builds, deleted when the job ends. Its
@@ -149,7 +149,7 @@ image = "docker.io/sbx/shell-docker-image@sha256:327fe312f898c1895624025a3f8a313
 [linux.sbx]
 # renovate: datasource=github-releases depName=docker/sbx-releases
 version = "0.56.0"
-deb_sha256 = "d732a888d4e5b2c9480fd2706960f3c7ee65d754da9c16232177d07aa1a4dde8"
+deb_sha256 = "3c21d2aa7303861ae0a6b11d2237f823275ef7b7a6e0fc71893bf54ec1519e87"
 
 # shellcheck (GitHub's Linux runners have it; the base image doesn't), checked against its sha256 while setup builds
 # the template.
@@ -212,7 +212,7 @@ image = "ghcr.io/cirruslabs/macos-tahoe-base@sha256:65c3133a633fda8753cf1f71f2d5
 [macos.tart]
 # renovate: datasource=github-releases depName=openai/tart
 version = "2.43.0"
-sha256 = "a95dda214b5f676298430d665a8174992e6b300dd20c653385b60481ae819ddf"
+sha256 = "5816bc7d7c292bea1255a0f6a394d3765b07fe776ed899cf8e8de4459a2c1411"
 
 # softnet, Tart's network filter (see [macos.tart], above)
 [macos.softnet]
@@ -257,13 +257,13 @@ sha256 = "72af905d9b890c0d3f9d5107dad790cc9a6218d9fd66514556cb790e5ea91875"
 [windows.pwsh]
 # renovate: datasource=github-releases depName=PowerShell/PowerShell
 version = "7.7.1"
-sha256 = "7c74e03b20a75b59715847439d046a6214b1863ee79b187872980f139bb4a05f"
+sha256 = "8f4c3878c8da9a5a599c23294fd585ab3c4269a4ec140cf18b7904cdca132a48"
 
 # uv (Python and its packages for jobs): its x86_64-pc-windows-msvc build
 [windows.uv]
 # renovate: datasource=github-releases depName=astral-sh/uv
 version = "0.13.15"
-sha256 = "12c4aa5774d2924cbc8b9b7a6b351951f9dfc5d7f11995742ed558434114bd1d"
+sha256 = "acd56d3aa1f34368c52f7f5d3230abdf3e17f43247c396c0096821f5219b5c6c"
 
 # rustup, Rust's installer, without a toolchain: GitHub's Windows runners have it, and Rust jobs call it (rustup
 # toolchain install). rustup-init.exe, x86_64-pc-windows-msvc, checked against its sha256 (static.rust-lang.org
@@ -281,7 +281,7 @@ sha256 = "38027d51d69a5d05493627a0634dbea52d6cd793c8f072d2373d3f4163eec7db"
 [windows.node]
 # renovate: datasource=node-version depName=node
 version = "22.24.0"
-sha256 = "4a191082e9706866830379d577d2cc8a50c776fcd9436a8d061b063ed0d9a0e3"
+sha256 = "4263b6f719b291ceec663d4416100e745429f3981e76eb97d362409e635e3366"
 
 # The NuGet provider, which Windows PowerShell's PowerShellGet needs for Install-Module (GitHub's Windows image has it;
 # without it Install-Module asks, and a job can't answer). Microsoft-signed, from the list Install-PackageProvider
