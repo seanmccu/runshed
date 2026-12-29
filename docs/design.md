@@ -473,6 +473,9 @@ so a new runner leaves 49 days to update. Nothing updated the pins but someone r
     PR the day it turned 14 days old. Weekly, it arrives at most a week later, about 21 days after its release,
     which still leaves about 40 days of the 63 for the merge, a release and `runshed setup`. The daily run gained
     those few days at the cost of a PR, and an email, on any day a tool had a release.
+  - **All of Monday,** not Renovate's `schedule:weekly`, which is only its first four hours (changed 2026-12-29).
+    Renovate's service runs a repo every four hours, but only once a day until one of its update PRs is merged, at any
+    hour. A daily run can miss four hours every week, and then no PR ever opens.
 - **The sha256s are `pin`'s:** Renovate changes a tool's version, but has no documented way to fetch the sha256 of one
   file in a release (the runner has three). So the tools the VMs get come in one PR labelled `needs-pin`; on its
   branch, `runshed pin --checksums` writes the sha256 GitHub publishes for each pinned version. rustup has git tags,
@@ -480,12 +483,15 @@ so a new runner leaves 49 days to update. Nothing updated the pins but someone r
   `rustup-init`. Node.js has no files on GitHub: both read nodejs.org's list of releases, and `pin` takes the sha256
   from the release's `SHASUMS256.txt`. CI checks each sha256 against its version, so the PR can't pass without it.
   gitleaks and actionlint run only in CI, which checks their sha256s as it downloads them: those are set by hand.
-- **Images:** sbx's daily builds have dated tags, so Renovate follows the tag (in the comment above the image) and
-  the 14 days hold. The macOS image has only `latest`; a digest has no release date, so Renovate offers it monthly
-  without the wait. `runshed pin` still waits 14 days for it. The example container's Ubuntu has dated tags too
-  (`noble-<yyyymmdd>`); its package snapshot's date follows the tag by hand, which `tests/check_repo.py` checks, and
-  its uv image comes in the same PR as CI's uv. ghcr.io gives no release date, so Renovate offers the newest image
-  without the wait: when that is ahead of CI's uv, it's set to CI's version by hand, which the same script checks.
+- **Images:** sbx's daily builds have dated tags, so Renovate follows the tag (in the comment above the image) and the
+  14 days hold. Its PR stays open and moves to a newer build on Mondays (`groupName`, `updateNotScheduled`). The date
+  is the major version, and each major version had a branch of its own, so four PRs were closed four to six hours
+  after they opened, when the next day's build turned 14 days old. The macOS image has only `latest`; a digest has no
+  release date, so Renovate offers it monthly without the wait. `runshed pin` still waits 14 days for it. The example
+  container's Ubuntu has dated tags too (`noble-<yyyymmdd>`), and one PR in the same way; its package snapshot's date
+  follows the tag by hand, which `tests/check_repo.py` checks, and its uv image comes in the same PR as CI's uv.
+  ghcr.io gives no release date, so Renovate offers the newest image without the wait: when that is ahead of CI's uv,
+  it's set to CI's version by hand, which the same script checks.
 - **Not a scheduled workflow running `pin`,** the first version of this change: a pull request opened with
   `GITHUB_TOKEN` starts no CI, it needed a repo setting that lets Actions open PRs, and it was a second way to do what
   Renovate does.
