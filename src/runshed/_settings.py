@@ -334,7 +334,8 @@ def _site_problem(site: str) -> str | None:
     """Why site can't be allowed in a Linux job's sandbox, or None."""
     if not re.fullmatch(_SITE, site):
         return "is not a host name (like example.com, or *.example.com for its subdomains)"
-    if site.removeprefix("*.").endswith(_LOCAL) or site.removeprefix("*.").count(".") < 1:
+    name = site.removeprefix("*.")
+    if f".{name}".endswith(_LOCAL) or "." not in name:   # the dot in front: ts.net itself too, not only names below it
         return "leads to a local network, not the internet"
     return None
 

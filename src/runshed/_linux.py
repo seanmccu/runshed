@@ -97,6 +97,29 @@ def _json(done: Completed, what: str) -> Any:
         raise RunshedError(f"{what} didn't give JSON: {done.stdout.strip()[:200]}") from None
 
 
+def _secret_names(answer: str) -> list[str] | None:
+    """The names in sbx secret ls --json's answer, or None when any of it isn't in the shape runshed knows: an object
+    with the list secrets, and maybe custom_secrets, whose entries each have a name or an env. null is an empty list."""
+    try:
+        data = json.loads(answer)
+    except ValueError:
+        return None
+    if not isinstance(data, dict) or "secrets" not in data or not data.keys() <= {"secrets", "custom_secrets"}:
+        return None
+    found: list[str] = []
+    for entries in data.values():
+        if entries is None:
+            continue
+        if not isinstance(entries, list):
+            return None
+        for entry in entries:
+            name = (entry.get("name") or entry.get("env")) if isinstance(entry, dict) else None
+            if not isinstance(name, str) or not name:
+                return None
+            found.append(name)
+    return found
+
+
 def _can_open(path: Path) -> bool:
     return os.access(path, os.R_OK | os.W_OK)
 
@@ -192,14 +215,16 @@ class SbxLinux:
                 for t in data if isinstance(t, dict)} if isinstance(data, list) else set()
 
     def global_secrets(self) -> list[str]:
-        """Secrets sbx hands to every sandbox: they would reach CI jobs."""
-        data = _json(self._sbx("secret", "ls", "--global", "--json", timeout=60), "sbx secret ls")
-        found: list[str] = []
-        if isinstance(data, dict):
-            for key in ("secrets", "custom_secrets"):
-                for s in data.get(key) or []:
-                    if isinstance(s, dict):
-                        found.append(str(s.get("name") or s.get("env") or "?"))
+        """Secrets sbx hands to every sandbox: they would reach CI jobs. An answer runshed can't read in full is an
+        error, so Linux counts as not ready. The error never has the answer's text: it's about secrets."""
+        done = self._sbx("secret", "ls", "--global", "--json", check=False, timeout=60)
+        if not done.ok:
+            raise RunshedError(f"sbx secret ls failed (exit {done.returncode}): run sbx secret ls --global to see why")
+        found = _secret_names(done.stdout)
+        if found is None:
+            raise RunshedError("runshed can't read sbx's list of secrets for every sandbox (sbx secret ls --global "
+                               "--json), so it can't tell that there are none. It's tested with sbx "
+                               f"{self._linux.sbx.version}: see which one sbx version says")
         return found
 
     def sbx_problem(self) -> str | None:
