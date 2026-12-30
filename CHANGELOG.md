@@ -4,6 +4,7 @@
 
 - Features
   - A Mac with Apple silicon can run arm64 Linux jobs too, once `[service] systems` names `linux-arm64` ([#225](https://github.com/seanmccu/runshed/pull/225))
+  - `[macos] image` in your `config.toml` sets the image macOS jobs run in, such as one with Xcode ([#226](https://github.com/seanmccu/runshed/pull/226))
 
 ## 0.6.1 - 2026-12-29
 
