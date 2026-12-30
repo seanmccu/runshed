@@ -25,8 +25,8 @@ read: usually a typing mistake. [configuration.md](configuration.md#settings) li
 **"...: pins stay in ...".** Versions, images and sha256s can't be set in your `config.toml` or with a `RUNSHED_*`
 variable: they change with a new version of runshed.
 
-**"service.systems: this computer can't run ... jobs".** A Windows PC serves `windows` and `linux`, a Mac `macos`, and a
-Linux computer `linux`.
+**"service.systems: this computer can't run ... jobs".** A Windows PC serves `windows` and `linux`, a Mac `macos` and
+`linux-arm64`, and a Linux computer `linux`.
 
 **"runshed doesn't know which sites '...' downloads from".** A language in `[service] languages` that runshed has no
 sites for: give them as `[languages.<name>] sites` ([languages.md](languages.md#which-sites-linux-jobs-reach)).
@@ -51,8 +51,10 @@ it updates itself from the Microsoft Store in a minute or two. Close it, then ru
 ## Setup for Linux jobs
 
 **"sbx isn't installed".** Install Docker Sandboxes (on [Windows](setup.md#windows), on
-[Ubuntu](setup.md#a-linux-computer)), sign in with `sbx login`, and run `sbx policy init balanced`. If you just
+[Ubuntu](setup.md#a-linux-computer), on a [Mac](setup.md#arm64-linux-jobs-on-a-mac)), sign in with `sbx login`, and run `sbx policy init balanced`. If you just
 installed it, open a new terminal. On Windows, to serve Windows jobs only, set `[service] systems = ["windows"]`.
+On a Mac or Linux, when `sbx version` works in your terminal but the service says this, run `runshed restart` there: the
+service gets that terminal's `PATH`.
 
 **"the Windows Hypervisor Platform is unavailable".** sbx says this on Windows when that feature is off. Run
 `runshed init` again: it turns the feature on, then asks you to restart. If the feature is on, Windows itself runs in
@@ -77,7 +79,14 @@ nested virtualization when it is a VM ([setup.md](setup.md#in-a-vm)). In a conta
 **"this session can't open /dev/kvm", or "you're in the kvm group, but this session started before".** Reboot:
 signing out isn't enough while lingering keeps your services running. Then run `setup` again.
 
-**"runshed serves Linux jobs on x64 computers only".** An Arm computer can't serve Linux jobs yet.
+**"runshed serves Linux jobs on x64 computers only".** An Arm computer that runs Linux can't serve Linux jobs. A Mac with
+Apple silicon can serve arm64 ones ([setup.md](setup.md#arm64-linux-jobs-on-a-mac)).
+
+**"arm64 Linux jobs need a Mac with Apple silicon".** This Mac has an Intel CPU: take `linux-arm64` out of
+`[service] systems`.
+
+**"sbx doesn't answer as it should".** One of sbx's commands failed or took too long; the rest of the line says which.
+Run `sbx ls` yourself, then `sbx diagnose`. The other systems' jobs go on.
 
 **"building the Linux template failed".** The lines after it say why: often a download that didn't answer. Run
 `setup` again once the network works.
@@ -201,7 +210,8 @@ newer release, and the service stops taking them after 61. Update runshed, then 
 **Jobs go to GitHub's runners while the computer is on** (with the fallback on). `runshed status` says whether the
 service runs and how old its heartbeat is. Its log says why it skipped a system or a repo. A system whose VMs kept
 failing gets no new VM for a while (`no new VM for ... s after ... failed in a row`), and has no heartbeat meanwhile.
-When the pick job's comment or summary says "the local runner is too far behind", the system has an `overflow_after`
+On a Mac, arm64 Linux jobs also get none for 4 minutes after it wakes (`no new VM for ... s after this computer woke`),
+as sbx refuses its sandboxes all traffic at first. When the pick job's comment or summary says "the local runner is too far behind", the system has an `overflow_after`
 and more jobs than that waited for a free VM: raise it, or take it out for no overflow
 ([workflows.md](workflows.md#when-your-machine-is-too-far-behind)).
 
@@ -241,6 +251,12 @@ computer's internet connection.
 
 **A Python job on Windows fails in `setup-python`.** Its installer needs an administrator, and jobs run as a standard
 user: use uv instead ([languages.md](languages.md#what-works-where)).
+
+**"exec format error" in an arm64 Linux job.** The program or image is for x64, which sbx doesn't run on a Mac. Use its
+arm64 build, or run the job on `runshed-linux` ([workflows.md](workflows.md#arm64-linux-jobs)).
+
+**A Mac gets slow, or jobs are killed, while macOS and Linux jobs run together.** Their VMs may need more memory than the
+Mac has: make `[macos]` and `[linux]` fit ([setup.md](setup.md#arm64-linux-jobs-on-a-mac)).
 
 **A Linux job can't download something.** Linux jobs reach only what sbx's policy and their languages allow. Add the
 language to `[service] languages`, or its sites ([languages.md](languages.md)).

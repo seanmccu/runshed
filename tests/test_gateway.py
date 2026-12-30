@@ -5,7 +5,7 @@ from pathlib import Path
 from fakes import FakeRunner, done, missing
 
 from runshed import _public
-from runshed._gateway import PORTS, default, from_proc, from_route_print
+from runshed._gateway import PORTS, default, from_proc, from_route_get, from_route_print
 
 # /proc/net/route: two default routes (the lower metric wins) and a local one. Addresses are hex in the kernel's
 # byte order: 0100A8C0 is 192.168.0.1
@@ -74,9 +74,34 @@ def test_default_runs_route_print_on_windows(tmp_path: Path) -> None:
     assert default("win32", FakeRunner().on(["route"], missing("route"))) is None
 
 
-def test_default_is_none_where_no_linux_jobs_run() -> None:
+ROUTE_GET = """   route to: default
+destination: default
+       mask: default
+    gateway: 192.168.4.1
+  interface: en0
+      flags: <UP,GATEWAY,DONE,STATIC,PRCLONING,GLOBAL>
+ recvpipe  sendpipe  ssthresh  rtt,msec    rttvar  hopcount      mtu     expire
+       0         0         0         0         0         0      1500         0
+"""
+
+
+def test_from_route_get_takes_an_address_and_no_interface() -> None:
+    assert from_route_get(ROUTE_GET) == "192.168.4.1"
+    assert from_route_get(ROUTE_GET.replace("192.168.4.1", "link#22")) is None   # a VPN's default route
+    assert from_route_get("") is None
+
+
+def test_default_runs_route_get_on_a_mac() -> None:
+    runner = FakeRunner().on(["route"], done(ROUTE_GET))
+    assert default("darwin", runner) == "192.168.4.1"
+    assert runner.calls == [("route", "-n", "get", "default")]
+    offline = FakeRunner().on(["route"], done("", 1, "route: writing to routing socket: not in table"))
+    assert default("darwin", offline) is None
+
+
+def test_default_is_none_on_another_system() -> None:
     runner = FakeRunner()
-    assert default("darwin", runner) is None
+    assert default("freebsd14", runner) is None
     assert runner.calls == []
 
 

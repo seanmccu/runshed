@@ -114,10 +114,17 @@ class Runshed:
             found[System.LINUX] = self.linux()
         if System.MACOS in self.settings.serve:
             found[System.MACOS] = self.macos()
+        if System.LINUX_ARM64 in self.settings.serve:
+            found[System.LINUX_ARM64] = self.linux()
         return found
 
     def linux(self) -> SbxLinux:
-        host = _linux.LinuxHost(self._runner) if self._platform.startswith("linux") else None
+        """Linux jobs in sbx: x64 ones, or on a Mac arm64 ones."""
+        host: _linux.LinuxHost | _linux.MacHost | None = None
+        if self._platform.startswith("linux"):
+            host = _linux.LinuxHost(self._runner)
+        elif self._platform == "darwin":
+            host = _linux.MacHost()
         return SbxLinux(self._runner, self.settings.linux, host, public=self.public)
 
     def macos(self) -> TartMacos:
@@ -141,14 +148,15 @@ class Runshed:
         """What this computer needs for the systems it serves: on Windows, first the Windows features they need
         (Windows Sandbox for Windows jobs, the Hypervisor Platform for Linux jobs), all turned on at once (elevated,
         then a reboot); for Windows, the tools downloaded; for Linux, the sbx template built (on a Linux computer,
-        after KVM, the kvm group and lingering); for macOS, Tart and softnet downloaded and the base VM built.
+        after KVM, the kvm group and lingering); for macOS, Tart and softnet downloaded and the base VM built. On a
+        Mac, macOS comes first: what keeps arm64 Linux jobs from running there leaves macOS jobs set up.
         Returns True when a reboot is needed before the rest.
         elevate: ask for the rights a step needs (Windows' permission prompt; sudo on a Mac or Linux, which asks for
         the password) instead of saying what to run. keep_going: a system that can't be set up is reported and the
         others are set up all the same (its jobs wait, or go to GitHub's runners with the fallback on)."""
         if not self.settings.serve:
             raise RunshedError("this computer serves no system: runshed runs Windows and Linux jobs on Windows, "
-                                 "macOS jobs on a Mac, Linux jobs on an x64 Linux computer")
+                                 "macOS and arm64 Linux jobs on a Mac, Linux jobs on an x64 Linux computer")
         skip: list[System] = []
 
         def failed(systems: Sequence[System], error: RunshedError) -> None:
@@ -171,7 +179,8 @@ class Runshed:
                 self._runner, self._http, self.data_dir, self.settings.windows, report)),
             (System.LINUX, lambda report, elevate: _linux.setup(self.linux(), report, elevate=elevate)),
             (System.MACOS, lambda report, elevate: _macos.setup(
-                self._runner, self._http, self.data_dir, self.macos(), report, elevate=elevate))]
+                self._runner, self._http, self.data_dir, self.macos(), report, elevate=elevate)),
+            (System.LINUX_ARM64, lambda report, elevate: _linux.setup(self.linux(), report, elevate=elevate))]
         for system, step in steps:
             if system not in self.settings.serve or system in skip:
                 continue
@@ -486,7 +495,8 @@ class Runshed:
         _checks.repos(report, github, self.settings, infos)
         _checks.runner_age(report, self._http, self.settings.runner_version, self._clock())
         backends = self.backends()
-        _checks.systems(report, backends, self.linux().host if System.LINUX in self.settings.serve else None)
+        host = self.linux().host
+        _checks.systems(report, backends, host if isinstance(host, _linux.LinuxHost) else None)
         _checks.service(report, self.status())
         machine = _checks.Machine(host_name(), self._platform, self._runner, self._clock, self._sleep, self._answering)
         if probe:

@@ -87,7 +87,7 @@ def test_test_fails_when_the_public_address_cant_be_found(tmp_path: Path, pem: s
     make(tmp_path, runner, http, settings).test(report)
     failed = texts(report, Level.FAIL)
     assert any(t.startswith("can't find this computer's public address") and t.endswith(
-        "no Windows or macOS job runs until it can be") for t in failed)
+        "no job runs until it can be") for t in failed)
     assert any(t.startswith("windows: can't find this computer's public address") for t in failed)
     assert not any("-Probe" in " ".join(c) for c in runner.calls)
 
@@ -176,6 +176,20 @@ def test_test_has_the_linux_vm_try_the_default_gateways_ports_that_answer(
     else:
         assert "can't find this computer's default gateway, so the Linux VM doesn't try it" in texts(
             report, Level.WARN)
+
+
+def test_test_has_an_arm64_linux_vm_on_a_mac_try_the_gateway_too(tmp_path: Path, pem: str,
+                                                                  monkeypatch: pytest.MonkeyPatch) -> None:
+    _github.store(tmp_path, 5, pem)
+    runner = FakeRunner().on(["route", "-n", "get"], done("   route to: default\n    gateway: 172.20.0.1\n"))
+    settings = make_settings(platform="darwin", RUNSHED_SERVICE_SYSTEMS="linux-arm64")
+    app = make(tmp_path, runner, probe_http(), settings, platform="darwin", answering=gateway_answers)
+    vm = ProbedVm(False)
+    monkeypatch.setattr(app, "backends", lambda: {System.LINUX_ARM64: vm})
+    report = Report()
+    app.test(report)
+    assert vm.gateways == [["172.20.0.1:53", "172.20.0.1:445"]]
+    assert not [t for t in texts(report) if "lingering" in t]
 
 
 def test_test_looks_up_no_gateway_without_a_linux_vm(tmp_path: Path, pem: str) -> None:

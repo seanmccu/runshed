@@ -50,8 +50,14 @@ class System(StrEnum):
     """The systems jobs can ask for. Each runner has the label runshed-<system> (Names.label)."""
 
     WINDOWS = "windows"
-    LINUX = "linux"
+    LINUX = "linux"               # x64
+    LINUX_ARM64 = "linux-arm64"   # on a Mac with Apple silicon: a system of its own, so no x64 job lands there
     MACOS = "macos"
+
+    @property
+    def table(self) -> str:
+        """The table of config.toml with its settings: [linux] for both kinds, as a computer serves one of them."""
+        return "linux" if self is System.LINUX_ARM64 else self.value
 
 
 @dataclass(frozen=True)
@@ -70,7 +76,8 @@ class Names:
 
     def _variable(self, system: System, what: str) -> str:
         middle = f"{self.test.upper()}_" if self.test else ""
-        return f"RUNSHED_{middle}{system.value.upper()}_{what}"
+        # GitHub allows no dash in a variable's name: RUNSHED_LINUX_ARM64_SEEN
+        return f"RUNSHED_{middle}{system.value.upper().replace('-', '_')}_{what}"
 
     def seen(self, system: System) -> str:
         """The repo variable the heartbeat writes: when this computer last ran jobs for this system."""
@@ -86,7 +93,7 @@ class Names:
         return self._variable(system, "FALLBACK")
 
     def overflow_after(self, system: System) -> str:
-        """The repo variable with this system's overflow limit ([<system>] overflow_after), there only while it's
+        """The repo variable with this system's overflow limit (overflow_after in its table), there only while it's
         set and the fallback is on."""
         return self._variable(system, "OVERFLOW_AFTER")
 
@@ -108,15 +115,21 @@ class Names:
 
 
 def can_serve(platform: str = sys.platform) -> tuple[System, ...]:
-    """The systems this computer can run jobs for: Windows and Linux (in sbx) on Windows, macOS (in Tart) on a Mac,
-    Linux (in sbx) on Linux."""
+    """The systems this computer can run jobs for: Windows and Linux (in sbx) on Windows, macOS (in Tart) and arm64
+    Linux (in sbx) on a Mac, Linux (in sbx) on Linux."""
     if platform == "win32":
         return (System.WINDOWS, System.LINUX)
     if platform == "darwin":
-        return (System.MACOS,)
+        return (System.MACOS, System.LINUX_ARM64)
     if platform.startswith("linux"):
         return (System.LINUX,)
     return ()
+
+
+def serves_by_default(platform: str = sys.platform) -> tuple[System, ...]:
+    """What [service] systems = [] means: all this computer can run, but arm64 Linux, which a Mac serves only when the
+    setting names it."""
+    return tuple(system for system in can_serve(platform) if system is not System.LINUX_ARM64)
 
 
 @dataclass(frozen=True)
@@ -126,6 +139,7 @@ class Tool:
     name: str
     version: str
     sha256: str
+    arm64_sha256: str = ""   # the arm64 build's, for a tool of the Linux template: sha256 is then the x64 build's
 
 
 @dataclass(frozen=True)
@@ -166,6 +180,13 @@ class LinuxSettings:
     sites: tuple[str, ...] = ()   # what each job's sandbox is allowed besides sbx's policy: its languages' sites
     names: Names = Names()        # the template's name
     overflow_after: int | None = None
+    arm64: bool = False           # the sandboxes are arm64: this computer serves linux-arm64
+
+    @property
+    def template_pins(self) -> tuple[str, ...]:
+        """The version and sha256 of each tool in the template, for the sandboxes' CPU: build.sh's arguments."""
+        return tuple(text for tool in (self.runner, self.shellcheck, self.rustup)
+                     for text in (tool.version, tool.arm64_sha256 if self.arm64 else tool.sha256))
 
 
 @dataclass(frozen=True)
@@ -205,8 +226,14 @@ class Settings:
     cancel_obsolete_runs: bool = True     # a queued run a newer run of its workflow and branch replaced is cancelled
     cancel_conflicted_runs: bool = True   # a queued run of a pull request with a merge conflict is cancelled
 
+    def _of(self, system: System) -> WindowsSettings | LinuxSettings | MacosSettings:
+        """The settings of the system's table (System.table)."""
+        tables: dict[str, WindowsSettings | LinuxSettings | MacosSettings] = {
+            "windows": self.windows, "linux": self.linux, "macos": self.macos}
+        return tables[system.table]
+
     def max(self, system: System) -> int:
-        return {System.WINDOWS: self.windows.max, System.LINUX: self.linux.max, System.MACOS: self.macos.max}[system]
+        return self._of(system).max
 
     @property
     def runner_version(self) -> str:
@@ -220,8 +247,7 @@ class Settings:
 
     def fallback(self, system: System) -> bool:
         """Whether this system's jobs go to GitHub's runners while this computer is off, or wait (the default)."""
-        return {System.WINDOWS: self.windows.fallback, System.LINUX: self.linux.fallback,
-                System.MACOS: self.macos.fallback}[system]
+        return self._of(system).fallback
 
     def overflow_after(self, system: System) -> int | None:
         """How many of this system's jobs may wait for a free VM before the pick job sends new ones to GitHub's
@@ -234,19 +260,18 @@ class Settings:
         return None if self.fallback(system) else self._overflow_set(system)
 
     def _overflow_set(self, system: System) -> int | None:
-        return {System.WINDOWS: self.windows.overflow_after, System.LINUX: self.linux.overflow_after,
-                System.MACOS: self.macos.overflow_after}[system]
+        return self._of(system).overflow_after
 
     def warm(self, system: System) -> int:
-        return {System.WINDOWS: self.windows.warm, System.LINUX: self.linux.warm,
-                System.MACOS: self.macos.warm}[system]
+        return self._of(system).warm
 
 
 def tables(s: Settings) -> dict[str, Any]:
     """The settings as config.toml lays them out (what config --json prints), with the files they came from: a key
     has the same name here as in the TOML. A setting with no default (overflow_after) is there only when it's set."""
     def tool(t: Tool) -> dict[str, str]:
-        return {"version": t.version, "sha256": t.sha256}
+        return {"version": t.version, "sha256": t.sha256} | (
+            {"arm64_sha256": t.arm64_sha256} if t.arm64_sha256 else {})
 
     def overflow(limit: int | None) -> dict[str, int]:
         return {} if limit is None else {"overflow_after": limit}
@@ -262,7 +287,8 @@ def tables(s: Settings) -> dict[str, Any]:
                     "cancel_obsolete_runs": s.cancel_obsolete_runs,
                     "cancel_conflicted_runs": s.cancel_conflicted_runs},
         "runner": {"version": w.runner.version, "win_x64_sha256": w.runner.sha256,
-                   "linux_x64_sha256": lx.runner.sha256, "osx_arm64_sha256": m.runner.sha256},
+                   "linux_x64_sha256": lx.runner.sha256, "linux_arm64_sha256": lx.runner.arm64_sha256,
+                   "osx_arm64_sha256": m.runner.sha256},
         "linux": {"max": lx.max, "fallback": lx.fallback, **overflow(lx.overflow_after), "warm": lx.warm,
                   "memory_mb": lx.memory_mb, "cpus": lx.cpus,
                   "image": lx.base_image, "sbx": {"version": lx.sbx.version, "deb_sha256": lx.sbx.sha256},
@@ -278,15 +304,13 @@ def tables(s: Settings) -> dict[str, Any]:
     }
 
 
-def _tool(v: _config.Values, name: str, table: str, sha: str = "sha256") -> Tool:
-    """A pinned download: [table] version, and its sha256 (sha: the key, for the runner's per-system builds)."""
-    return Tool(name, v.match((*table.split("."), "version"), _VERSION, "a version"),
-                v.match((*table.split("."), sha), _SHA256, "a sha256 (64 hex digits)"))
-
-
-def _runner(v: _config.Values, sha: str) -> Tool:
-    return Tool("runner", v.match(("runner", "version"), _VERSION, "a version"),
-                v.match(("runner", sha), _SHA256, "a sha256 (64 hex digits)"))
+def _tool(v: _config.Values, name: str, table: str, sha: str = "sha256", arm64_sha: str = "") -> Tool:
+    """A pinned download: [table] version, and its sha256 (sha: the key, for the runner's per-system builds).
+    arm64_sha: the key of its arm64 build's, for a tool of the Linux template."""
+    def sha256(key: str) -> str:
+        return v.match((*table.split("."), key), _SHA256, "a sha256 (64 hex digits)")
+    return Tool(name, v.match((*table.split("."), "version"), _VERSION, "a version"), sha256(sha),
+                sha256(arm64_sha) if arm64_sha else "")
 
 
 def _dns(v: _config.Values, key: Key) -> tuple[str, ...]:
@@ -372,7 +396,7 @@ def settings_from_values(values: Mapping[Key, object], defaults: Path = DEFAULTS
         warm=v.optional_integer("windows.warm", minimum=0, maximum=1) or 0,
         memory_mb=v.integer("windows.memory_mb", minimum=2048),
         dns=_dns(v, ("windows", "dns")),
-        runner=_runner(v, "win_x64_sha256"),
+        runner=_tool(v, "runner", "runner", "win_x64_sha256"),
         git=_tool(v, "git", "windows.git"),
         pwsh=_tool(v, "pwsh", "windows.pwsh"),
         uv=_tool(v, "uv", "windows.uv"),
@@ -390,11 +414,12 @@ def settings_from_values(values: Mapping[Key, object], defaults: Path = DEFAULTS
         base_image=v.match("linux.image", _IMAGE,
                            "a Docker Hub image pinned by digest (docker.io/<namespace>/<name>@sha256:...)"),
         sbx=_tool(v, "sbx", "linux.sbx", "deb_sha256"),
-        runner=_runner(v, "linux_x64_sha256"),
-        shellcheck=_tool(v, "shellcheck", "linux.shellcheck"),
-        rustup=_tool(v, "rustup", "linux.rustup"),
+        runner=_tool(v, "runner", "runner", "linux_x64_sha256", "linux_arm64_sha256"),
+        shellcheck=_tool(v, "shellcheck", "linux.shellcheck", arm64_sha="arm64_sha256"),
+        rustup=_tool(v, "rustup", "linux.rustup", arm64_sha="arm64_sha256"),
         sites=sites,
         names=names,
+        arm64=System.LINUX_ARM64 in serve,
     )
     macos = MacosSettings(
         max=v.integer("macos.max", minimum=1, maximum=MACOS_MAX),
@@ -407,13 +432,14 @@ def settings_from_values(values: Mapping[Key, object], defaults: Path = DEFAULTS
         base_image=v.match("macos.image", _OCI_IMAGE, "a Tart image pinned by digest (<registry>/<name>@sha256:...)"),
         tart=_tool(v, "tart", "macos.tart"),
         softnet=_tool(v, "softnet", "macos.softnet"),
-        runner=_runner(v, "osx_arm64_sha256"),
+        runner=_tool(v, "runner", "runner", "osx_arm64_sha256"),
     )
     for name, sizes in (("linux", linux), ("macos", macos)):
         if sizes.warm > sizes.max:
             v.problem(f"{v.name(f'{name}.warm')} ({sizes.warm}) is more than {v.name(f'{name}.max')} ({sizes.max})")
     result = Settings(
-        defaults=defaults, config=config, repos=repos, serve=tuple(serve) or possible, probe_repo=probe,
+        defaults=defaults, config=config, repos=repos, serve=tuple(serve) or serves_by_default(platform),
+        probe_repo=probe,
         app_name=v.text("github.app_name"),
         poll_seconds=v.integer("service.poll_seconds", minimum=5, maximum=300),
         heartbeat_seconds=v.integer("service.heartbeat_seconds", minimum=30, maximum=600),

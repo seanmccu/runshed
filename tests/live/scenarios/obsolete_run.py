@@ -14,7 +14,7 @@ from collections.abc import Sequence
 from github import PULL_BRANCHES, PUSH_BRANCHES, pushed_text, pushed_workflow, tag
 from machines import Results, Stop, World
 
-from scenarios import Scenario
+from scenarios import Scenario, one_system
 
 HOLD = 120            # how long the pull request's first run keeps the VM, so that later pushes queue behind it
 START_SECONDS = 600   # for that run's job to start: a Windows VM takes 1 to 4 minutes
@@ -23,7 +23,7 @@ RUN_SECONDS = 1200    # for the runs that are left to get the VM, one after the 
 
 
 def run(world: World, systems: Sequence[str], results: Results) -> None:
-    system = "linux" if "linux" in systems else systems[0]
+    system = one_system(systems)
     repo = world.github
     repo.put(f".github/workflows/{pushed_workflow(system)}", pushed_text(system, HOLD))
     pc = world.machine("pc1", [system], most=1)

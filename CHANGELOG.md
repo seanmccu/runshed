@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Features
+  - A Mac with Apple silicon can run arm64 Linux jobs too, once `[service] systems` names `linux-arm64` ([#225](https://github.com/seanmccu/runshed/pull/225))
+
 ## 0.6.1 - 2026-12-29
 
 - Dependency updates

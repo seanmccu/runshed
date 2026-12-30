@@ -4,6 +4,8 @@ import base64
 import io
 import itertools
 import json
+import platform as platform_module
+import re
 import shutil
 import tomllib
 from collections.abc import Callable, Sequence
@@ -482,6 +484,74 @@ def test_setup_downloads_tart_and_builds_the_macos_base_vm(tmp_path: Path, monke
     assert list(app.backends()) == [System.MACOS]
 
 
+def mac_with_arm64_linux(tmp_path: Path, pem: str, monkeypatch: pytest.MonkeyPatch, runner: FakeRunner,
+                         kernel: str = "Darwin Kernel Version 27.2.0: root:xnu/RELEASE_ARM64_T6000") -> Runshed:
+    """A Mac that serves macOS jobs, ready, and arm64 Linux jobs in runner's sbx."""
+    _github.store(tmp_path, 5, pem)
+    monkeypatch.setattr(platform_module, "version", lambda: kernel)
+    monkeypatch.setattr(_macos, "setup", lambda *args, **kwargs: False)
+    monkeypatch.setattr(TartMacos, "ready", lambda self: None)
+    settings = make_settings(platform="darwin", RUNSHED_SERVICE_SYSTEMS="macos linux-arm64")
+    return make(tmp_path, runner, settings=settings, platform="darwin")
+
+
+NO_SBX = FakeRunner().on(["sbx"], missing("sbx"))
+SIGNED_OUT = FakeRunner().on(["sbx", "ls"], done("", 1, "error: not signed in to Docker"))
+NO_POLICY = FakeRunner().on(["sbx", "policy", "ls"], done("", 1, "global network policy has not been initialized"))
+SBX_HANGS = FakeRunner().on(["sbx", "policy", "ls"], CommandFailed(["sbx", "policy", "ls"], -1, "timed out"))
+
+
+@pytest.mark.parametrize(("runner", "kernel", "why"), [
+    (NO_SBX, "RELEASE_ARM64_T6000", "brew install docker/tap/sbx, sbx login and sbx policy init balanced"),
+    (SIGNED_OUT, "RELEASE_ARM64_T6000", "run sbx login"),
+    (NO_POLICY, "RELEASE_ARM64_T6000", "run sbx policy init balanced"),
+    (SBX_HANGS, "RELEASE_ARM64_T6000", "timed out"),
+    (FakeRunner(), "RELEASE_X86_64", "need a Mac with Apple silicon"),
+])
+def test_a_mac_serves_macos_jobs_when_its_arm64_linux_jobs_cant_run(
+        tmp_path: Path, pem: str, monkeypatch: pytest.MonkeyPatch, runner: FakeRunner, kernel: str, why: str) -> None:
+    app = mac_with_arm64_linux(tmp_path, pem, monkeypatch, runner, kernel)
+    with pytest.raises(RunshedError, match=why):
+        app.setup(Report())
+    report = Report()
+    assert app.setup(report, keep_going=True) is False
+    failed = texts(report, Level.FAIL)
+    assert len(failed) == 1 and failed[0].startswith("linux-arm64 jobs can't run here yet, so they wait: ")
+    assert why in failed[0]
+    assert list(app._can_start()) == [System.LINUX_ARM64]   # start warns of it, and serves macOS jobs
+    app.serve(ticks=1)
+    state = _service.read_state(tmp_path)
+    assert state is not None and state["ready"]["macos"] is None and why in state["ready"]["linux-arm64"]
+
+
+def test_a_mac_builds_the_arm64_template_and_serves_both(tmp_path: Path, pem: str,
+                                                         monkeypatch: pytest.MonkeyPatch) -> None:
+    made: list[str] = []
+    runner = (FakeRunner().on(["sbx", "exec"], done("... template ready\n"))
+              .on(["sbx", "secret", "ls"], done(json.dumps({"secrets": []})))
+              .on(["sbx", "--no-input", "template", "save"], lambda args: made.append(args[-1]) or done())
+              .on(["sbx", "template", "ls"], lambda _: done(json.dumps(
+                  [{"repository": t.rpartition(":")[0], "tag": t.rpartition(":")[2]} for t in made]))))
+    app = mac_with_arm64_linux(tmp_path, pem, monkeypatch, runner)
+    assert app._can_start() == {System.LINUX_ARM64: "its template isn't built for the current pins (run runshed setup)"}
+    assert app.setup(Report()) is False and len(made) == 1
+    assert not [c for c in runner.calls if c[0] in ("sudo", "loginctl", "id")]   # a Linux computer's steps
+    assert app._can_start() == {}
+    backends = app.backends()
+    assert list(backends) == [System.MACOS, System.LINUX_ARM64]
+    assert [b.system for b in backends.values()] == list(backends)
+
+
+def test_a_mac_that_doesnt_ask_for_arm64_linux_never_runs_sbx(tmp_path: Path, pem: str,
+                                                              monkeypatch: pytest.MonkeyPatch) -> None:
+    runner = FakeRunner()
+    app = mac_with_arm64_linux(tmp_path, pem, monkeypatch, runner)
+    app.settings = make_settings(platform="darwin", RUNSHED_SERVICE_SYSTEMS="")
+    assert app.setup(Report()) is False and app._can_start() == {}
+    app.serve(ticks=1)
+    assert list(app.backends()) == [System.MACOS] and not [c for c in runner.calls if c[0] == "sbx"]
+
+
 def test_setup_checks_the_space_for_the_macos_image(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     app = macos_app(tmp_path, monkeypatch, Vms(tmp_path), free_gb=40)
     with pytest.raises(RunshedError, match="needs about 80 GB free"):
@@ -893,36 +963,37 @@ def test_pin_checksums_keeps_the_versions_and_writes_their_sha256s(tmp_path: Pat
         tag = version if tool.repo in ("astral-sh/uv", "openai/tart", "openai/softnet") else f"v{version}"
         http.on("GET", rf"repos/{tool.repo}/releases", reply(200, [{
             "tag_name": tag, "published_at": "2026-12-01T00:00:00Z",
-            "assets": [{"name": tool.asset(version), "digest": f"sha256:{keys[tool.sha_key]}"}]}]))
+            "assets": [{"name": t.asset(version), "digest": f"sha256:{keys[t.sha_key]}"}
+                       for t in _pin.TOOLS if t.repo == tool.repo]}]))
     rustup = str(keys[_pin.RUSTUP.version_key])   # a tag, and the sha256 file Rust publishes beside rustup-init
     http.on("GET", rf"rust-lang/rustup/git/ref/tags/{rustup}$", reply(200, {"object": {"type": "tag", "sha": "t"}}))
     http.on("GET", r"rust-lang/rustup/git/tags/t$", reply(200, {"tagger": {"date": "2026-11-03T00:00:00Z"}}))
-    for tool in _pin.TAGGED:   # Linux's and Windows' rustup-init have sha256s of their own
-        triple = "windows-msvc" if tool is _pin.WINDOWS_RUSTUP else "linux-gnu"
-        http.on("GET", rf"rustup/archive/{rustup}/x86_64-[a-z]+-{triple}/",
+    for tool in _pin.TAGGED:   # each system's and CPU's rustup-init has a sha256 of its own
+        http.on("GET", re.escape(tool.sha256_url(rustup)),
                 reply(200, f"{keys[tool.sha_key]} *./rustup-init".encode()))
     node = str(keys[_pin.NODE.version_key])   # nodejs.org's list, and the release's SHASUMS256.txt
     http.on("GET", r"nodejs\.org/dist/index\.json$", reply(200, [{"version": f"v{node}", "date": "2026-11-11"}]))
     http.on("GET", rf"nodejs\.org/dist/v{node}/SHASUMS256\.txt$",
             reply(200, f"{keys[_pin.NODE.sha_key]}  {_pin.NODE.asset(node)}\n".encode()))
-    # the runner's three files come from one release
+    # the runner's four files come from one release
     http.on("GET", r"repos/actions/runner/releases", reply(200, [{
         "tag_name": "v2.339.0", "published_at": "2026-12-01T00:00:00Z",
         "assets": [{"name": f"actions-runner-{os}-2.339.0.{ext}", "digest": "sha256:" + "e" * 64}
-                   for os, ext in (("win-x64", "zip"), ("linux-x64", "tar.gz"), ("osx-arm64", "tar.gz"))]}]))
+                   for os, ext in (("win-x64", "zip"), ("linux-x64", "tar.gz"), ("linux-arm64", "tar.gz"),
+                                   ("osx-arm64", "tar.gz"))]}]))
     report = Report()
     make(tmp_path, http=http).pin(config, dry_run=True, report=report, checksums=True)
     assert texts(report, Level.FAIL) == [
         f"runner.{s} isn't actions/runner 2.339.0's: run runshed pin --checksums and commit the defaults"
-        for s in ("win_x64_sha256", "linux_x64_sha256", "osx_arm64_sha256")]
+        for s in ("win_x64_sha256", "linux_x64_sha256", "linux_arm64_sha256", "osx_arm64_sha256")]
     make(tmp_path, http=http).pin(config, dry_run=False, report=Report(), checksums=True)
     after = tomllib.loads(config.read_text(encoding="utf-8"))
     assert after["runner"] == {"version": "2.339.0", "win_x64_sha256": "e" * 64, "linux_x64_sha256": "e" * 64,
-                               "osx_arm64_sha256": "e" * 64}
+                               "linux_arm64_sha256": "e" * 64, "osx_arm64_sha256": "e" * 64}
     assert {k: v for k, v in after.items() if k != "runner"} == {k: v for k, v in pinned.items() if k != "runner"}
     report = Report()
     make(tmp_path, http=http).pin(config, dry_run=True, report=report, checksums=True)
-    assert report.ok and texts(report, Level.OK) == ["each of the 13 sha256s is its version's"]
+    assert report.ok and texts(report, Level.OK) == ["each of the 16 sha256s is its version's"]
 
 
 def test_the_services_runner_check(tmp_path: Path) -> None:
@@ -1038,6 +1109,22 @@ def test_repo_check_says_a_plain_runs_on_waits_though_the_fallback_is_on(tmp_pat
     assert report.ok and [t for t in texts(report) if t.startswith(
         "ci.yml: test always waits for runshed's runners ([self-hosted, runshed-windows]), though [windows] "
         "fallback is on")]
+
+
+def test_repo_check_and_add_on_a_mac_that_serves_arm64_linux(tmp_path: Path, pem: str) -> None:
+    _github.store(tmp_path, 5, pem)
+    folder, runner = clone(tmp_path, "jobs:\n  test:\n    runs-on: [self-hosted, runshed-linux-arm64]\n"
+                                     "  more:\n    runs-on: ubuntu-24.04-arm\n  x64:\n    runs-on: ubuntu-latest\n")
+    mac = {"platform": "darwin", "RUNSHED_SERVICE_SYSTEMS": "macos linux-arm64"}
+    report = Report()
+    printed = make(tmp_path, runner, settings=make_settings(**mac)).repo_add(report, "me/one", folder)
+    assert "ci.yml: test runs on runshed's runners ([self-hosted, runshed-linux-arm64])" in texts(report, Level.OK)
+    assert "  more:   # now runs-on: ubuntu-24.04-arm\n    runs-on: [self-hosted, runshed-linux-arm64]\n" in printed
+    assert "this computer doesn't serve linux jobs" in printed and "runshed-linux]" not in printed
+    report = Report()
+    make(tmp_path, runner, settings=make_settings(**mac, RUNSHED_LINUX_FALLBACK="true")).repo_check(
+        report, "me/one", folder)
+    assert [t for t in texts(report) if "runshed-linux-arm64]), though [linux] fallback is on" in t]
 
 
 def test_repo_add_with_the_fallback_off_prints_a_plain_runs_on_and_asks_git_nothing(tmp_path: Path, pem: str) -> None:
@@ -1201,12 +1288,14 @@ def test_pin_writes_the_newest_pins(tmp_path: Path) -> None:
     http = FakeHttp()
     for repo, tag, assets in (("actions/runner", "v2.400.0", ("actions-runner-win-x64-2.400.0.zip",
                                                               "actions-runner-linux-x64-2.400.0.tar.gz",
+                                                              "actions-runner-linux-arm64-2.400.0.tar.gz",
                                                               "actions-runner-osx-arm64-2.400.0.tar.gz")),
                               ("openai/tart", "2.50.0", ("tart.tar.gz",)),
                               ("openai/softnet", "0.30.0", ("softnet.tar.gz",)),
                               ("git-for-windows/git", "v2.60.0.windows.1", ("Git-2.60.0-64-bit.tar.bz2",)),
                               ("PowerShell/PowerShell", "v7.8.0", ("PowerShell-7.8.0-win-x64.zip",)),
-                              ("koalaman/shellcheck", "v0.12.0", ("shellcheck-v0.12.0.linux.x86_64.tar.xz",)),
+                              ("koalaman/shellcheck", "v0.12.0", ("shellcheck-v0.12.0.linux.x86_64.tar.xz",
+                                                                 "shellcheck-v0.12.0.linux.aarch64.tar.xz")),
                               ("docker/sbx-releases", "v0.60.0", ("DockerSandboxes-linux-amd64-ubuntu2404.deb",)),
                               ("astral-sh/uv", "0.14.0", ("uv-x86_64-pc-windows-msvc.zip",))):
         listed = [{"tag_name": tag, "published_at": "2026-01-01T00:00:00Z",
@@ -1245,7 +1334,8 @@ def test_pin_writes_the_newest_pins(tmp_path: Path) -> None:
     pins = tomllib.loads(text)
     assert pins["runner"]["version"] == "2.400.0" and pins["windows"]["pwsh"]["sha256"] == sha
     assert pins["runner"]["linux_x64_sha256"] == sha and pins["linux"]["shellcheck"]["version"] == "0.12.0"
-    assert pins["linux"]["rustup"] == {"version": "1.30.0", "sha256": sha}
+    assert pins["linux"]["rustup"] == {"version": "1.30.0", "sha256": sha, "arm64_sha256": sha}
+    assert pins["runner"]["linux_arm64_sha256"] == pins["linux"]["shellcheck"]["arm64_sha256"] == sha
     assert pins["windows"]["rustup"] == {"version": "1.30.0", "sha256": sha}
     assert pins["windows"]["node"] == {"version": "22.99.0", "sha256": sha}
     assert all("Authorization" not in c[3] for c in http.requests if "rust-lang.org" in c[1] or "nodejs.org" in c[1])

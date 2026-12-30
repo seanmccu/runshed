@@ -97,7 +97,7 @@ def label(system: str) -> str:
 
 def variable(system: str, what: str) -> str:
     """The repo variable a test machine writes for system: RUNSHED_LIVE_<SYSTEM>_<what>, such as SEEN or WAITING."""
-    return f"RUNSHED_{NAME.upper()}_{system.upper()}_{what}"
+    return f"RUNSHED_{NAME.upper()}_{system.upper().replace('-', '_')}_{what}"
 
 
 def pushed_workflow(system: str) -> str:

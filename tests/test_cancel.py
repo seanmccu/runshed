@@ -179,11 +179,11 @@ def test_the_log_says_why_the_job_waited_and_no_vm_starts_for_it_in_the_same_tic
     h.fleet.tick()
     assert h.said("for a runshed-windows runner, while windows jobs can't run here (Windows Sandbox is off): cancelled")
     h.backend.why = None
-    h.fleet.paused_until[WIN] = h.now[0] + 600   # a VM failed: none is started for a while
+    h.fleet._pause(WIN, 600, "after 1 failed in a row")   # none is started for a while
     h.github.jobs["me/one"] = [waiting(n=2)]
     h.fleet.tick()
     assert h.said('run 20: job "test" waited 2 minutes for a runshed-windows runner, while no windows VM is started '
-                  "after one failed: cancelled")
+                  "after 1 failed in a row: cancelled")
     h.fleet.paused_until.clear()
     h.github.jobs["me/one"] = [waiting(n=3)]   # nothing in the way now: this tick would have started its VM
     h.fleet.tick()

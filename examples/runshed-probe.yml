@@ -8,10 +8,10 @@ on:
   workflow_dispatch:
     inputs:
       system:
-        description: "windows, linux or macos"
+        description: "windows, linux, linux-arm64 or macos"
         required: true
         type: choice
-        options: [windows, linux, macos]
+        options: [windows, linux, linux-arm64, macos]
 permissions:
   contents: read
 jobs:
@@ -78,7 +78,7 @@ jobs:
     if: inputs.system == 'linux'
     runs-on: [self-hosted, runshed-linux]
     timeout-minutes: 15
-    steps:
+    steps: &linux-steps
       # The job has sudo, as on GitHub's runners: what keeps it in is sbx's network policy, outside the VM, so these
       # checks also try without the proxy the sandbox sets
       - name: Only the allowlist, never a private address
@@ -153,6 +153,11 @@ jobs:
           node --version
           uv --version
           rustup --version
+  linux-arm64:   # on a Mac, in sbx too: the same checks
+    if: inputs.system == 'linux-arm64'
+    runs-on: [self-hosted, runshed-linux-arm64]
+    timeout-minutes: 15
+    steps: *linux-steps
   macos:
     if: inputs.system == 'macos'
     runs-on: [self-hosted, runshed-macos]

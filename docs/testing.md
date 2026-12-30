@@ -12,9 +12,9 @@ starts a VM, so it checks everything around one:
 | Job | What it checks |
 |---|---|
 | Python (each system) | on Linux, Windows and macOS with Python 3.12, and on Linux with the newest Python too, with the tools `uv.lock` pins: ruff, mypy (strict), pytest, and `tests/check_repo.py` (the rules in `AGENTS.md` a script can check, listed at its top). On Linux with 3.12, `pytest --cov` fails below the coverage floor in `pyproject.toml`, and `runshed pin --checksums --dry-run` checks each pinned tool's sha256 against its version. On Windows, the payload's `.ps1` files must parse in Windows PowerShell 5.1. Then the package is built as a wheel, installed outside the checkout, and `runshed config` runs |
-| Pick workflow, and its outputs | `pick.yml` called twice as a repo calls it, with variables that give each system a different answer, and the outputs checked: once for a heartbeat that is fresh, stale, or stale with the fallback off, and once for overflow (over the limit, at it, and over it with the fallback off). Each case, and the pull request's comment, is in `tests/test_pick.py` with a fake `gh` |
+| Pick workflow, and its outputs | `pick.yml` called twice as a repo calls it, with variables that give each system a different answer, and the outputs checked: once for a heartbeat that is fresh, stale, stale with the fallback off, or missing, and once for overflow (over the limit, at it, and over it with the fallback off). Each case, and the pull request's comment, is in `tests/test_pick.py` with a fake `gh` |
 | Scripts | shellcheck (the version the Linux template gets) on the Linux and macOS payload and the example container's script, and actionlint on the workflows and `examples/runshed-languages.yml` |
-| Linux template build | `payload/linux/build.sh`, run as `runshed setup` runs it, in a container of the pinned base image with the pinned runner, shellcheck and rustup, then what a job gets checked as the user it runs as |
+| Linux template build | `payload/linux/build.sh`, run as `runshed setup` runs it, in a container of the pinned base image with the pinned runner, shellcheck and rustup, then what a job gets checked as the user it runs as. Once on an x64 runner, and once on an arm64 one for `linux-arm64` |
 | Example container build | `examples/container` built with `docker compose build`, and the runshed, sbx and user in it checked |
 | Secret scan | gitleaks over the whole history |
 | runshed: all checks | passes only when every other job passed or was skipped: the one check `main`'s ruleset requires, so a new job goes in its `needs` |
@@ -67,6 +67,9 @@ uv run python tests/live run                   # every scenario, on each system 
 uv run python tests/live run --only fresh-vm   # one scenario (repeat it for more), --system linux for one system
 ```
 
+On a Mac, a run tests macOS jobs only, as a Mac serves arm64 Linux jobs only when it's told to. `--system linux-arm64`
+tests those, and `--system macos --system linux-arm64` both together.
+
 It tests this checkout's runshed, or with `--runshed` another one: a release from PyPI (`--runshed 0.5.0`), a branch,
 tag or commit of this repo, or a wheel, each installed in a venv of its own that the run deletes. A scenario says the
 oldest runshed it needs, and with an older one it's a `SKIP` that names it.
@@ -80,13 +83,13 @@ A scenario that sends a job to GitHub's runners spends paid Actions minutes, and
 is one: it puts this checkout's `pick.yml` into the run's repo, with the test's variable names and labels in place of
 runshed's, and a workflow that calls it and runs one short job where the pick job says. It queues four jobs for a
 machine with one VM and `overflow_after = 1`, and checks that a workflow started then runs on GitHub's runner, and one
-started after the machine caught up on the machine. It runs on one system (Linux where the computer serves it) and
+started after the machine caught up on the machine. It runs on one system (Linux where the run has it, x64 or arm64) and
 costs about 3 minutes of GitHub's `ubuntu-slim` runner: two pick jobs, and the job that overflows.
 
 `obsolete-run` and `conflicted-run` check the runs the service cancels before they start
 ([workflows.md](workflows.md#runs-cancelled-before-they-start)). They push to branches and open pull requests in the
-run's repo, where a workflow of the test's runs for each push, and run on one system only, Linux where the computer
-serves it, since the check is the same for every system. Each also runs the cancelled run again by hand, and checks
+run's repo, where a workflow of the test's runs for each push, and run on one system only, Linux where the run has
+it, since the check is the same for every system. Each also runs the cancelled run again by hand, and checks
 that it then passes. `conflicted-run` is a `SKIP` while the installed service's
 App has no Pull requests: Read-only permission ([setup.md](setup.md#a-permission-a-newer-runshed-asks-for)).
 
@@ -124,23 +127,32 @@ On a Mac:
   memory and two may run at once.
 - **The run keeps the Mac awake** until it ends (`caffeinate`). You have to be signed in to its desktop, as for the
   service, but the run itself can be started over SSH.
+- **Arm64 Linux needs sbx,** installed, signed in and with its policy set
+  ([setup.md](setup.md#arm64-linux-jobs-on-a-mac)), and on the `PATH` of the terminal the run starts from. A run without
+  `--system linux-arm64` never uses it. Each of the test's sandboxes gets up to 3 GB, so that two fit in 16 GB beside
+  two macOS VMs of 4 GB: the test's, and one of the installed service's.
 - **What it leaves out:** `languages` doesn't check Rust, which the base VM lacks ([languages.md](languages.md)), and
-  `update` is a `SKIP` when the release it starts from pins another Tart, softnet or image.
+  `update` is a `SKIP` when the release it starts from pins another Tart, softnet or image. It leaves arm64 Linux out
+  when that release doesn't serve it yet (0.6.1 and older).
 
 `sleep` runs only with `--sleep`, on a Mac, and needs you: scheduling the wake needs root, so `sudo` asks for your
-password. It puts the whole Mac to sleep for 4 minutes, the installed service included, and checks that the service
-turned its heartbeat off first and on again after the wake, that it left jobs alone in between, and that a job's time
-in the queue counts from the wake. Run it from a terminal on the Mac's desktop. For a Mac without a screen, a remote
-desktop will do: it may freeze or disconnect during the sleep, and the test goes on. Close every SSH session to the
-Mac first: while one is open, the Mac only turns its display off and keeps running, and the scenario is a `SKIP` that
-says so.
+password. It puts the whole Mac to sleep for 4 minutes (9 with arm64 Linux), the installed service included, and checks
+that the service turned its heartbeat off first and on again after the wake, that it left jobs alone in between, and
+that a job's time in the queue counts from the wake. With `--system macos --system linux-arm64`, it also checks that
+after the wake the arm64 Linux job gets no VM, and its system no heartbeat, until the service's 4-minute wait is over
+([design.md](design.md#arm64-linux-on-a-mac)), and that the macOS job doesn't wait for that.
+
+Run it from a terminal on the Mac's desktop. For a Mac without a screen, a remote desktop will do: it may freeze or
+disconnect during the sleep, and the test goes on. Close every SSH session to the Mac first: while one is open, the
+Mac only turns its display off and keeps running, and the scenario is a `SKIP` that says so.
 
 ```sh
 uv run python tests/live run --only sleep --sleep
+uv run python tests/live run --only sleep --sleep --system macos --system linux-arm64   # with arm64 Linux
 ```
 
 A whole run takes about 35 minutes on a computer that serves Windows and Linux, without `--paid`, and about 40
-on a Mac with one VM at a time. Most scenarios take a minute or two, `quiet` about 4.5 (a job has to wait past the
+on a Mac with one VM at a time. On arm64 Linux alone it takes about 25. Most scenarios take a minute or two, `quiet` about 4.5 (a job has to wait past the
 time after which runshed would move it), `queue-timeout` about 7 (a job has to wait 2 minutes behind another that
 keeps the VM), `languages` about 6.5 (a fresh VM installs Java, .NET and Rust), and `obsolete-run` and
 `conflicted-run` 3 to 4 each on Linux (a job keeps the one VM busy for 2 minutes while other runs queue behind it).

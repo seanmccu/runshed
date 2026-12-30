@@ -62,7 +62,7 @@ def test_a_machine_can_be_given_more_settings(tmp_path: Path) -> None:
 
 def test_a_scenarios_own_service_settings_replace_the_tests(tmp_path: Path) -> None:
     config = tmp_path / "config.toml"
-    config.write_text(machines.config_toml(["me/x"], ["macos"], service=sleep.SERVICE), encoding="utf-8")
+    config.write_text(machines.config_toml(["me/x"], ["macos"], service=sleep.service(["macos"])), encoding="utf-8")
     settings = load_settings(config, tmp_path, platform="darwin", environ={})
     assert (settings.poll_seconds, settings.queue_timeout_minutes) == (sleep.POLL, sleep.LIMIT)
     assert settings.heartbeat_seconds == 30   # the test's, which the scenario leaves
@@ -90,6 +90,42 @@ def test_a_macs_machines_get_the_vm_size_the_installed_service_has(tmp_path: Pat
     assert load_settings(config, tmp_path, platform="darwin", environ={}).macos.memory_mb == 5120
     config.write_text(machines.config_toml(["me/x"], ["linux"], macos=size), encoding="utf-8")
     assert "memory_mb" not in config.read_text(encoding="utf-8")
+
+
+def test_a_macs_arm64_linux_jobs_get_the_linux_table_and_a_small_sandbox(tmp_path: Path) -> None:
+    config = tmp_path / "config.toml"
+    config.write_text(machines.config_toml(["me/x"], ["macos", machines.ARM64_LINUX], fallback=True, most=1,
+                                           macos={"memory_mb": 4096}, each={"overflow_after": 1}), encoding="utf-8")
+    settings = load_settings(config, tmp_path, platform="darwin", environ={})
+    assert settings.serve == (System.MACOS, System.LINUX_ARM64)
+    arm64 = System.LINUX_ARM64
+    assert settings.fallback(arm64) and settings.max(arm64) == 1 and settings.overflow_after(arm64) == 1
+    assert settings.macos.memory_mb == 4096
+    assert settings.linux.memory_mb == machines.ARM64_LINUX_SIZE["memory_mb"]
+    config.write_text(machines.config_toml(["me/x"], ["windows", "linux"]), encoding="utf-8")
+    assert "memory_mb" not in config.read_text(encoding="utf-8")   # x64 Linux keeps the defaults
+
+
+def test_a_mac_tests_arm64_linux_only_when_its_named() -> None:
+    assert machines.can_serve("darwin") == ("macos",)
+    assert machines.can_test("darwin") == ("macos", System.LINUX_ARM64.value)
+    for platform in ("win32", "linux"):
+        assert machines.can_test(platform) == machines.can_serve(platform)
+    old = machines.Runshed("python", "0.6.1", (0, 6, 1))
+    assert "needs runshed after 0.6.1" in (old.lacks(machines.ARM64_LINUX_NEEDS) or "")
+
+
+def test_a_run_needs_sbx_only_for_linux_jobs(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    main = live_main()
+    (tmp_path / machines.APP_FOLDER).mkdir()
+    (tmp_path / machines.APP_FOLDER / "1.pem").write_text("", encoding="utf-8")
+    monkeypatch.setattr(main, "INSTALLED", tmp_path)
+    monkeypatch.setattr(main.shutil, "which", lambda program: None)
+    monkeypatch.setattr(main.subprocess, "run", lambda *args, **more: argparse.Namespace(returncode=0))
+    main.preflight(["macos"])
+    for system in ("linux", machines.ARM64_LINUX):
+        with pytest.raises(SystemExit, match="sbx isn't there"):
+            main.preflight(["macos", system])
 
 
 def test_a_run_waits_for_the_macos_vms_that_run() -> None:

@@ -54,9 +54,14 @@ TOOLS = (
                lambda tag: tag.removeprefix("v"), lambda v: f"PowerShell-{v}-win-x64.zip"),
     PinnedTool("actions/runner", ("runner", "version"), ("runner", "linux_x64_sha256"),
                lambda tag: tag.removeprefix("v"), lambda v: f"actions-runner-linux-x64-{v}.tar.gz"),
+    PinnedTool("actions/runner", ("runner", "version"), ("runner", "linux_arm64_sha256"),
+               lambda tag: tag.removeprefix("v"), lambda v: f"actions-runner-linux-arm64-{v}.tar.gz"),
     PinnedTool("koalaman/shellcheck", ("linux", "shellcheck", "version"),
                ("linux", "shellcheck", "sha256"),
                lambda tag: tag.removeprefix("v"), lambda v: f"shellcheck-v{v}.linux.x86_64.tar.xz"),
+    PinnedTool("koalaman/shellcheck", ("linux", "shellcheck", "version"),
+               ("linux", "shellcheck", "arm64_sha256"),
+               lambda tag: tag.removeprefix("v"), lambda v: f"shellcheck-v{v}.linux.aarch64.tar.xz"),
     PinnedTool("docker/sbx-releases", ("linux", "sbx", "version"), ("linux", "sbx", "deb_sha256"),
                lambda tag: tag.removeprefix("v"), lambda v: "DockerSandboxes-linux-amd64-ubuntu2404.deb"),
     PinnedTool("astral-sh/uv", ("windows", "uv", "version"), ("windows", "uv", "sha256"),
@@ -84,10 +89,13 @@ class TaggedTool:
 RUSTUP = TaggedTool("rust-lang/rustup", ("linux", "rustup", "version"), ("linux", "rustup", "sha256"),
                     lambda v: f"https://static.rust-lang.org/rustup/archive/{v}/x86_64-unknown-linux-gnu/"
                               "rustup-init.sha256")
+ARM64_RUSTUP = TaggedTool("rust-lang/rustup", ("linux", "rustup", "version"), ("linux", "rustup", "arm64_sha256"),
+                          lambda v: f"https://static.rust-lang.org/rustup/archive/{v}/aarch64-unknown-linux-gnu/"
+                                    "rustup-init.sha256")
 WINDOWS_RUSTUP = TaggedTool("rust-lang/rustup", ("windows", "rustup", "version"), ("windows", "rustup", "sha256"),
                             lambda v: f"https://static.rust-lang.org/rustup/archive/{v}/x86_64-pc-windows-msvc/"
                                       "rustup-init.exe.sha256")
-TAGGED = (RUSTUP, WINDOWS_RUSTUP)
+TAGGED = (RUSTUP, ARM64_RUSTUP, WINDOWS_RUSTUP)
 
 
 @dataclass(frozen=True)

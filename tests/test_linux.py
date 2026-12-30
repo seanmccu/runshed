@@ -20,6 +20,7 @@ from runshed._linux import (
     PRIVATE,
     REGISTRY,
     LinuxHost,
+    MacHost,
     SbxLinux,
     build_script,
     host_setup,
@@ -30,7 +31,7 @@ from runshed._linux import (
 from runshed._listener import HostListener
 from runshed._report import Report
 from runshed._runner import Completed
-from runshed._settings import Names
+from runshed._settings import Names, System
 
 LINUX = make_settings(RUNSHED_SERVICE_SYSTEMS="windows linux").linux
 TAG = template_tag(LINUX)
@@ -61,6 +62,12 @@ def test_the_template_tag_follows_the_pins_and_the_script() -> None:
     assert template_tag(other) != TAG
     rustup = make_settings(RUNSHED_SERVICE_SYSTEMS="linux", RUNSHED_LINUX_RUSTUP_SHA256="0" * 64).linux
     assert template_tag(rustup) != TAG
+    # arm64 sandboxes have a template of their own, which follows the arm64 sha256s
+    arm64 = replace(LINUX, arm64=True)
+    assert template_tag(arm64) != TAG
+    changed = replace(LINUX.rustup, arm64_sha256="0" * 64)
+    assert template_tag(replace(arm64, rustup=changed)) != template_tag(arm64)
+    assert template_tag(replace(LINUX, rustup=changed)) == TAG
     assert "\r" not in build_script() and build_script().startswith("#!/usr/bin/env bash\n")
 
 
@@ -122,6 +129,15 @@ def test_build_makes_the_template_in_a_throwaway_sandbox_and_removes_old_ones() 
     assert not any(c[:3] == ("sbx", "template", "rm") and "other:1" in c[-1] for c in fake.calls)
     assert texts(report) == [f"template {TAG} built from docker.io/sbx/shell-docker-image",
                              "removed the old template runshed-linux:old"]
+
+
+def test_arm64_sandboxes_build_with_the_arm64_sha256s() -> None:
+    arm64 = make_settings(platform="darwin", RUNSHED_SERVICE_SYSTEMS="macos linux-arm64").linux
+    fake = runner().on(["sbx", "exec"], done("... template ready\n"))
+    SbxLinux(fake, arm64).build(Report())
+    script = next(c for c in fake.calls if c[:3] == ("sbx", "exec", "-i"))
+    assert script[8:14] == (arm64.runner.version, arm64.runner.arm64_sha256, arm64.shellcheck.version,
+                            arm64.shellcheck.arm64_sha256, arm64.rustup.version, arm64.rustup.arm64_sha256)
 
 
 def test_a_service_with_a_test_name_builds_and_removes_only_its_own_templates() -> None:
@@ -392,6 +408,30 @@ def test_a_connection_that_sends_nothing_isnt_a_request() -> None:
     fake = FakeRunner().on(["sbx", "exec"], connects)
     found = SbxLinux(fake, LINUX, listener=listener, sleep=time.sleep).probe("x", 600, 50123)
     assert found[-1][0] is True
+
+
+# ---- a Mac ----
+
+def test_a_mac_needs_apple_silicon_whatever_python_runs_there() -> None:
+    assert MacHost("Darwin Kernel Version 27.2.0: root:xnu-1/RELEASE_ARM64_T8132").problem() is None
+    intel = MacHost("Darwin Kernel Version 25.6.0: root:xnu-1/RELEASE_X86_64")
+    assert "Intel CPU" in str(intel.problem())
+    arm64 = make_settings(platform="darwin", RUNSHED_SERVICE_SYSTEMS="linux-arm64").linux
+    fake = runner(template_tag(arm64))
+    assert "Intel CPU" in str(SbxLinux(fake, arm64, intel).ready())
+    with pytest.raises(RunshedError, match="Apple silicon"):
+        setup(SbxLinux(fake, arm64, intel), Report())
+    assert fake.calls == []
+
+
+def test_the_sandboxes_system_follows_the_settings() -> None:
+    arm64 = make_settings(platform="darwin", RUNSHED_SERVICE_SYSTEMS="linux-arm64").linux
+    assert SbxLinux(runner(), arm64).system is System.LINUX_ARM64 and SbxLinux(runner(), LINUX).system is System.LINUX
+
+
+def test_an_sbx_that_doesnt_answer_is_a_reason_and_never_an_error() -> None:
+    hangs = runner(TAG).on(["sbx", "secret", "ls"], CommandFailed(["sbx", "secret", "ls"], -1, "timed out"))
+    assert "timed out" in str(SbxLinux(hangs, LINUX).ready())
 
 
 # ---- a Linux computer ----

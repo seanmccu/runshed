@@ -10,10 +10,10 @@ on:
   workflow_dispatch:
     inputs:
       system:
-        description: "windows, linux or macos"
+        description: "windows, linux, linux-arm64 or macos"
         required: true
         type: choice
-        options: [windows, linux, macos]
+        options: [windows, linux, linux-arm64, macos]
       runner:
         description: "runshed (this computer's runners) or github (GitHub's hosted runners, to compare)"
         required: true
@@ -37,7 +37,7 @@ defaults:
 jobs:
   python:
     if: contains(fromJSON(inputs.languages), 'python')
-    runs-on: ${{ inputs.runner == 'github' && fromJSON('{"linux":"ubuntu-24.04","windows":"windows-2025","macos":"macos-15"}')[inputs.system] || fromJSON(format('["self-hosted","runshed-{0}"]', inputs.system)) }}
+    runs-on: ${{ inputs.runner == 'github' && fromJSON('{"linux":"ubuntu-24.04","linux-arm64":"ubuntu-24.04-arm","windows":"windows-2025","macos":"macos-15"}')[inputs.system] || fromJSON(format('["self-hosted","runshed-{0}"]', inputs.system)) }}
     timeout-minutes: 20
     steps:
       - name: Install python
@@ -64,7 +64,7 @@ jobs:
 
   node:
     if: contains(fromJSON(inputs.languages), 'node')
-    runs-on: ${{ inputs.runner == 'github' && fromJSON('{"linux":"ubuntu-24.04","windows":"windows-2025","macos":"macos-15"}')[inputs.system] || fromJSON(format('["self-hosted","runshed-{0}"]', inputs.system)) }}
+    runs-on: ${{ inputs.runner == 'github' && fromJSON('{"linux":"ubuntu-24.04","linux-arm64":"ubuntu-24.04-arm","windows":"windows-2025","macos":"macos-15"}')[inputs.system] || fromJSON(format('["self-hosted","runshed-{0}"]', inputs.system)) }}
     timeout-minutes: 20
     steps:
       - name: Install node
@@ -80,7 +80,7 @@ jobs:
 
   go:
     if: contains(fromJSON(inputs.languages), 'go')
-    runs-on: ${{ inputs.runner == 'github' && fromJSON('{"linux":"ubuntu-24.04","windows":"windows-2025","macos":"macos-15"}')[inputs.system] || fromJSON(format('["self-hosted","runshed-{0}"]', inputs.system)) }}
+    runs-on: ${{ inputs.runner == 'github' && fromJSON('{"linux":"ubuntu-24.04","linux-arm64":"ubuntu-24.04-arm","windows":"windows-2025","macos":"macos-15"}')[inputs.system] || fromJSON(format('["self-hosted","runshed-{0}"]', inputs.system)) }}
     timeout-minutes: 20
     steps:
       - name: Install go
@@ -98,7 +98,7 @@ jobs:
 
   java:
     if: contains(fromJSON(inputs.languages), 'java')
-    runs-on: ${{ inputs.runner == 'github' && fromJSON('{"linux":"ubuntu-24.04","windows":"windows-2025","macos":"macos-15"}')[inputs.system] || fromJSON(format('["self-hosted","runshed-{0}"]', inputs.system)) }}
+    runs-on: ${{ inputs.runner == 'github' && fromJSON('{"linux":"ubuntu-24.04","linux-arm64":"ubuntu-24.04-arm","windows":"windows-2025","macos":"macos-15"}')[inputs.system] || fromJSON(format('["self-hosted","runshed-{0}"]', inputs.system)) }}
     timeout-minutes: 20
     steps:
       - name: Install java
@@ -123,7 +123,7 @@ jobs:
 
   dotnet:
     if: contains(fromJSON(inputs.languages), 'dotnet')
-    runs-on: ${{ inputs.runner == 'github' && fromJSON('{"linux":"ubuntu-24.04","windows":"windows-2025","macos":"macos-15"}')[inputs.system] || fromJSON(format('["self-hosted","runshed-{0}"]', inputs.system)) }}
+    runs-on: ${{ inputs.runner == 'github' && fromJSON('{"linux":"ubuntu-24.04","linux-arm64":"ubuntu-24.04-arm","windows":"windows-2025","macos":"macos-15"}')[inputs.system] || fromJSON(format('["self-hosted","runshed-{0}"]', inputs.system)) }}
     timeout-minutes: 20
     steps:
       - name: Install dotnet
@@ -139,7 +139,7 @@ jobs:
 
   rust:
     if: contains(fromJSON(inputs.languages), 'rust')
-    runs-on: ${{ inputs.runner == 'github' && fromJSON('{"linux":"ubuntu-24.04","windows":"windows-2025","macos":"macos-15"}')[inputs.system] || fromJSON(format('["self-hosted","runshed-{0}"]', inputs.system)) }}
+    runs-on: ${{ inputs.runner == 'github' && fromJSON('{"linux":"ubuntu-24.04","linux-arm64":"ubuntu-24.04-arm","windows":"windows-2025","macos":"macos-15"}')[inputs.system] || fromJSON(format('["self-hosted","runshed-{0}"]', inputs.system)) }}
     timeout-minutes: 20
     steps:
       # As many Rust jobs do: rustup is there on GitHub's runners (and in runshed's Linux template)

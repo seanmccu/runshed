@@ -16,7 +16,8 @@ runshed app                     # create runshed's GitHub App in your browser, s
   creates the App, for an SSH tunnel ([setup.md](setup.md#with-an-ssh-tunnel)); default: any free one.
 - **`setup`** gets what this computer needs: on Windows, the features its systems need first (Windows Sandbox, and
   the Hypervisor Platform for Linux jobs), then the tools; the Linux template (on a Linux computer, KVM, the `kvm`
-  group and lingering first; in a container, it only checks that it can open `/dev/kvm`); Tart and the macOS base
+  group and lingering first; in a container, it only checks that it can open `/dev/kvm`; on a Mac, only when it serves
+  `linux-arm64`, after macOS); Tart and the macOS base
   VM. What it does on each system: [setup.md](setup.md#what-setup-does).
 - **`app`** creates runshed's GitHub App in your browser. One App serves one account: yours, or an organization's
   ([setup.md](setup.md#repos-in-an-organization)). `--app-id ID --key PEM`: store an App you have, with this
@@ -64,6 +65,8 @@ runshed config                  # the settings it reads, checked, as config.toml
   and that its jobs run here: for a system whose `fallback` is off, a plain `runs-on: [self-hosted, runshed-<system>]`;
   for one whose `fallback` is on, the pick job's answer. Where the pick job is used or needed, it also checks the repo
   can call the pick workflow (its Actions policy too). `--path CLONE`: the repo's clone (default: this folder).
+  `<system>` is `windows`, `linux` (x64), `linux-arm64` or `macos`. A job on an arm64 Linux runner of GitHub's
+  (`ubuntu-24.04-arm`) counts as `linux-arm64`, whose `fallback` is `[linux]`'s.
 - **`repo add`** prints those `runs-on` lines, and the pick job only for a system whose `fallback` is on. A job for a
   system this computer doesn't serve, with its `fallback` off, is left for the computer that serves it: run
   `repo add` there. It takes `--path` too. More: [workflows.md](workflows.md).
@@ -105,7 +108,7 @@ those in a script, not the text, which may change.
 | `updated_seconds_ago` | how long ago the service last wrote its state, which the rest is read from; `null` when it never did |
 | `heartbeat_seconds_ago` | how old its heartbeat is; `null` when it hasn't sent one since it started or last woke |
 | `stale_seconds` | older than this, the heartbeat counts as off |
-| `systems` | the systems it serves |
+| `systems` | the systems it serves: `windows`, `linux`, `linux-arm64`, `macos` |
 | `repos` | the repos it serves now |
 | `repos_filter` | `[github] repos`; empty: all |
 | `fallback` | each system's setting |

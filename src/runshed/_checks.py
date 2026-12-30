@@ -52,8 +52,8 @@ def served(report: Report, settings: Settings, repos_from: str, fallback_words: 
     for system in settings.serve:
         unused = settings.overflow_unused(system)
         if unused is not None:
-            report.warn(f"[{system}] overflow_after = {unused} does nothing, as [{system}] fallback is off: "
-                        f"{system} jobs wait for this computer however many are queued. Set fallback = true "
+            report.warn(f"[{system.table}] overflow_after = {unused} does nothing, as [{system.table}] fallback is "
+                        f"off: {system} jobs wait for this computer however many are queued. Set fallback = true "
                         "too, or take overflow_after out")
 
 
@@ -218,7 +218,8 @@ def fresh_vms(report: Report, machine: Machine, backends: Mapping[System, Backen
     report.section("A fresh VM on each system")
     public_ports = _public_ports(report, machine, public)
     ready = {system: backend for system, backend in backends.items() if backend.ready() is None}
-    gateway = _gateway_ports(report, machine) if System.LINUX in ready else []
+    sbx = any(system in ready for system in (System.LINUX, System.LINUX_ARM64))
+    gateway = _gateway_ports(report, machine) if sbx else []
     with HostListener() as listener:
         for system, backend in ready.items():
             _check_vm(report, machine, system, backend, listener, public_ports, gateway)
@@ -230,7 +231,7 @@ def _public_ports(report: Report, machine: Machine, public: Callable[[], Sequenc
     try:
         found = public()
     except RunshedError as e:
-        report.bad(f"{e}: no Windows or macOS job runs until it can be")
+        report.bad(f"{e}: no job runs until it can be")
         return []
     answered = machine.answering(found, _public.PORTS)
     if answered:
