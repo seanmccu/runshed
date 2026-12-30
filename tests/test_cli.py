@@ -427,3 +427,28 @@ def test_init_join_joins_instead_of_making_an_app(tmp_path: Path, monkeypatch: p
     out = io.StringIO()
     assert cli._init(app, out, Report(), join=True) == 0   # type: ignore[arg-type]
     assert used == ["join"] and "On another computer of yours: runshed init --join." in out.getvalue()
+
+
+@pytest.mark.parametrize("switch", [False, True], ids=["RUNSHED_HOME", "--home"])
+@pytest.mark.parametrize(("named", "expected"), [
+    ("my-runshed", "here/my-runshed"), ("~/my-runshed", "user/my-runshed")])
+def test_a_home_folder_reaches_the_service_as_a_full_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                                          named: str, expected: str, switch: bool) -> None:
+    """The folder isn't there yet: the first command makes it."""
+    (tmp_path / "here").mkdir()
+    monkeypatch.chdir(tmp_path / "here")
+    for name in ("HOME", "USERPROFILE"):
+        monkeypatch.setenv(name, str(tmp_path / "user"))
+    monkeypatch.delenv("RUNSHED_HOME", raising=False)
+    if not switch:
+        monkeypatch.setenv("RUNSHED_HOME", named)
+    homes: list[Path] = []
+
+    def factory(settings: Settings, home: Path) -> Runshed:
+        homes.append(home)
+        raise RunshedError("enough")
+    cli.main([*(["--home", named] if switch else []), "start"], factory, io.StringIO(), io.StringIO())
+    command = _service.serve_command(None, homes[0], "python")
+    service = Path(command[command.index("--home") + 1])
+    assert service.is_absolute() and service.resolve() == (tmp_path / expected).resolve()
+    assert list((tmp_path / expected).rglob("*.log"))   # and the command's own log is in the same folder
