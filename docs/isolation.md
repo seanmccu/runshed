@@ -26,6 +26,8 @@ CI runs whatever code a push or pull request brings, some of it written by agent
 
 ## Linux jobs
 
+The same on every computer that serves them, arm64 Linux jobs on a Mac included. They
+
 - reach only what sbx's network policy allows (GitHub, package and container registries, OS packages), and the sites
   of the languages they set up (`[service] languages`, [languages.md](languages.md)), allowed in each job's own
   sandbox only: never the host, your home network, a tailnet or any other site. The policy is enforced outside the

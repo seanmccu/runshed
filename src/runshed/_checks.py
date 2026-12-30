@@ -218,7 +218,8 @@ def fresh_vms(report: Report, machine: Machine, backends: Mapping[System, Backen
     report.section("A fresh VM on each system")
     public_ports = _public_ports(report, machine, public)
     ready = {system: backend for system, backend in backends.items() if backend.ready() is None}
-    gateway = _gateway_ports(report, machine) if System.LINUX in ready else []
+    sbx = any(system in ready for system in (System.LINUX, System.LINUX_ARM64))
+    gateway = _gateway_ports(report, machine) if sbx else []
     with HostListener() as listener:
         for system, backend in ready.items():
             _check_vm(report, machine, system, backend, listener, public_ports, gateway)

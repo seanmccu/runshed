@@ -14,7 +14,7 @@ src/runshed/                       its code: cli.py is the command line; the Pyt
   _fleet.py                        the service's core: a fresh VM for each queued job; the Backend of each system
   _cancel.py                       the runs the service cancels: to move them off a quiet machine, or for good
   _windows.py, _tools.py           Windows jobs in Windows Sandbox: setup and each job's sandbox; the tools it gets
-  _linux.py                        Linux jobs in sbx: the template and each job's sandbox
+  _linux.py                        Linux jobs in sbx, arm64 ones on a Mac: the template and each job's sandbox
   _macos.py                        macOS jobs in Tart: setup, the base VM and each job's clone
   _runner.py                       running programs (wsb, sbx, tart, launchctl): through a Runner, which tests fake
   _public.py, _gateway.py          this computer's public address and default gateway, which no VM may reach
@@ -23,7 +23,7 @@ src/runshed/                       its code: cli.py is the command line; the Pyt
   _keys.py                         the App's key, in a file only you can read
   _repos.py, _workflows.py         repo check and repo add; reading a clone's workflows for where each job runs
   _service.py                      the service in the background (task, LaunchAgent, systemd unit), and its state
-  _power.py                        a Mac's sleep: the heartbeat is cleared first
+  _power.py                        a Mac's sleep: the heartbeat is cleared first (what waits after it: _fleet.py)
   _config.py, _settings.py         reading the settings in layers, and checking them
   _paths.py                        the home folder, ~/.runshed
   _http.py                         HTTP (GitHub, downloads, registries): through an Http, which tests fake

@@ -133,18 +133,20 @@ class Service(Protocol):
 def service_for(platform: str, runner: Runner, data_dir: Path, home: Path | None = None,
                 uid: int | None = None, path: str | None = None, systemd: bool | None = None) -> Service | None:
     """The kind of service this system has: None where runshed has no service, as on Linux without systemd (a
-    container), where serve runs in the foreground. path: the PATH the systemd service gets (the one runshed runs
-    with now, so it finds sbx where you do). systemd: whether systemd runs this computer (default: systemd_running)."""
+    container), where serve runs in the foreground. path: the PATH the LaunchAgent and the systemd service get (the
+    one runshed runs with now, so they find sbx where you do). systemd: whether systemd runs this computer (default:
+    systemd_running)."""
     if platform == "win32":
         return WindowsTask(runner)
+    path = os.environ.get("PATH", "") if path is None else path
     if platform == "darwin":
         if uid is None and sys.platform != "win32":  # os.getuid isn't there on Windows (tests run there too)
             uid = os.getuid()
-        return LaunchAgent(runner, data_dir, home or Path.home(), uid or 0)
+        return LaunchAgent(runner, data_dir, home or Path.home(), uid or 0, path)
     if platform.startswith("linux"):
         if not (systemd_running() if systemd is None else systemd):
             return None
-        return SystemdUser(runner, home or Path.home(), os.environ.get("PATH", "") if path is None else path)
+        return SystemdUser(runner, home or Path.home(), path)
     return None
 
 
@@ -199,8 +201,9 @@ class LaunchAgent:
     kind = "LaunchAgent"
     when = "at your sign-in"
 
-    def __init__(self, runner: Runner, data_dir: Path, home: Path, uid: int) -> None:
+    def __init__(self, runner: Runner, data_dir: Path, home: Path, uid: int, path: str) -> None:
         self._runner = runner
+        self._path = path
         self.plist = home / "Library" / "LaunchAgents" / f"{LABEL}.plist"
         self._output = _log.folder(data_dir) / "launchd.log"   # serve's errors, if it crashes
         self._domain = f"gui/{uid}"
@@ -219,6 +222,8 @@ class LaunchAgent:
         data = {
             "Label": LABEL,
             "ProgramArguments": command,
+            # launchd's own PATH has no Homebrew, where sbx is. Tart doesn't need it: it runs by its full path
+            "EnvironmentVariables": {"PATH": self._path},
             "RunAtLoad": True,
             "KeepAlive": {"SuccessfulExit": False},   # again after a crash, not after a clean stop
             "ThrottleInterval": 60,

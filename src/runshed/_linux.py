@@ -16,7 +16,8 @@ as on GitHub's runners. A secret set for every sandbox would reach jobs, so Linu
 sbx stops a sandbox once nothing is attached to it, so the runner runs attached (sbx exec) until its job is done.
 Deleting the sandbox should end that sbx exec, but sbx doesn't always (0.55.0): destroy ends it itself.
 
-The host is the Windows PC or a Linux computer. On Linux, sbx needs KVM and you in the kvm group, and the service
+The host is the Windows PC, a Linux computer, or a Mac with Apple silicon, whose sandboxes run arm64 jobs
+(System.LINUX_ARM64: sbx runs nothing for x64 there). On Linux, sbx needs KVM and you in the kvm group, and the service
 runs without anyone signed in (lingering); LinuxHost checks those, and setup asks sudo for what's missing. In a
 container, systemd doesn't run, so there is no lingering to turn on, and /dev/kvm and the kvm group come from the
 container's settings (--device, --group-add), which setup can't change.
@@ -55,6 +56,9 @@ _JIT = re.compile(r"[A-Za-z0-9+/=]+")
 NO_POLICY = ("sbx's global network policy isn't set up: run sbx policy init balanced (what Linux jobs may reach: "
              "GitHub, package registries; runshed never sets sbx's rules)")
 NOT_SIGNED_IN = "sbx isn't signed in to Docker: run sbx login (its sign-in can end)"
+NO_SBX = "sbx isn't installed (install Docker Sandboxes, then run sbx login)"
+NO_SBX_ON_A_MAC = ("sbx isn't installed, or isn't on the PATH: run brew trust docker/tap, brew install "
+                   "docker/tap/sbx, sbx login and sbx policy init balanced")
 X64 = ("x86_64", "amd64")   # a Linux computer runs x64 jobs only
 # What a job's sandbox is denied, whatever name leads there: the private ranges, and IPv6's loopback, unique local
 # and link-local ones. Not IPv4-mapped addresses (::ffff:0:0/96): sbx then refuses every connection.
@@ -137,16 +141,30 @@ class LinuxHost:
         return None
 
 
-class SbxLinux:
-    system = System.LINUX
+@dataclass
+class MacHost:
+    """The Mac that serves arm64 Linux jobs."""
 
-    def __init__(self, runner: Runner, linux: LinuxSettings, host: LinuxHost | None = None,
+    # The kernel's version names the CPU it was built for, also to a Python that runs through Rosetta, whose
+    # platform.machine() says x86_64 on Apple silicon
+    kernel: str = field(default_factory=lambda: platform_module.version())
+
+    def problem(self) -> str | None:
+        """What keeps sbx's sandboxes from starting here, or None."""
+        if "ARM64" not in self.kernel.upper():
+            return "arm64 Linux jobs need a Mac with Apple silicon, and this one has an Intel CPU"
+        return None
+
+
+class SbxLinux:
+    def __init__(self, runner: Runner, linux: LinuxSettings, host: LinuxHost | MacHost | None = None,
                  public: _public.Lookup = _public.missing,
                  listener: Callable[[], HostListener] = _data_listener,
                  sleep: Callable[[float], None] = time.sleep) -> None:
+        self.system = System.LINUX_ARM64 if linux.arm64 else System.LINUX
         self._runner = runner
         self._linux = linux
-        self.host = host   # a Linux computer's checks; None on Windows
+        self.host = host   # a Linux computer's or a Mac's checks; None on Windows
         self._public = public
         self._listener = listener   # probe's second port on this computer, which an allowed name leads to
         self._sleep = sleep
@@ -190,7 +208,7 @@ class SbxLinux:
         try:
             self._sbx("ls", timeout=60)
         except NotRunning:
-            return "sbx isn't installed (install Docker Sandboxes, then run sbx login)"
+            return NO_SBX_ON_A_MAC if isinstance(self.host, MacHost) else NO_SBX
         except CommandFailed as e:
             if "not signed in" in e.output.lower():
                 return NOT_SIGNED_IN
@@ -201,6 +219,13 @@ class SbxLinux:
         return None
 
     def ready(self) -> str | None:
+        """An sbx that doesn't answer is a reason too, so it never stops start or test for the other systems."""
+        try:
+            return self._problem()
+        except RunshedError as e:
+            return f"sbx doesn't answer as it should: {e}"
+
+    def _problem(self) -> str | None:
         if self.host is not None and (why := self.host.problem()) is not None:
             return why
         if (why := self.sbx_problem()) is not None:
@@ -419,11 +444,13 @@ def host_setup(host: LinuxHost, report: Report, *, elevate: bool = False) -> boo
 
 
 def setup(linux: SbxLinux, report: Report, *, elevate: bool = False) -> bool:
-    """On a Linux computer, its checks first (host_setup); then the template built for the current pins. Returns
-    True when a reboot is needed before the rest."""
-    if linux.host is not None and host_setup(linux.host, report, elevate=elevate):
+    """On a Linux computer, its checks first (host_setup), and on a Mac its CPU; then the template built for the
+    current pins. Returns True when a reboot is needed before the rest."""
+    if isinstance(linux.host, LinuxHost) and host_setup(linux.host, report, elevate=elevate):
         return True
     report.section("Linux template (sbx)")
+    if isinstance(linux.host, MacHost) and (why := linux.host.problem()) is not None:
+        raise RunshedError(why)
     if (why := linux.sbx_problem()) is not None and (linux.host is not None or why in (NO_POLICY, NOT_SIGNED_IN)):
         raise RunshedError(why)
     try:

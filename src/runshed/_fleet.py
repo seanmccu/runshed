@@ -30,6 +30,10 @@ REPOS_RETRY_SECONDS = 60     # after the list failed, when to try again
 BACKOFF_SECONDS = (60, 600)   # after a VM fails, no new one for 1 minute, doubling up to 10, until one works
 RUNNER_CHECK_SECONDS = (6 * 3600, 600)  # how often the runner's age is checked; after a failure, sooner
 
+# After the computer wakes, how long a system gets no new VM. On a Mac, sbx refuses a sandbox all its traffic until it
+# has fetched its policy again, 2.5 minutes after a wake (docker/sbx-releases#1030), and a job there would fail
+WAKE_SECONDS = {System.LINUX_ARM64: 240}
+
 log = logging.getLogger(__name__)
 
 
@@ -145,7 +149,8 @@ class Fleet:
         self._repos_next = 0.0                 # when to list them again
         self._warned: set[str] = set()
         self._failures: dict[System, int] = {}
-        self.paused_until: dict[System, float] = {}
+        self.paused_until: dict[System, float] = {}   # no new VM for the system before then (_pause)
+        self._paused_after: dict[System, str] = {}     # and after what, in words
         self.sleeping = False
         self.canceller = Canceller(settings, github, self._backends, once=self._once,
                                    why_waiting=self._why_waiting, now=clock())
@@ -313,10 +318,17 @@ class Fleet:
             self._settings_written.add(repo)
 
     def _systems_up(self) -> list[System]:
-        """Systems that can run jobs now: ready, and not waiting after a failure. A long wait stops the heartbeat,
-        so with the fallback on, new jobs go to GitHub's runners meanwhile."""
+        """Systems that can run jobs now: ready, and not paused after a failure or a wake. A long pause stops the
+        heartbeat, so with the fallback on, new jobs go to GitHub's runners meanwhile."""
         now = self._clock()
         return [s for s, why in self.ready.items() if why is None and self.paused_until.get(s, 0) <= now]
+
+    def _pause(self, system: System, seconds: float, after: str) -> None:
+        """No new VM for the system for that long. A pause that already lasts longer stays: a job that was running when
+        the computer slept can fail just after it wakes. The caller holds the lock."""
+        until = self._clock() + seconds
+        if until > self.paused_until.get(system, 0):
+            self.paused_until[system], self._paused_after[system] = until, after
 
     def _outcome(self, slot: Slot, failed: bool) -> None:
         with self._lock:
@@ -326,7 +338,7 @@ class Fleet:
             n = self._failures.get(slot.system, 0) + 1
             self._failures[slot.system] = n
             wait = min(BACKOFF_SECONDS[0] * 2 ** (n - 1), BACKOFF_SECONDS[1])
-            self.paused_until[slot.system] = self._clock() + wait
+            self._pause(slot.system, wait, f"after {n} failed in a row")
         log.warning(f"{slot.system}: {n} failed in a row: no new VM for {wait} s")
 
     def _heartbeat(self, now: float, value: str | None = None) -> None:
@@ -445,10 +457,17 @@ class Fleet:
         self._heartbeat(self._clock(), "0")
 
     def woke(self) -> None:
+        with self._lock:   # before sleeping ends: a pass may run now, in another thread
+            for system in self._backends:
+                if system in WAKE_SECONDS:
+                    self._pause(system, WAKE_SECONDS[system], "after this computer woke")
         self.sleeping = False
         self.canceller.serving_since = self._clock()   # jobs queued while it slept get their whole wait again
         self.last_heartbeat = 0.0   # the next tick sends it
         log.info("awake again")
+        for system in self._backends:
+            if system in WAKE_SECONDS:
+                log.info(f"{system}: no new VM for {WAKE_SECONDS[system]} s after this computer woke")
 
     @property
     def working(self) -> bool:
@@ -468,7 +487,7 @@ class Fleet:
         if why:
             return f"while {system} jobs can't run here ({why})"
         if self.paused_until.get(system, 0) > now:
-            return f"while no {system} VM is started after one failed"
+            return f"while no {system} VM is started {self._paused_after.get(system, '')}".rstrip()
         if not self._room(system):
             most = self._settings.max(system)
             return "with the VM busy" if most == 1 else f"with all {most} VMs busy"
@@ -642,8 +661,8 @@ class Fleet:
 
     def view(self) -> dict[str, Any]:
         now = self._clock()
-        ready = {s.value: why or (f"no new VM for {int(self.paused_until[s] - now)} s after "
-                                  f"{self._failures.get(s, 0)} failed in a row" if self.paused_until.get(s, 0) > now
+        ready = {s.value: why or (f"no new VM for {int(self.paused_until[s] - now)} s "
+                                  f"{self._paused_after.get(s, '')}".rstrip() if self.paused_until.get(s, 0) > now
                                   else None)
                  for s, why in self.ready.items()}
         return {"slots": [s.view() for s in self.slots], "ready": ready,

@@ -415,6 +415,64 @@ def test_sleep_turns_the_heartbeat_off_until_waking() -> None:
     assert h.github.variables[-1][2] == str(int(h.now[0]))
 
 
+def mac() -> tuple[Harness, FakeBackend]:
+    """A Mac that serves macOS and arm64 Linux jobs, with a job queued for each: the harness, and sbx's backend."""
+    sbx = FakeBackend()
+    sbx.system = System.LINUX_ARM64
+    h = Harness(make_settings(platform="darwin", RUNSHED_SERVICE_SYSTEMS="macos linux-arm64"), system=System.MACOS)
+    h.fleet._backends[System.LINUX_ARM64] = sbx
+    h.github.jobs["me/one"] = [job(label="runshed-macos", n=1), job(label="runshed-linux-arm64", n=2)]
+    return h, sbx
+
+
+def test_after_a_wake_only_arm64_linux_jobs_wait_until_sbx_lets_traffic_through() -> None:
+    h, sbx = mac()
+    h.fleet.asleep()
+    h.fleet.woke()
+    h.fleet.tick()
+    assert [s.system for s in h.fleet.slots] == [System.MACOS]
+    beats = {name for _, name, value in h.github.variables if value != "0"}
+    assert beats == {"RUNSHED_MACOS_SEEN"}   # with the fallback on, new jobs go to GitHub's runners meanwhile
+    ready = h.fleet.view()["ready"]
+    assert ready == {"macos": None, "linux-arm64": "no new VM for 240 s after this computer woke"}
+    h.now[0] += 239
+    h.fleet.tick()
+    assert [s.system for s in h.fleet.slots] == [System.MACOS]
+    h.now[0] += 1
+    h.fleet.tick()
+    h.run_threads()
+    assert len(sbx.booted) == 1 and h.fleet.view()["ready"]["linux-arm64"] is None
+    h.now[0] += 60
+    h.fleet.tick()   # the next heartbeat has it again
+    assert h.github.variables[-1][:2] == ("me/two", "RUNSHED_LINUX_ARM64_SEEN")
+
+
+def test_a_job_that_fails_just_after_a_wake_doesnt_end_its_wait() -> None:
+    h, sbx = mac()
+    h.fleet.tick()
+    sbx.exit_code = 1
+    h.fleet.asleep()
+    h.fleet.woke()
+    h.run_threads()   # the job that ran as the Mac slept fails: alone, that's a pause of 60 s
+    assert h.fleet.paused_until[System.LINUX_ARM64] == h.now[0] + 240
+
+
+def test_the_wait_after_a_wake_is_set_before_a_pass_can_start_a_vm(monkeypatch: pytest.MonkeyPatch) -> None:
+    h, _ = mac()
+    h.fleet.asleep()
+    pause, asleep = h.fleet._pause, []
+    monkeypatch.setattr(h.fleet, "_pause", lambda *args: (asleep.append(h.fleet.sleeping), pause(*args)))
+    h.fleet.woke()
+    assert asleep == [True] and not h.fleet.sleeping
+
+
+def test_a_wake_pauses_no_other_system() -> None:
+    h = Harness()
+    h.fleet.asleep()
+    h.fleet.woke()
+    assert h.fleet.paused_until == {}
+
+
 def test_working_while_a_vm_has_a_job() -> None:
     h = Harness()
     assert not h.fleet.working

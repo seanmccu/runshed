@@ -57,7 +57,7 @@ the Actions runner, shellcheck and rustup (without a toolchain, as on GitHub's r
 needs). runshed never sets sbx's global network rules: `balanced`, sbx's recommended policy, lets sandboxes reach
 GitHub, package registries and AI services and nothing else. Its own rules apply to its jobs' sandboxes only
 ([isolation.md](isolation.md#linux-jobs)). How to install sbx: on [Windows](#windows), on
-[Ubuntu](#a-linux-computer).
+[Ubuntu](#a-linux-computer), on a [Mac](#arm64-linux-jobs-on-a-mac).
 
 sbx needs a Docker account. It keeps its sign-in fresh while it's used, but Docker can still end it. Linux jobs then
 stop on this computer: they wait, or go to GitHub's runners with `fallback = true`, until you run `sbx login`
@@ -97,6 +97,52 @@ it, which takes no space until the job writes. softnet must be owned by root wit
 runs the two `sudo` commands, and `setup` alone prints them. macOS may say "Background Items Added" after `start`:
 that's the LaunchAgent. Tart and softnet are under the Functional Source License (FSL-1.1-ALv2): any use but a
 competing product, and Apache 2.0 two years after each release.
+
+### Arm64 Linux jobs on a Mac
+
+A Mac with Apple silicon can also serve arm64 Linux jobs, in sbx. They are a system of their own, `linux-arm64`, and a
+Mac serves them only when you turn them on. **Programs and images for x64 don't run there:** they fail with "exec format
+error". So a job for `runshed-linux` never runs on a Mac ([workflows.md](workflows.md#arm64-linux-jobs)).
+
+1. **Install sbx** with [Homebrew](https://brew.sh), sign in to Docker (it needs an account), and set sbx's network
+   policy:
+
+   ```sh
+   brew trust docker/tap
+   brew install docker/tap/sbx
+   sbx login
+   sbx policy init balanced
+   ```
+2. **Turn them on,** in `~/.runshed/config.toml`, with sizes that fit the Mac's memory (below):
+
+   ```toml
+   [service]
+   systems = ["macos", "linux-arm64"]
+   ```
+3. **Run `runshed setup`,** which builds the arm64 template, **then `runshed restart` and `runshed test`.** On a new
+   Mac, run `runshed init` instead.
+
+Run `restart` from a terminal where `sbx version` works: it gives the service that terminal's `PATH`, which is how the
+service finds sbx. If sbx is missing or signed out, macOS jobs run all the same, and `runshed status` says what arm64
+Linux jobs wait for. runshed is tested with one version of sbx, and `setup` warns when yours is another.
+
+**Memory:** a macOS VM holds all of its `[macos] memory_mb` while it runs. A sandbox takes what its job needs, up to
+`[linux] memory_mb`. runshed doesn't watch the total, so make both fit at their most, with about 4 GB left for the Mac
+itself: `[macos] max` × `memory_mb` + `[linux] max` × `memory_mb`. The defaults come to 24 GB (one macOS VM and two
+sandboxes of 8 GB each), too much for a Mac with 16 GB or 24 GB. For 16 GB, for example:
+
+```toml
+[macos]
+memory_mb = 8192
+
+[linux]
+max = 1
+memory_mb = 4096
+```
+
+**After a sleep,** arm64 Linux jobs wait 4 minutes from when the Mac wakes: sbx refuses its sandboxes all traffic at
+first. macOS jobs start at once. With the fallback on, new arm64 Linux jobs go to GitHub's runners meanwhile, and one
+that was queued more than 5 minutes ago is moved there.
 
 ## Repos in an organization
 

@@ -140,7 +140,9 @@ fallback = false
 # Sandboxes kept started before a job is queued (a new one takes about 5 seconds). Apply with runshed restart.
 warm = 0
 # The most memory a sandbox may use, in MB (it takes what it needs up to this), and its CPUs. GitHub's Linux runner
-# has 16 GB and 4 CPUs. Apply with runshed restart.
+# has 16 GB and 4 CPUs. On a Mac that serves macOS jobs too, max times this and [macos] max times its memory_mb have to
+# fit in the Mac's memory together: with 16 GB, say, max = 1 and 4096 here beside one macOS VM of 8192. Apply with
+# runshed restart.
 memory_mb = 8192
 cpus = 4
 # The image the template is built from: sbx's shell image with Docker inside (jobs can use docker and docker compose),

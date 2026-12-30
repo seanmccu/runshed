@@ -28,18 +28,15 @@ from scenarios.overflow import number  # noqa: E402
 
 from runshed._settings import Names, System  # noqa: E402
 
-# The systems the example workflows have. linux-arm64 comes to them with step 3 of #216: use System again then
-SYSTEMS = [system for system in System if system is not System.LINUX_ARM64]
-
 
 def test_the_example_workflows_ask_only_for_the_tests_runners() -> None:
     live = Names("live")
     probe = example_workflow("runshed-probe.yml")
-    labels = set(re.findall(r"runshed-[a-z]+(?:-[a-z]+)?\]", probe))
-    assert labels == {live.label(s) + "]" for s in SYSTEMS}
+    labels = set(re.findall(r"runshed-[a-z0-9-]+\]", probe))
+    assert labels == {live.label(s) + "]" for s in System}
     languages = example_workflow("runshed-languages.yml")
     assert '"runshed-live-{0}"' in languages and '"runshed-{0}"' not in languages
-    for system in SYSTEMS:
+    for system in System:
         assert f"runshed-{system.value}]" not in probe + languages
 
 

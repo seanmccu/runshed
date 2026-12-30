@@ -4,6 +4,7 @@ import base64
 import io
 import itertools
 import json
+import platform as platform_module
 import re
 import shutil
 import tomllib
@@ -21,7 +22,7 @@ from test_macos import pinned as macos_pinned
 from test_tools import pinned, zipped
 
 from runshed import _github, _log, _macos, _pin, _repos, _service, _windows
-from runshed._app import ID_FILE, NO_LINUX_ARM64, STATE_SECONDS, Runshed, computer_id, host_name
+from runshed._app import ID_FILE, STATE_SECONDS, Runshed, computer_id, host_name
 from runshed._errors import CommandFailed, NotRunning, RunshedError, SettingsError
 from runshed._http import Response
 from runshed._linux import template_tag
@@ -483,25 +484,72 @@ def test_setup_downloads_tart_and_builds_the_macos_base_vm(tmp_path: Path, monke
     assert list(app.backends()) == [System.MACOS]
 
 
-def test_a_mac_that_serves_arm64_linux_too_says_it_cant_yet_and_serves_macos(
-        tmp_path: Path, pem: str, monkeypatch: pytest.MonkeyPatch) -> None:
+def mac_with_arm64_linux(tmp_path: Path, pem: str, monkeypatch: pytest.MonkeyPatch, runner: FakeRunner,
+                         kernel: str = "Darwin Kernel Version 27.2.0: root:xnu/RELEASE_ARM64_T6000") -> Runshed:
+    """A Mac that serves macOS jobs, ready, and arm64 Linux jobs in runner's sbx."""
     _github.store(tmp_path, 5, pem)
-    app = macos_app(tmp_path, monkeypatch, Vms(tmp_path))
-    app.settings = replace(app.settings, serve=(System.MACOS, System.LINUX_ARM64))
+    monkeypatch.setattr(platform_module, "version", lambda: kernel)
     monkeypatch.setattr(_macos, "setup", lambda *args, **kwargs: False)
     monkeypatch.setattr(TartMacos, "ready", lambda self: None)
-    with pytest.raises(RunshedError, match="can't run arm64 Linux jobs yet"):
+    settings = make_settings(platform="darwin", RUNSHED_SERVICE_SYSTEMS="macos linux-arm64")
+    return make(tmp_path, runner, settings=settings, platform="darwin")
+
+
+NO_SBX = FakeRunner().on(["sbx"], missing("sbx"))
+SIGNED_OUT = FakeRunner().on(["sbx", "ls"], done("", 1, "error: not signed in to Docker"))
+NO_POLICY = FakeRunner().on(["sbx", "policy", "ls"], done("", 1, "global network policy has not been initialized"))
+SBX_HANGS = FakeRunner().on(["sbx", "policy", "ls"], CommandFailed(["sbx", "policy", "ls"], -1, "timed out"))
+
+
+@pytest.mark.parametrize(("runner", "kernel", "why"), [
+    (NO_SBX, "RELEASE_ARM64_T6000", "brew install docker/tap/sbx, sbx login and sbx policy init balanced"),
+    (SIGNED_OUT, "RELEASE_ARM64_T6000", "run sbx login"),
+    (NO_POLICY, "RELEASE_ARM64_T6000", "run sbx policy init balanced"),
+    (SBX_HANGS, "RELEASE_ARM64_T6000", "timed out"),
+    (FakeRunner(), "RELEASE_X86_64", "need a Mac with Apple silicon"),
+])
+def test_a_mac_serves_macos_jobs_when_its_arm64_linux_jobs_cant_run(
+        tmp_path: Path, pem: str, monkeypatch: pytest.MonkeyPatch, runner: FakeRunner, kernel: str, why: str) -> None:
+    app = mac_with_arm64_linux(tmp_path, pem, monkeypatch, runner, kernel)
+    with pytest.raises(RunshedError, match=why):
         app.setup(Report())
     report = Report()
     assert app.setup(report, keep_going=True) is False
-    assert texts(report, Level.FAIL) == [f"linux-arm64 jobs can't run here yet, so they wait: {NO_LINUX_ARM64}"]
-    assert app._can_start() == {System.LINUX_ARM64: NO_LINUX_ARM64}   # start warns of it, and serves macOS jobs
+    failed = texts(report, Level.FAIL)
+    assert len(failed) == 1 and failed[0].startswith("linux-arm64 jobs can't run here yet, so they wait: ")
+    assert why in failed[0]
+    assert list(app._can_start()) == [System.LINUX_ARM64]   # start warns of it, and serves macOS jobs
     app.serve(ticks=1)
     state = _service.read_state(tmp_path)
-    assert state is not None and state["ready"] == {"macos": None, "linux-arm64": NO_LINUX_ARM64}
-    app.settings = replace(app.settings, serve=(System.LINUX_ARM64,))
-    with pytest.raises(SettingsError, match="linux-arm64: this version of runshed can't run arm64 Linux jobs yet"):
-        app._can_start()
+    assert state is not None and state["ready"]["macos"] is None and why in state["ready"]["linux-arm64"]
+
+
+def test_a_mac_builds_the_arm64_template_and_serves_both(tmp_path: Path, pem: str,
+                                                         monkeypatch: pytest.MonkeyPatch) -> None:
+    made: list[str] = []
+    runner = (FakeRunner().on(["sbx", "exec"], done("... template ready\n"))
+              .on(["sbx", "secret", "ls"], done(json.dumps({"secrets": []})))
+              .on(["sbx", "--no-input", "template", "save"], lambda args: made.append(args[-1]) or done())
+              .on(["sbx", "template", "ls"], lambda _: done(json.dumps(
+                  [{"repository": t.rpartition(":")[0], "tag": t.rpartition(":")[2]} for t in made]))))
+    app = mac_with_arm64_linux(tmp_path, pem, monkeypatch, runner)
+    assert app._can_start() == {System.LINUX_ARM64: "its template isn't built for the current pins (run runshed setup)"}
+    assert app.setup(Report()) is False and len(made) == 1
+    assert not [c for c in runner.calls if c[0] in ("sudo", "loginctl", "id")]   # a Linux computer's steps
+    assert app._can_start() == {}
+    backends = app.backends()
+    assert list(backends) == [System.MACOS, System.LINUX_ARM64]
+    assert [b.system for b in backends.values()] == list(backends)
+
+
+def test_a_mac_that_doesnt_ask_for_arm64_linux_never_runs_sbx(tmp_path: Path, pem: str,
+                                                              monkeypatch: pytest.MonkeyPatch) -> None:
+    runner = FakeRunner()
+    app = mac_with_arm64_linux(tmp_path, pem, monkeypatch, runner)
+    app.settings = make_settings(platform="darwin", RUNSHED_SERVICE_SYSTEMS="")
+    assert app.setup(Report()) is False and app._can_start() == {}
+    app.serve(ticks=1)
+    assert list(app.backends()) == [System.MACOS] and not [c for c in runner.calls if c[0] == "sbx"]
 
 
 def test_setup_checks_the_space_for_the_macos_image(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -38,7 +38,8 @@ took. Started by hand with `runner: github`, it runs the same jobs on GitHub's h
 ## What works where
 
 With the usual setup steps, from that workflow's runs in December 2026 (the timings are in
-[#23](https://github.com/seanmccu/runshed/issues/23)):
+[#23](https://github.com/seanmccu/runshed/issues/23)). Its Linux jobs were x64: an arm64 Linux job takes the same steps,
+and needs a version of the language that has an arm64 build:
 
 | Language | Linux | Windows | macOS |
 |---|---|---|---|

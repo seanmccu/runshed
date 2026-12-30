@@ -20,6 +20,7 @@ from runshed._linux import (
     PRIVATE,
     REGISTRY,
     LinuxHost,
+    MacHost,
     SbxLinux,
     build_script,
     host_setup,
@@ -30,7 +31,7 @@ from runshed._linux import (
 from runshed._listener import HostListener
 from runshed._report import Report
 from runshed._runner import Completed
-from runshed._settings import Names
+from runshed._settings import Names, System
 
 LINUX = make_settings(RUNSHED_SERVICE_SYSTEMS="windows linux").linux
 TAG = template_tag(LINUX)
@@ -407,6 +408,30 @@ def test_a_connection_that_sends_nothing_isnt_a_request() -> None:
     fake = FakeRunner().on(["sbx", "exec"], connects)
     found = SbxLinux(fake, LINUX, listener=listener, sleep=time.sleep).probe("x", 600, 50123)
     assert found[-1][0] is True
+
+
+# ---- a Mac ----
+
+def test_a_mac_needs_apple_silicon_whatever_python_runs_there() -> None:
+    assert MacHost("Darwin Kernel Version 27.2.0: root:xnu-1/RELEASE_ARM64_T8132").problem() is None
+    intel = MacHost("Darwin Kernel Version 25.6.0: root:xnu-1/RELEASE_X86_64")
+    assert "Intel CPU" in str(intel.problem())
+    arm64 = make_settings(platform="darwin", RUNSHED_SERVICE_SYSTEMS="linux-arm64").linux
+    fake = runner(template_tag(arm64))
+    assert "Intel CPU" in str(SbxLinux(fake, arm64, intel).ready())
+    with pytest.raises(RunshedError, match="Apple silicon"):
+        setup(SbxLinux(fake, arm64, intel), Report())
+    assert fake.calls == []
+
+
+def test_the_sandboxes_system_follows_the_settings() -> None:
+    arm64 = make_settings(platform="darwin", RUNSHED_SERVICE_SYSTEMS="linux-arm64").linux
+    assert SbxLinux(runner(), arm64).system is System.LINUX_ARM64 and SbxLinux(runner(), LINUX).system is System.LINUX
+
+
+def test_an_sbx_that_doesnt_answer_is_a_reason_and_never_an_error() -> None:
+    hangs = runner(TAG).on(["sbx", "secret", "ls"], CommandFailed(["sbx", "secret", "ls"], -1, "timed out"))
+    assert "timed out" in str(SbxLinux(hangs, LINUX).ready())
 
 
 # ---- a Linux computer ----

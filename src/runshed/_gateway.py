@@ -5,7 +5,8 @@ sbx's policy keeps a job from both, as from every private address, and runshed t
 addresses (192.168.1.1, 10.0.0.1) miss most gateways, so it also looks this one up, finds which of its usual ports
 answer from here (_public.answering), and has a fresh sandbox try them.
 
-On Linux the route table is /proc/net/route; on Windows, where sbx runs Linux jobs too, route print.
+On Linux the route table is /proc/net/route. On Windows and a Mac, where sbx runs Linux jobs too, the route command
+prints it.
 """
 
 from __future__ import annotations
@@ -28,6 +29,8 @@ _UP_GATEWAY = 0x3   # RTF_UP | RTF_GATEWAY
 # A route print row for the default route: destination, netmask, gateway, interface, metric. A gateway of On-link
 # isn't an address, so it doesn't match
 _WINDOWS_ROW = re.compile(r"^\s*0\.0\.0\.0\s+0\.0\.0\.0\s+(\d{1,3}(?:\.\d{1,3}){3})\s+\S+\s+(\d+)\s*$", re.MULTILINE)
+# route get's line for the gateway on a Mac. One that is an interface (link#22, as a VPN's) isn't an address
+_MAC_LINE = re.compile(r"^\s*gateway:\s+(\d{1,3}(?:\.\d{1,3}){3})\s*$", re.MULTILINE)
 
 
 def _usable(address: str) -> str | None:
@@ -66,17 +69,30 @@ def from_route_print(text: str) -> str | None:
     return min(found)[1] if found else None
 
 
+def from_route_get(text: str) -> str | None:
+    """The gateway in a Mac's route get default: None when there is none."""
+    found = _MAC_LINE.search(text)
+    return _usable(found.group(1)) if found else None
+
+
+def _route(runner: Runner, *args: str) -> str:
+    """What the system's route command prints: "" when it isn't there, fails or times out."""
+    try:
+        done = runner.run(["route", *args], check=False, timeout=30)
+    except RunshedError:
+        return ""
+    return done.stdout if done.ok else ""
+
+
 def default(platform: str, runner: Runner, routes: Path = ROUTES) -> str | None:
-    """This computer's default IPv4 gateway: None when it has none, or on a system that serves no Linux jobs."""
+    """This computer's default IPv4 gateway: None when it has none, or on a system runshed doesn't know."""
     if platform.startswith("linux"):
         try:
             return from_proc(routes.read_text(encoding="ascii"))
         except OSError:
             return None
     if platform == "win32":
-        try:
-            done = runner.run(["route", "print", "-4", "0.0.0.0"], check=False, timeout=30)
-        except RunshedError:   # route isn't there, or timed out
-            return None
-        return from_route_print(done.stdout) if done.ok else None
+        return from_route_print(_route(runner, "print", "-4", "0.0.0.0"))
+    if platform == "darwin":
+        return from_route_get(_route(runner, "-n", "get", "default"))
     return None
