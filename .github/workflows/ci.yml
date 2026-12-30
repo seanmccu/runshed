@@ -165,8 +165,9 @@ jobs:
           curl -fsSL --retry 3 --retry-all-errors -o "$tarball" "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/${tarball}"
           echo "${ACTIONLINT_SHA256}  ${tarball}" | sha256sum --check
           tar -xzf "$tarball" actionlint
-          # the workflows, and the example ones people copy
-          ./actionlint -color .github/workflows/*.yml examples/*.yml
+          # the workflows, and the example ones people copy, but for runshed-probe.yml: its runner labels are
+          # runshed's own, which actionlint doesn't know
+          ./actionlint -color .github/workflows/*.yml examples/runshed-languages.yml examples/using-pick.yml
 
   linux-template:
     # payload/linux/build.sh, run the way runshed setup runs it: as root (sudo bash -s) in the pinned base image
