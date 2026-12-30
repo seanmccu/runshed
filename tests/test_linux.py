@@ -42,7 +42,8 @@ def templates(*tags: str) -> str:
 
 
 def no_secrets() -> str:
-    return json.dumps({"secrets": [], "custom_secrets": []})
+    """What sbx 0.56.0 really answers when it has none."""
+    return json.dumps({"secrets": [], "custom_secrets": [], "shadowed_services": [], "env_only_count": 0})
 
 
 def runner(*tags: str, secrets: str | None = None) -> FakeRunner:
@@ -100,8 +101,9 @@ def test_a_secret_for_every_sandbox_stops_linux_jobs() -> None:
         SbxLinux(runner(secrets=secrets), LINUX).build(Report())
 
 
-@pytest.mark.parametrize("answer", ['{"secrets": [], "custom_secrets": []}', '{"secrets": []}',
-                                    '{"secrets": null, "custom_secrets": null}'])
+@pytest.mark.parametrize("answer", [no_secrets(), '{"secrets": [], "custom_secrets": []}', '{"secrets": []}',
+                                    '{"secrets": null, "custom_secrets": null}',
+                                    '{"secrets": [], "env_only_count": 1}'])   # a variable sbx hasn't imported
 def test_an_empty_list_of_secrets_lets_linux_jobs_run(answer: str) -> None:
     assert SbxLinux(runner(TAG, secrets=answer), LINUX).ready() is None
 
@@ -110,6 +112,7 @@ def test_an_empty_list_of_secrets_lets_linux_jobs_run(answer: str) -> None:
     '[{"scope": "(global)", "name": "marker"}]', '{"secrets": ["marker"]}', '{"global": [{"name": "marker"}]}',
     '{"secrets": [], "global": [{"name": "marker"}]}', '{"secrets": {"name": "marker"}}',
     '{"secrets": [{"id": "marker"}]}', '{"secrets": [{"name": {"value": "marker"}}]}', '{"custom_secrets": []}',
+    '{"secrets": [], "shadowed_services": ["marker"]}', '{"secrets": [], "env_only_count": ["marker"]}',
     '{}', '[]', 'null', 'SCOPE NAME marker'])
 def test_linux_jobs_dont_run_when_sbxs_list_of_secrets_cant_be_read(answer: str) -> None:
     linux = SbxLinux(runner(TAG, secrets=answer), LINUX)

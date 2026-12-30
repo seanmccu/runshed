@@ -97,17 +97,27 @@ def _json(done: Completed, what: str) -> Any:
         raise RunshedError(f"{what} didn't give JSON: {done.stdout.strip()[:200]}") from None
 
 
+SECRET_LISTS = ("secrets", "custom_secrets")
+SHADOWED = "shadowed_services"   # runshed doesn't know what an entry in it would mean, so it has to be empty
+# How many environment variables of this process sbx could import as secrets. It hasn't, so they aren't in its store
+NOT_IMPORTED = "env_only_count"
+
+
 def _secret_names(answer: str) -> list[str] | None:
     """The names in sbx secret ls --json's answer, or None when any of it isn't in the shape runshed knows: an object
-    with the list secrets, and maybe custom_secrets, whose entries each have a name or an env. null is an empty list."""
+    with the list secrets, and maybe custom_secrets, whose entries each have a name or an env, SHADOWED with nothing in
+    it, and NOT_IMPORTED with any number. null is an empty list."""
     try:
         data = json.loads(answer)
     except ValueError:
         return None
-    if not isinstance(data, dict) or "secrets" not in data or not data.keys() <= {"secrets", "custom_secrets"}:
+    known = {*SECRET_LISTS, SHADOWED, NOT_IMPORTED}
+    if not isinstance(data, dict) or "secrets" not in data or not data.keys() <= known:
+        return None
+    if data.get(SHADOWED) or not isinstance(data.get(NOT_IMPORTED, 0), int):
         return None
     found: list[str] = []
-    for entries in data.values():
+    for entries in (data.get(key) for key in SECRET_LISTS):
         if entries is None:
             continue
         if not isinstance(entries, list):
