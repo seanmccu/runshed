@@ -28,8 +28,7 @@ from scenarios.overflow import number  # noqa: E402
 
 from runshed._settings import Names, System  # noqa: E402
 
-# The systems the pick workflow, the live test's caller of it and the example workflows have. linux-arm64 comes to each
-# with its own part of #216: use System again in that part's test here
+# The systems the example workflows have. linux-arm64 comes to them with step 3 of #216: use System again then
 SYSTEMS = [system for system in System if system is not System.LINUX_ARM64]
 
 
@@ -47,7 +46,7 @@ def test_the_example_workflows_ask_only_for_the_tests_runners() -> None:
 def test_the_pick_workflow_reads_the_tests_variables_and_answers_with_its_labels() -> None:
     live = Names("live")
     pick = pick_workflow()
-    wanted = {name(system) for system in SYSTEMS
+    wanted = {name(system) for system in System
               for name in (live.seen, live.fallback, live.stale, live.waiting, live.overflow_after)}
     # Every variable it reads is one a test machine writes: a new one in pick.yml has to get the test's name too
     assert set(re.findall(r"fromJSON\(inputs\.vars\)\.(\w+)", pick)) == wanted
@@ -61,7 +60,7 @@ def test_the_calling_workflow_calls_the_repos_own_pick_workflow_and_falls_back_t
     assert "vars: ${{ toJSON(vars) }}" in PICK_CALLER_TEXT
     assert "runs-on: ${{ fromJSON(needs.pick.outputs[inputs.system]) }}" in PICK_CALLER_TEXT
     pick = pick_workflow()
-    for system in SYSTEMS:   # each is an input and an output the pick workflow has
+    for system in System:   # each is an input and an output the pick workflow has
         assert f"      {system.value}-hosted: ubuntu-slim\n" in PICK_CALLER_TEXT
         assert f"      {system.value}-hosted:\n" in pick and f"      {system.value}:\n" in pick
 

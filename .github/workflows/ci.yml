@@ -93,6 +93,7 @@ jobs:
     with:
       # Windows: a heartbeat from 1970, but a stale limit (RUNSHED_WINDOWS_STALE_SECONDS) that keeps it fresh.
       # Linux: stale, so GitHub's runner, the one passed here. macOS: stale, but its fallback is off: it waits.
+      # Arm64 Linux: no variable at all, as in a repo no such machine serves, so the input's default.
       linux-hosted: ubuntu-24.04
       vars: '{"RUNSHED_WINDOWS_SEEN":"1000","RUNSHED_WINDOWS_STALE_SECONDS":"9999999999","RUNSHED_LINUX_SEEN":"1000","RUNSHED_MACOS_SEEN":"1000","RUNSHED_MACOS_FALLBACK":"false","RUNSHED_LINUX_FALLBACK":"true"}'
 
@@ -104,9 +105,9 @@ jobs:
     with:
       # Linux: 5 jobs wait and the limit is 2, so GitHub's runner, the one passed here. Windows: 2 wait, which is the
       # limit and not over it: the local runner. macOS: 5 wait, over its limit of 2, but its fallback is off: the
-      # local runner.
+      # local runner. Arm64 Linux: a heartbeat and no count, so the local runner, whatever x64 Linux's count says.
       linux-hosted: ubuntu-24.04
-      vars: '{"RUNSHED_LINUX_SEEN":"1000","RUNSHED_LINUX_STALE_SECONDS":"9999999999","RUNSHED_LINUX_WAITING":"5","RUNSHED_LINUX_OVERFLOW_AFTER":"2","RUNSHED_WINDOWS_SEEN":"1000","RUNSHED_WINDOWS_STALE_SECONDS":"9999999999","RUNSHED_WINDOWS_WAITING":"2","RUNSHED_WINDOWS_OVERFLOW_AFTER":"2","RUNSHED_MACOS_SEEN":"1000","RUNSHED_MACOS_STALE_SECONDS":"9999999999","RUNSHED_MACOS_WAITING":"5","RUNSHED_MACOS_OVERFLOW_AFTER":"2","RUNSHED_MACOS_FALLBACK":"false"}'
+      vars: '{"RUNSHED_LINUX_SEEN":"1000","RUNSHED_LINUX_STALE_SECONDS":"9999999999","RUNSHED_LINUX_WAITING":"5","RUNSHED_LINUX_OVERFLOW_AFTER":"2","RUNSHED_LINUX_ARM64_SEEN":"1000","RUNSHED_LINUX_ARM64_STALE_SECONDS":"9999999999","RUNSHED_WINDOWS_SEEN":"1000","RUNSHED_WINDOWS_STALE_SECONDS":"9999999999","RUNSHED_WINDOWS_WAITING":"2","RUNSHED_WINDOWS_OVERFLOW_AFTER":"2","RUNSHED_MACOS_SEEN":"1000","RUNSHED_MACOS_STALE_SECONDS":"9999999999","RUNSHED_MACOS_WAITING":"5","RUNSHED_MACOS_OVERFLOW_AFTER":"2","RUNSHED_MACOS_FALLBACK":"false"}'
 
   pick-check:
     name: Pick workflow (outputs)
@@ -115,21 +116,25 @@ jobs:
     steps:
       - env:
           LINUX: ${{ needs.pick.outputs.linux }}
+          LINUX_ARM64: ${{ needs.pick.outputs.linux-arm64 }}
           WINDOWS: ${{ needs.pick.outputs.windows }}
           MACOS: ${{ needs.pick.outputs.macos }}
         run: |
-          echo "linux=$LINUX windows=$WINDOWS macos=$MACOS"
+          echo "linux=$LINUX linux-arm64=$LINUX_ARM64 windows=$WINDOWS macos=$MACOS"
           [ "$WINDOWS" = '["self-hosted","runshed-windows"]' ]
           [ "$LINUX" = '"ubuntu-24.04"' ]
+          [ "$LINUX_ARM64" = '"ubuntu-26.04-arm"' ]
           [ "$MACOS" = '["self-hosted","runshed-macos"]' ]
       - name: Overflow
         env:
           LINUX: ${{ needs.pick-overflow.outputs.linux }}
+          LINUX_ARM64: ${{ needs.pick-overflow.outputs.linux-arm64 }}
           WINDOWS: ${{ needs.pick-overflow.outputs.windows }}
           MACOS: ${{ needs.pick-overflow.outputs.macos }}
         run: |
-          echo "linux=$LINUX windows=$WINDOWS macos=$MACOS"
+          echo "linux=$LINUX linux-arm64=$LINUX_ARM64 windows=$WINDOWS macos=$MACOS"
           [ "$LINUX" = '"ubuntu-24.04"' ]
+          [ "$LINUX_ARM64" = '["self-hosted","runshed-linux-arm64"]' ]
           [ "$WINDOWS" = '["self-hosted","runshed-windows"]' ]
           [ "$MACOS" = '["self-hosted","runshed-macos"]' ]
 

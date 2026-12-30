@@ -86,6 +86,7 @@ jobs:
     with:
       vars: ${{ toJSON(vars) }}
       linux-hosted: ubuntu-slim
+      linux-arm64-hosted: ubuntu-slim
       windows-hosted: ubuntu-slim
       macos-hosted: ubuntu-slim
   job:

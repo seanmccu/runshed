@@ -12,6 +12,8 @@
 # heartbeat RUNSHED_<SYSTEM>_WAITING: how many of the system's jobs the machine has no free VM for. With a fresh
 # heartbeat, the system's jobs go to GitHub's runner while that count is above the limit. Either variable missing or
 # not a number: no overflow. The fallback off: never.
+# <SYSTEM> is LINUX, LINUX_ARM64, WINDOWS or MACOS: arm64 Linux (linux-arm64) is a system of its own, with its own
+# variables and label, so an x64 machine and an arm64 one never answer for each other.
 #
 # When a system the repo is set up for (it has the system's heartbeat variable) falls back to GitHub's runner, which
 # costs paid minutes, or waits for a machine that's off, the pick job says so: in a comment on the pull request, one
@@ -42,6 +44,10 @@ on:
         description: "GitHub's runner for Linux jobs when no machine serves them"
         type: string
         default: ubuntu-latest
+      linux-arm64-hosted:
+        description: "GitHub's runner for arm64 Linux jobs when no machine serves them"
+        type: string
+        default: ubuntu-26.04-arm   # GitHub has no -latest label for arm64: this is ubuntu-latest's version
       windows-hosted:
         description: "GitHub's runner for Windows jobs when no machine serves them"
         type: string
@@ -54,6 +60,9 @@ on:
       linux:
         description: "runs-on for Linux jobs, as JSON: fromJSON() it"
         value: ${{ jobs.pick.outputs.linux }}
+      linux-arm64:
+        description: "runs-on for arm64 Linux jobs, as JSON: fromJSON() it"
+        value: ${{ jobs.pick.outputs.linux-arm64 }}
       windows:
         description: "runs-on for Windows jobs, as JSON: fromJSON() it"
         value: ${{ jobs.pick.outputs.windows }}
@@ -71,6 +80,7 @@ jobs:
     timeout-minutes: 2
     outputs:
       linux: ${{ steps.pick.outputs.linux }}
+      linux-arm64: ${{ steps.pick.outputs.linux-arm64 }}
       windows: ${{ steps.pick.outputs.windows }}
       macos: ${{ steps.pick.outputs.macos }}
     steps:
@@ -78,21 +88,27 @@ jobs:
       - id: pick
         env:
           LINUX_SEEN: ${{ fromJSON(inputs.vars).RUNSHED_LINUX_SEEN }}
+          LINUX_ARM64_SEEN: ${{ fromJSON(inputs.vars).RUNSHED_LINUX_ARM64_SEEN }}
           WINDOWS_SEEN: ${{ fromJSON(inputs.vars).RUNSHED_WINDOWS_SEEN }}
           MACOS_SEEN: ${{ fromJSON(inputs.vars).RUNSHED_MACOS_SEEN }}
           LINUX_FALLBACK: ${{ fromJSON(inputs.vars).RUNSHED_LINUX_FALLBACK }}
+          LINUX_ARM64_FALLBACK: ${{ fromJSON(inputs.vars).RUNSHED_LINUX_ARM64_FALLBACK }}
           WINDOWS_FALLBACK: ${{ fromJSON(inputs.vars).RUNSHED_WINDOWS_FALLBACK }}
           MACOS_FALLBACK: ${{ fromJSON(inputs.vars).RUNSHED_MACOS_FALLBACK }}
           LINUX_STALE: ${{ fromJSON(inputs.vars).RUNSHED_LINUX_STALE_SECONDS }}
+          LINUX_ARM64_STALE: ${{ fromJSON(inputs.vars).RUNSHED_LINUX_ARM64_STALE_SECONDS }}
           WINDOWS_STALE: ${{ fromJSON(inputs.vars).RUNSHED_WINDOWS_STALE_SECONDS }}
           MACOS_STALE: ${{ fromJSON(inputs.vars).RUNSHED_MACOS_STALE_SECONDS }}
           LINUX_WAITING: ${{ fromJSON(inputs.vars).RUNSHED_LINUX_WAITING }}
+          LINUX_ARM64_WAITING: ${{ fromJSON(inputs.vars).RUNSHED_LINUX_ARM64_WAITING }}
           WINDOWS_WAITING: ${{ fromJSON(inputs.vars).RUNSHED_WINDOWS_WAITING }}
           MACOS_WAITING: ${{ fromJSON(inputs.vars).RUNSHED_MACOS_WAITING }}
           LINUX_OVERFLOW: ${{ fromJSON(inputs.vars).RUNSHED_LINUX_OVERFLOW_AFTER }}
+          LINUX_ARM64_OVERFLOW: ${{ fromJSON(inputs.vars).RUNSHED_LINUX_ARM64_OVERFLOW_AFTER }}
           WINDOWS_OVERFLOW: ${{ fromJSON(inputs.vars).RUNSHED_WINDOWS_OVERFLOW_AFTER }}
           MACOS_OVERFLOW: ${{ fromJSON(inputs.vars).RUNSHED_MACOS_OVERFLOW_AFTER }}
           LINUX_HOSTED: ${{ inputs.linux-hosted }}
+          LINUX_ARM64_HOSTED: ${{ inputs.linux-arm64-hosted }}
           WINDOWS_HOSTED: ${{ inputs.windows-hosted }}
           MACOS_HOSTED: ${{ inputs.macos-hosted }}
           STALE: 180   # 3 heartbeats of 60 s, when the repo has no RUNSHED_<SYSTEM>_STALE_SECONDS
@@ -160,6 +176,8 @@ jobs:
           }
           pick linux "$LINUX_SEEN" "$LINUX_HOSTED" "$LINUX_FALLBACK" "$LINUX_STALE" "$LINUX_WAITING" \
                "$LINUX_OVERFLOW"
+          pick linux-arm64 "$LINUX_ARM64_SEEN" "$LINUX_ARM64_HOSTED" "$LINUX_ARM64_FALLBACK" "$LINUX_ARM64_STALE" \
+               "$LINUX_ARM64_WAITING" "$LINUX_ARM64_OVERFLOW"
           pick windows "$WINDOWS_SEEN" "$WINDOWS_HOSTED" "$WINDOWS_FALLBACK" "$WINDOWS_STALE" "$WINDOWS_WAITING" \
                "$WINDOWS_OVERFLOW"
           pick macos "$MACOS_SEEN" "$MACOS_HOSTED" "$MACOS_FALLBACK" "$MACOS_STALE" "$MACOS_WAITING" \
