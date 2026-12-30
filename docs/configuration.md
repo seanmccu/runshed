@@ -75,7 +75,7 @@ systems = ["macos", "linux-arm64"]
 It is a system of its own: its jobs ask for `runs-on: [self-hosted, runshed-linux-arm64]`, and its repo variables are
 `RUNSHED_LINUX_ARM64_...`. So a job for `runshed-linux`, which expects x64, never runs on a Mac, and an arm64 job never
 on an x64 computer. It has no table of its own: the `[linux]` settings hold for it, as a computer serves one kind of
-Linux.
+Linux. How to install sbx there, and the sizes that fit a Mac's memory: [setup.md](setup.md#arm64-linux-jobs-on-a-mac).
 
 ## The heartbeat's pace
 

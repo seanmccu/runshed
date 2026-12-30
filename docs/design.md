@@ -64,8 +64,7 @@ That speed comes back without reuse:
 
 Decided 2026-12-11: Windows and Linux jobs on a Windows 11 Pro PC, macOS jobs on a Mac.
 Decided 2026-12-14 (#35): a Linux computer (x64, with KVM) may serve Linux jobs too, in sbx as on Windows. Several
-computers may serve one system (#44, "Several computers serving one system" below). Linux jobs on a Mac
-(arm64 Linux, or x64 through Rosetta) are out of scope. On Linux the service is a systemd user service with
+computers may serve one system (#44, "Several computers serving one system" below). On Linux the service is a systemd user service with
 lingering, so it runs from boot without anyone signed in (unlike Windows Sandbox and Tart, sbx needs no sign-in
 session). The computer is taken to be always on: runshed doesn't watch for sleep there.
 Decided 2026-12-17 (#93): that Linux computer may be a VM with nested virtualization, where sbx starts each job's
@@ -83,13 +82,16 @@ release's: no image is published yet. Its sbx is the version the defaults pin, f
 against a sha256 the defaults also pin (`runshed pin` keeps the two in step); its Ubuntu packages come from Ubuntu's
 snapshot of the base image's date, so a build is reproducible. Each start runs `runshed setup` before `serve`, so a
 rebuilt image builds its template without a step of the user's.
-Each machine serves the systems its platform can (`[service] systems` overrides it), and a job picks its system by
-its labels, `[self-hosted, runshed-<system>]`.
+Decided 2026-12-29 (#216): a Mac with Apple silicon may serve arm64 Linux jobs too, in sbx, for someone whose only spare
+computer is a Mac ([Arm64 Linux on a Mac](#arm64-linux-on-a-mac) below).
+Each machine serves the systems its platform can, but arm64 Linux only when `[service] systems` names it (the setting
+overrides the rest too), and a job picks its system by its labels, `[self-hosted, runshed-<system>]`.
 
 | System | Isolated by | Network | The job's user |
 |---|---|---|---|
 | Windows | Windows Sandbox: a throwaway VM, gone when it stops | The internet; private addresses and the public address blocked by the sandbox's firewall | a standard user |
 | Linux | Docker Sandboxes (sbx): a microVM per job, from a template | What sbx's global policy allows, enforced by its proxy outside the VM | `sudo` |
+| arm64 Linux | sbx, as for Linux, on a Mac | As for Linux | `sudo` |
 | macOS | Tart: a clone of a base VM per job, deleted afterwards | The internet; private addresses and the public address blocked by softnet, on the Mac | `admin`, with `sudo` |
 
 ### Windows
@@ -155,6 +157,25 @@ enforced outside it, as agent sandboxes in sbx have, and doesn't touch WSL.
   pass stops Linux jobs without a check of its own. runshed keeps no Docker token and never signs in itself: the
   sign-in stays between the user and sbx.
 
+### Arm64 Linux on a Mac
+
+- **arm64 only:** sbx runs no x64 programs or images on a Mac, and Docker has no plans to add that
+  (docker/sbx-releases#510, #603). Macs with an Intel CPU, and arm64 Linux computers, stay out.
+- **A system of its own,** `linux-arm64`, with its own label and repo variables: no job that expects x64 lands on a Mac,
+  and its heartbeat and fallback never mix with an x64 computer's.
+- **Only when `[service] systems` names it:** sbx has to be installed and signed in to Docker first, and sandboxes take
+  memory that macOS VMs need. So an update changes nothing on a Mac that serves macOS jobs.
+- **The same code and template script** as on the other computers, with the arm64 builds of the pinned tools. What
+  keeps a job in is sbx's policy and each sandbox's deny rule, as there.
+- **A wait after a sleep:** for about 2.5 minutes after a Mac wakes, sbx refuses its sandboxes all traffic
+  (docker/sbx-releases#1030), and a job started then would fail. So for 4 minutes after the wake notice, the service
+  starts no arm64 Linux sandbox and leaves that system's heartbeat off. macOS jobs don't wait. A fixed time, as sbx
+  doesn't say when it's over.
+- **The service's PATH:** launchd gives an agent a PATH without Homebrew's folder, where sbx is. So `start` writes the
+  PATH it runs with into the LaunchAgent, as into the systemd unit on Linux. Tart runs by its full path either way.
+- **Memory** is the user's to divide between `[macos]` and `[linux]`: sharing it out automatically would need the
+  service to refuse one system's jobs because of the other's.
+
 ### macOS: Tart and softnet
 
 - **Tart** clones the base VM (copy on write, so instantly and without using space until the job writes), runs it
@@ -182,9 +203,9 @@ job can't be moved once it's queued, so where it runs is chosen before it's queu
 setting, off by default ([below](#off-by-default)); the rest of this section is how it works when it's on.
 
 - **The heartbeat:** while the service runs, it writes the time into a variable in each repo it serves, every
-  minute: `RUNSHED_WINDOWS_SEEN`, `RUNSHED_LINUX_SEEN` and `RUNSHED_MACOS_SEEN`. A personal account has no
-  account-wide variables, so it's one per repo. While VMs keep failing, the service backs off and the heartbeat
-  stops.
+  minute: `RUNSHED_WINDOWS_SEEN`, `RUNSHED_LINUX_SEEN`, `RUNSHED_LINUX_ARM64_SEEN` and `RUNSHED_MACOS_SEEN`. A personal
+  account has no account-wide variables, so it's one per repo. While VMs keep failing, the service backs off and the
+  heartbeat stops.
 - **The pick job:** each workflow starts with a small job on GitHub's cheapest runner, `ubuntu-slim`
   (`.github/workflows/pick.yml`, a reusable workflow other private repos call). It reads the heartbeats: under 3
   minutes old, a job goes to `[self-hosted, runshed-<system>]`; older or missing, to GitHub's runner. It costs

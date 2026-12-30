@@ -17,7 +17,8 @@ runshed gives you the free minutes and keeps the jobs off your computer itself:
 - **No Actions minutes at all.** A job waits for your computer while it's off or asleep, or for another computer
   serving the same system. Or turn on the fallback: new jobs then go to GitHub's runners meanwhile, through a small
   job on GitHub's cheapest runner (about $0.002 a run), and a comment on the pull request says so.
-- **Windows, Linux and macOS.** One Windows PC serves both Windows and Linux jobs; add a Mac for macOS.
+- **Windows, Linux and macOS.** One Windows PC serves both Windows and Linux jobs; add a Mac for macOS. A
+  Mac can also serve arm64 Linux jobs.
 - **Jobs run side by side.** One computer can run several Linux VMs at once (2 unless you change it), and a Mac up to 2
   macOS VMs (1 unless you change it). Windows Sandbox allows one at a time. For more, add computers: several can serve
   the same system, and their VMs add up.
@@ -28,6 +29,7 @@ runshed gives you the free minutes and keeps the jobs off your computer itself:
 |---|---|---|
 | Windows | a Windows 11 Pro PC | Windows Sandbox |
 | Linux | the same Windows PC, or an x64 Linux computer | a Docker Sandboxes (sbx) microVM |
+| arm64 Linux | the same Mac as macOS jobs, once you turn it on | a Docker Sandboxes (sbx) microVM |
 | macOS | a Mac with Apple silicon | a Tart clone of a base VM |
 
 **What it's not for:** public repos, where GitHub's runners are free and anyone can open a pull request (runshed skips
@@ -96,6 +98,9 @@ A Mac with Apple silicon, on macOS 26 or newer, with about 80 GB free, serves ma
 1. **Install [uv](https://docs.astral.sh/uv/getting-started/installation/), then runshed:** `uv tool install runshed`, then
    `uv tool update-shell`, and open a new terminal.
 2. **Run `runshed init`.** What it downloads and asks for: [setup.md](https://github.com/seanmccu/runshed/blob/main/docs/setup.md#macos).
+
+A Mac can serve arm64 Linux jobs too, in sbx, as a system of its own (`runshed-linux-arm64`): programs and images for x64
+don't run there. How to turn it on: [setup.md](https://github.com/seanmccu/runshed/blob/main/docs/setup.md#arm64-linux-jobs-on-a-mac).
 
 **On each computer after the first,** run `runshed init --join` instead. It uses the same App with a key of that
 computer's own: GitHub makes the key in your browser, and `init` picks up the download and asks for the App's ID.

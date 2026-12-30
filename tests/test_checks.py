@@ -178,6 +178,20 @@ def test_test_has_the_linux_vm_try_the_default_gateways_ports_that_answer(
             report, Level.WARN)
 
 
+def test_test_has_an_arm64_linux_vm_on_a_mac_try_the_gateway_too(tmp_path: Path, pem: str,
+                                                                  monkeypatch: pytest.MonkeyPatch) -> None:
+    _github.store(tmp_path, 5, pem)
+    runner = FakeRunner().on(["route", "-n", "get"], done("   route to: default\n    gateway: 172.20.0.1\n"))
+    settings = make_settings(platform="darwin", RUNSHED_SERVICE_SYSTEMS="linux-arm64")
+    app = make(tmp_path, runner, probe_http(), settings, platform="darwin", answering=gateway_answers)
+    vm = ProbedVm(False)
+    monkeypatch.setattr(app, "backends", lambda: {System.LINUX_ARM64: vm})
+    report = Report()
+    app.test(report)
+    assert vm.gateways == [["172.20.0.1:53", "172.20.0.1:445"]]
+    assert not [t for t in texts(report) if "lingering" in t]
+
+
 def test_test_looks_up_no_gateway_without_a_linux_vm(tmp_path: Path, pem: str) -> None:
     _github.store(tmp_path, 5, pem)
     settings = replace(make_settings(), windows=pinned(b"x"))

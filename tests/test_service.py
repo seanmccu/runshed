@@ -66,7 +66,7 @@ def test_task_state_start_end_remove() -> None:
 
 
 def agent(tmp_path: Path, runner: FakeRunner) -> _service.LaunchAgent:
-    service = _service.service_for("darwin", runner, tmp_path / "data", tmp_path, 501)
+    service = _service.service_for("darwin", runner, tmp_path / "data", tmp_path, 501, "/opt/homebrew/bin:/usr/bin")
     assert isinstance(service, _service.LaunchAgent)
     return service
 
@@ -96,6 +96,7 @@ def test_the_launch_agent_runs_serve_in_the_sign_in_session(tmp_path: Path) -> N
     assert data["ProgramArguments"] == ["/tools/python", "-m", "runshed", "--settings", "/my settings", "serve"]
     assert data["KeepAlive"] == {"SuccessfulExit": False} and data["LimitLoadToSessionType"] == "Aqua"
     assert data["StandardErrorPath"] == str(tmp_path / "data" / "logs" / "launchd.log")
+    assert data["EnvironmentVariables"] == {"PATH": "/opt/homebrew/bin:/usr/bin"}   # where sbx is
     assert data["StandardOutPath"] == "/dev/null"   # the log: serve writes it to its file too
     assert service.kind == "LaunchAgent"
 

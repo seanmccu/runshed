@@ -79,7 +79,8 @@ def build_parser() -> argparse.ArgumentParser:
     cmd("setup", "install what this computer needs: on Windows, the features its systems need first (Windows "
                "Sandbox for Windows jobs, the Hypervisor Platform for Linux jobs; elevated, once; then reboot); for "
                "Windows jobs, the tools; for Linux jobs, the sbx template (on a Linux computer, KVM, the kvm group "
-               "and lingering first); for macOS jobs, Tart and its base VM")
+               "and lingering first); for macOS jobs, Tart and its base VM; for arm64 Linux jobs on a Mac, once "
+               "[service] systems names linux-arm64, their sbx template")
     c = cmd("app", "create runshed's GitHub App in your browser, store one you have, or remove a stored one; one "
                    "App serves one account's repos, so an organization's repos need an App of its own (--org)")
     c.epilog = (f"The App's permissions: {_github_store.PERMISSIONS_TEXT}. Pull requests is only for cancelling a "

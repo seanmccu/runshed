@@ -59,7 +59,7 @@ def every() -> list[Found]:
 def example_workflow(name: str) -> str:
     """A workflow from examples/, with the test's labels in place of runshed's: runshed-live-<system>."""
     text = (ROOT / "examples" / name).read_text(encoding="utf-8")
-    for system in ("windows", "linux", "macos"):
+    for system in ("windows", "linux", "linux-arm64", "macos"):
         text = text.replace(f"runshed-{system}]", f"runshed-{NAME}-{system}]")
     return text.replace('"runshed-{0}"', f'"runshed-{NAME}-{{0}}"')
 

@@ -85,6 +85,9 @@ Then search them and the commands' `--help` for the old name or value before cal
 - What runs inside a VM lives in `src/runshed/payload/`. The Windows bootstrap is Windows PowerShell 5.1, ASCII,
   CRLF: Windows Sandbox has nothing else. The Linux template's `build.sh` is bash with LF; it checks each download
   against a pin passed to it, and a change to it means a new template (its hash is in the template's tag).
+- Linux jobs run in sbx on Windows, on an x64 Linux computer, and on a Mac with Apple silicon. A Mac runs arm64 ones
+  only: they are a system of their own (`System.LINUX_ARM64`), which a Mac serves only when `[service] systems` names
+  it. A job for `runshed-linux` (x64) must never land there, and a Mac that doesn't ask for it must never need sbx.
 - sbx stops a sandbox once nothing is attached to it: the Linux runner runs attached (`sbx exec`) for the whole job.
 - The macOS base VM's `build.sh` is bash with LF, run as root in a throwaway build VM; it checks the runner against
   the pin passed to it, and its hash is in the base VM's name, so a change to it means a new base VM. Each job's VM
