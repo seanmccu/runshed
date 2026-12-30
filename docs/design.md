@@ -51,8 +51,8 @@ That speed comes back without reuse:
 
 - **Pre-built images,** built by a trusted script, never by a job: the Linux template, the macOS base VM, and the
   read-only tools folder for Windows Sandbox.
-- **A warm VM** (`RUNSHED_<SYSTEM>_WARM`): the next VM is started before a job is queued, and gets its runner
-  config when one is.
+- **A warm VM** (`warm` in the system's table of `config.toml`): the next VM is started before a job is queued, and gets
+  its runner config when one is.
 - **`actions/cache`** works on self-hosted runners, and GitHub keeps a pull request's caches apart from `main`'s.
 - **No package caches from the host** (decided 2026-12-13). Measured on Python jobs: uv, Python and 20
   packages take 2 to 5 seconds of a 48 to 142 second job, and the rest is the tests. Filling a host cache safely is
@@ -102,7 +102,7 @@ overrides the rest too), and a job picks its system by its labels, `[self-hosted
 | System | Isolated by | Network | The job's user |
 |---|---|---|---|
 | Windows | Windows Sandbox: a throwaway VM, gone when it stops | The internet; private addresses and the public address blocked by the sandbox's firewall | a standard user |
-| Linux | Docker Sandboxes (sbx): a microVM per job, from a template | What sbx's global policy allows, enforced by its proxy outside the VM | `sudo` |
+| Linux | Docker Sandboxes (sbx): a microVM per job, from a template | What sbx's global policy allows, and the sites of the languages jobs set up, enforced by its proxy outside the VM | `sudo` |
 | arm64 Linux | sbx, as for Linux, on a Mac | As for Linux | `sudo` |
 | macOS | Tart: a clone of a base VM per job, deleted afterwards | The internet; private addresses and the public address blocked by softnet, on the Mac | `admin`, with `sudo` |
 
@@ -226,7 +226,7 @@ setting, off by default ([below](#off-by-default)); the rest of this section is 
 - **The heartbeat:** while the service runs, it writes the time into a variable in each repo it serves, every
   minute: `RUNSHED_WINDOWS_SEEN`, `RUNSHED_LINUX_SEEN`, `RUNSHED_LINUX_ARM64_SEEN` and `RUNSHED_MACOS_SEEN`. A personal
   account has no account-wide variables, so it's one per repo. While VMs keep failing, the service backs off and the
-  heartbeat stops.
+  heartbeat stops, as it does for a system that can't run jobs.
 - **The pick job:** each workflow starts with a small job on GitHub's cheapest runner, `ubuntu-slim`
   (`.github/workflows/pick.yml`, a reusable workflow other private repos call). It reads the heartbeats: under 3
   minutes old, a job goes to `[self-hosted, runshed-<system>]`; older or missing, to GitHub's runner. It costs
@@ -241,14 +241,14 @@ setting, off by default ([below](#off-by-default)); the rest of this section is 
   slept again. So from macOS's sleep notice to its wake notice, a pass starts no VM and cancels no run. A Mac that was
   told to sleep but keeps running with its display off, because a program asks it to, takes no jobs either until
   it's awake: its heartbeat is off too.
-- **A job already queued** for a machine that then went quiet would wait up to 24 hours, when GitHub fails it.
-  From ci-runners 0.3.0, any machine's service moves such a job: after 5 minutes, it cancels the job's run and re-runs all of
-  it, and the pick job sends it to GitHub's runner. All of it, because "re-run failed jobs" would reuse the pick
-  job's old answer. With no other machine running, the job waits for its own. A computer's service moves a run once
-  (#228): when the new attempt waits for a quiet machine too, a job most likely has runshed's plain label, which no
-  pick job sends elsewhere, and moving it again would start the whole run over every few minutes. It's left to wait,
-  and the log says why. The service forgets a moved run 10 minutes after it has finished, not at once, so two
-  computers that cancel it at the same time don't move it in turns.
+- **A job already queued** for a machine that then went quiet would wait up to 24 hours, when GitHub fails it. From
+  ci-runners 0.3.0, any machine's service moves such a job: after 5 minutes, it cancels the job's run and re-runs all of
+  it, and the pick job sends it to GitHub's runner. All of it, because "re-run failed jobs" would reuse the pick job's
+  old answer. It can be the same machine's own service, when only that system can't run jobs there. With no service
+  running, the job waits. A computer's service moves a run once (#228): when the new attempt waits for a quiet machine
+  too, a job most likely has runshed's plain label, which no pick job sends elsewhere, and moving it again would start
+  the whole run over every few minutes. It's left to wait, and the log says why. The service forgets a moved run 10
+  minutes after it has finished, not at once, so two computers that cancel it at the same time don't move it in turns.
 - **A fallback is said on the PR** (ci-runners 0.5.0), since it costs paid minutes and was only in the pick job's
   log. The pick job says it, not the service: a fallback usually means the service is off. One comment per PR,
   found again by a hidden marker and edited on later runs, including when the jobs are back. It covers only the
@@ -258,27 +258,26 @@ setting, off by default ([below](#off-by-default)); the rest of this section is 
   working. The write token is safe there because the pick job runs only runshed's script, never the PR's code.
   The comment is tested with a fake `gh` (`tests/test_pick.py`), not on this repo's own PRs: CI's call to the
   pick job gets no write token, since a comment there would read as news about runners this repo doesn't use.
-- **The heartbeat's pace** (runshed#22): `[service] heartbeat_seconds`, 60 by default. Every heartbeat is a write
-  the App's rate limit counts (polling isn't: it's cached with ETags, and GitHub doesn't count a 304), so the pace
-  sets how many repos fit: about 25 at 60 seconds. The stale limit (3 heartbeats) and the rescue's wait (5) follow
-  from it instead of being settings of their own, so they can't disagree. Each machine writes its stale limit to the
-  repos it serves as `RUNSHED_<SYSTEM>_STALE_SECONDS`, per system like the fallback, and only when it isn't the
-  default; the pick job reads it there, and takes 180 seconds for a repo without one. A machine moving a
-  stranded job uses the stale limit of the job's system from the repo, since the other machine may beat at another
+- **The heartbeat's pace** (runshed#22): `[service] heartbeat_seconds`, 60 by default. Every heartbeat is a write the
+  App's rate limit counts (polling isn't: it's cached with ETags, and GitHub doesn't count a 304), so the pace sets how
+  many repos fit: at 60 seconds, about 40 with two systems, or 25 with three. The stale limit (3 heartbeats) and the
+  rescue's wait (5) follow from it instead of being settings of their own, so they can't disagree. Each machine writes
+  its stale limit to the repos it serves as `RUNSHED_<SYSTEM>_STALE_SECONDS`, per system like the fallback, and only
+  when it isn't the default; the pick job reads it there, and takes 180 seconds for a repo without one. A machine moving
+  a stranded job uses the stale limit of the job's system from the repo, since the other machine may beat at another
   pace. The default stays 60: at a few repos it takes a small share of the limit, and it notices a crash within 3
   minutes. `runshed test` warns past half the limit.
 - **Turning the fallback off** (runshed#21): `[<system>] fallback = false` makes a system's jobs wait for its machine
-  instead, for someone who would rather wait than pay, or whose jobs only work on their own machines. It was a
-  setting with the default on, until #132 turned it off. The service writes the setting to each repo it serves as `RUNSHED_<SYSTEM>_FALLBACK` (only when
-  it's off; the variable is deleted otherwise), once per repo while it runs, so the pick job reads it through the
-  same `toJSON(vars)` and callers' workflows don't change. An organization can set it once as an organization
-  variable instead. Per system, because each `config.toml` belongs to one machine, so machines serving different
-  systems don't overwrite each other's setting; machines serving the same system need the same one. The pick job
-  applies it only to a system the repo has a heartbeat for: one no machine has served still goes to GitHub, or its
-  jobs would wait forever. The
-  rescue above skips a system whose variable is false, since a re-run would only wait again. A repo that leaves
-  the served list gets the variable deleted along with its heartbeat set to 0, so it never waits for a machine
-  that no longer serves it. The PR comment says the jobs are waiting, and when they're back.
+  instead, for someone who would rather wait than pay, or whose jobs only work on their own machines. It was a setting
+  with the default on, until #132 turned it off. The service writes the setting to each repo it serves as
+  `RUNSHED_<SYSTEM>_FALLBACK` (only when it's off; the variable is deleted otherwise), once per repo while it runs, so
+  the pick job reads it through the same `toJSON(vars)` and callers' workflows don't change. Per system, because each
+  `config.toml` belongs to one machine, so machines serving different systems don't overwrite each other's setting;
+  machines serving the same system need the same one. The pick job applies it only to a system the repo has a heartbeat
+  for: one no machine has served still goes to GitHub, or its jobs would wait forever. The rescue above skips a system
+  whose variable is false, since a re-run would only wait again. A repo that leaves the served list gets the variable
+  deleted along with its heartbeat set to 0, so it never waits for a machine that no longer serves it. The PR comment
+  says the jobs are waiting, and when they're back.
 
 ### Off by default
 
@@ -523,12 +522,12 @@ so a new runner leaves 49 days to update. Nothing updated the pins but someone r
     Renovate's service runs a repo every four hours, but only once a day until one of its update PRs is merged, at any
     hour. A daily run can miss four hours every week, and then no PR ever opens.
 - **The sha256s are `pin`'s:** Renovate changes a tool's version, but has no documented way to fetch the sha256 of one
-  file in a release (the runner has four). So the tools the VMs get come in one PR labelled `needs-pin`; on its
-  branch, `runshed pin --checksums` writes the sha256 GitHub publishes for each pinned version. rustup has git tags,
-  not GitHub releases: Renovate follows its tags, and `pin` takes its sha256 from the file Rust publishes beside
-  `rustup-init`. Node.js has no files on GitHub: both read nodejs.org's list of releases, and `pin` takes the sha256
-  from the release's `SHASUMS256.txt`. CI checks each sha256 against its version, so the PR can't pass without it.
-  gitleaks and actionlint run only in CI, which checks their sha256s as it downloads them: those are set by hand.
+  file in a release (the runner has four). So the tools the VMs get come in one PR labelled `needs-pin`; on its branch,
+  `runshed pin --checksums` writes the sha256 GitHub publishes for each pinned version. rustup has git tags, not GitHub
+  releases: Renovate follows its tags, and `pin` takes its sha256 from the file Rust publishes beside `rustup-init`.
+  Node.js has no files on GitHub: both read nodejs.org's list of releases, and `pin` takes the sha256 from the release's
+  `SHASUMS256.txt`. CI checks each of these sha256s against its version, so the PR can't pass without it. gitleaks and
+  actionlint run only in CI, which checks their sha256s as it downloads them: those are set by hand.
 - **Images:** sbx's daily builds have dated tags, so Renovate follows the tag (in the comment above the image) and the
   14 days hold. Its PR stays open and moves to a newer build on Mondays (`groupName`, `updateNotScheduled`). The date
   is the major version, and each major version had a branch of its own, so four PRs were closed four to six hours
@@ -552,10 +551,10 @@ so a new runner leaves 49 days to update. Nothing updated the pins but someone r
 
 ## Repos, not organization-level runners
 
-Answered 2026-12-12. Runners register on a repository, an organization or an enterprise; a personal account has no
-level that covers all its repos. With single-use runners nothing stays registered, so that doesn't mean setting up
-each repo by hand: the service watches a list of repos (`[github] repos`) for queued jobs and asks each repo's
-just-in-time endpoint for a runner. Adding a repo is a line in that list and installing the App on it.
+Answered 2026-12-12. Runners register on a repository, an organization or an enterprise; a personal account has no level
+that covers all its repos. With single-use runners nothing stays registered, so that doesn't mean setting up each repo
+by hand: the service watches the private repos its App is installed on for queued jobs and asks each repo's just-in-time
+endpoint for a runner. Adding a repo is installing the App on it; `[github] repos` can narrow the list.
 
 - **The GitHub App** has Administration (write) for runners, Actions (write) for queued jobs, cancelling, re-running
   and starting the probe, Variables (write) for the heartbeat, and Pull requests (read) to see whether a queued

@@ -71,6 +71,13 @@ GitHub's runners with the fallback on, until you sign in again. On a headless ma
 Linux job while there is one. Scope it to its sandbox (`sbx secret set --sandbox <name>`) or remove it, then run
 `runshed setup` again.
 
+**"runshed can't read sbx's list of secrets for every sandbox".** runshed checks that list before it runs Linux jobs, and
+sbx answered in a form it doesn't know, so Linux jobs wait. Compare `sbx version` with the version the message names, the
+one runshed is tested with. If yours is another, install that one, or update runshed if yours is newer. If they are the
+same, open an issue.
+
+**"sbx secret ls failed".** The same check, when sbx's command failed: run `sbx secret ls --global` to see why.
+
 **"sbx ... is installed; runshed is tested with ...".** It may work. To be sure, install the version runshed names.
 
 **"there is no KVM (/dev/kvm)".** Turn on virtualization (Intel VT-x or AMD-V) in the computer's firmware settings, or
@@ -175,17 +182,17 @@ runners".** In the organization's settings, under Actions, Runners, allow them f
 Actions settings, allow `seanmccu/runshed/.github/workflows/pick.yml@*`.
 
 **"no job runs on runshed's runners".** Every job runs on GitHub's runners, or on other self-hosted runners.
-`runshed repo add <owner/name>` prints what to change ([workflows.md](workflows.md)).
+`runshed repo add <owner/name>` prints what to change for those on GitHub's ([workflows.md](workflows.md)).
 
 **"... always waits for a self-hosted runner that isn't runshed's".** A job's `runs-on` names a self-hosted runner
-that no runshed machine serves. Give it runshed's label, or take its `runs-on` from the pick job: `runshed repo add`
-prints which.
+that no runshed machine serves. To run it here, change it by hand, since `runshed repo add` leaves such a job out: give
+it runshed's label, or with the fallback on, take its `runs-on` from [the pick job](workflows.md#the-pick-job).
 
 **"... always waits for runshed's runners ..., though [...] fallback is on".** The job has a plain `runs-on`, so it
-waits while its machine is off instead of going to GitHub's runners. After 5 minutes, another machine's service may
-cancel its run and run all of it again, once, which doesn't help: the job waits for the same machine again, and that
-service's log says so. Take its `runs-on` from the pick job if it should fall back (`runshed repo add <owner/name>`
-prints what to change), or turn that system's `fallback` off.
+waits while its machine is off instead of going to GitHub's runners. After 5 minutes, any service that runs and serves
+the repo may cancel its run and run all of it again, once, which doesn't help: the job waits for the same machine again,
+and that service's log says so. Take its `runs-on` from the pick job if it should fall back
+(`runshed repo add <owner/name>` prints what to change), or turn that system's `fallback` off.
 
 **"... is ..., but this computer's ... makes it ...".** Two computers serving the same system have a different
 `fallback`, `overflow_after` or `heartbeat_seconds`, or one hasn't restarted since a change. Give them the same values and run
@@ -312,4 +319,4 @@ system. Run the test again.
 
 [Open an issue](https://github.com/seanmccu/runshed/issues) with what the command printed and its log, whose first line
 has runshed's version. Neither has a key in it, but they show your computer's name, your repos' names and your public
-address: take those out.
+address, and the last lines a failed program printed: take out what is yours.

@@ -6,10 +6,10 @@ browser, a VM, a container, several computers, and updating.
 
 ## What `setup` does
 
-`init` runs `setup`, `app`, `start` and `test`; you can run them one at a time instead ([cli.md](cli.md)). A system
-it can't set up yet (sbx not signed in, say) is reported, and the others are served: its jobs wait (or go to
-GitHub's runners, with the fallback on) until you fix it and run `init` again. Every download is checked against its pinned sha256. `setup` only changes
-what is missing, so you can run it again at any time.
+`init` runs `setup`, `app`, `start` and `test`; you can run them one at a time instead ([cli.md](cli.md)). `init`
+reports a system it can't set up yet (sbx not signed in, say) and serves the others: that system's jobs wait (or go to
+GitHub's runners, with the fallback on) until you fix it and run `init` again. `setup` alone stops there. Every download
+is checked against its pinned sha256. `setup` only changes what is missing, so you can run it again at any time.
 
 ### Windows
 
@@ -211,8 +211,7 @@ key to delete there. In a container: `docker compose stop`, `docker compose run 
 then `docker compose up -d`.
 
 The service serves each account's repos through that account's App. Each App has its own limit of calls an hour, so
-the heartbeat counts against each separately. An organization can set `RUNSHED_<SYSTEM>_FALLBACK` once as an
-organization variable instead of each repo's.
+the heartbeat counts against each separately.
 
 ## A headless machine
 
@@ -344,7 +343,9 @@ if your user isn't in the `docker` group:
 `docker compose logs -f` shows the service's log, and `docker compose exec runshed runshed status` its state. Runner
 names carry the container's host name, `runshed` unless `.env` sets `RUNSHED_HOSTNAME`. A setting goes in the
 volume's `config.toml` (`docker compose exec runshed sh -c 'cat >> ~/.runshed/config.toml'`), or in the Compose
-file as a `RUNSHED_<TABLE>_<KEY>` variable under `environment:`.
+file as a `RUNSHED_<TABLE>_<KEY>` variable under `environment:`. To apply a change, run `docker compose restart`, or
+`docker compose up -d` after one to the Compose file: `runshed restart` doesn't work in a container. Either way
+`runshed setup` runs again first, and a job that runs meanwhile fails.
 
 **Updating:** check out the new release, then `docker compose build` and `docker compose up -d`. The old container
 gets three minutes to delete its VMs, and the new one builds a new template if the pins changed.
