@@ -182,8 +182,10 @@ that no runshed machine serves. Give it runshed's label, or take its `runs-on` f
 prints which.
 
 **"... always waits for runshed's runners ..., though [...] fallback is on".** The job has a plain `runs-on`, so it
-waits while its machine is off instead of going to GitHub's runners. Take its `runs-on` from the pick job if it should
-fall back, or turn that system's `fallback` off.
+waits while its machine is off instead of going to GitHub's runners. After 5 minutes, another machine's service may
+cancel its run and run all of it again, once, which doesn't help: the job waits for the same machine again, and that
+service's log says so. Take its `runs-on` from the pick job if it should fall back (`runshed repo add <owner/name>`
+prints what to change), or turn that system's `fallback` off.
 
 **"... is ..., but this computer's ... makes it ...".** Two computers serving the same system have a different
 `fallback`, `overflow_after` or `heartbeat_seconds`, or one hasn't restarted since a change. Give them the same values and run

@@ -53,6 +53,136 @@ def test_a_cancelled_run_that_never_finishes_is_left_with_an_error() -> None:
     assert ("rerun", "me/one", 70) not in h.github.calls and h.said("re-run it by hand")
 
 
+def test_a_run_that_cant_be_cancelled_keeps_no_other_from_being_moved() -> None:
+    h = Harness()
+    h.github.jobs["me/one"] = [stranded(n=1), stranded(n=2)]
+    cancel, refuses = h.github.cancel_run, [True]
+
+    def refused(repo: str, run_id: int) -> None:
+        if run_id == 10 and refuses[0]:
+            raise GitHubError("HTTP 500")
+        cancel(repo, run_id)
+
+    h.github.cancel_run = refused  # type: ignore[method-assign]
+    h.fleet.tick()
+    h.fleet.tick()
+    assert ("cancel", "me/one", 20) in h.github.calls and ("cancel", "me/one", 10) not in h.github.calls
+    assert [t for level, t in h.logs if level == "ERROR"] == [
+        "me/one: cancelling run 10, to run it again: HTTP 500"]   # once
+    refuses[0] = False
+    h.fleet.tick()
+    assert ("cancel", "me/one", 10) in h.github.calls
+
+
+def test_a_run_that_cant_be_read_keeps_no_other_from_being_moved() -> None:
+    h = Harness()
+    h.github.jobs["me/one"] = [stranded(n=1), stranded(n=2)]
+    state = h.github.run_state
+
+    def unread(repo: str, run_id: int, *, missing_ok: bool = False) -> tuple[str, int]:
+        if run_id == 10:
+            raise GitHubError("HTTP 502")
+        return state(repo, run_id, missing_ok=missing_ok)
+
+    h.github.run_state = unread  # type: ignore[method-assign]
+    h.fleet.tick()
+    assert ("cancel", "me/one", 20) in h.github.calls and ("cancel", "me/one", 10) not in h.github.calls
+    h.github.run_state = state  # type: ignore[method-assign]
+    h.fleet.tick()
+    assert ("cancel", "me/one", 10) in h.github.calls
+
+
+def move(h: Harness) -> None:
+    """The Mac is off, and run 70 has a job with its plain label: the run is cancelled and run again, if it's moved,
+    and the new attempt's job is queued for the Mac again."""
+    h.github.jobs["me/one"] = [replace(stranded(), queued_at=h.now[0])]
+    h.now[0] += 400
+    before = len(h.github.calls)
+    h.fleet.tick()
+    if len(h.github.calls) > before:   # cancelled: it finishes, and is run again
+        h.github.jobs["me/one"] = []
+        h.github.statuses[70] = "completed"
+        h.fleet.tick()
+        h.github.jobs["me/one"] = [replace(stranded(), queued_at=h.now[0])]
+
+
+def test_a_run_whose_job_always_asks_for_the_quiet_machine_is_moved_once_at_most() -> None:
+    h = Harness()
+    h.github.seen = {("me/one", "RUNSHED_MACOS_SEEN"): "9000"}
+    for _ in range(4):
+        move(h)
+    assert h.github.calls == [("cancel", "me/one", 70), ("rerun", "me/one", 70)]
+
+
+def test_the_log_says_once_why_a_moved_run_is_left_and_what_helps() -> None:
+    h = Harness()
+    move(h)
+    assert not h.said("left to wait")   # its new attempt has only just been queued
+    move(h)
+    move(h)
+    assert [t for _, t in h.logs if "left to wait" in t] == [
+        "me/one: run 70 was run again once, and a job of it waits for a machine that went quiet again: left to wait. "
+        "A job goes to GitHub's runners only when its runs-on comes from the pick job: runshed repo add me/one "
+        "prints what to change"]
+
+
+def test_a_moved_run_is_forgotten_ten_minutes_after_it_finished() -> None:
+    h = Harness()
+    move(h)
+    for _ in range(3):   # its job still waits, for longer than that
+        h.now[0] += 601
+        h.fleet.tick()
+    assert ("me/one", 70) in h.fleet.canceller._moved
+    h.github.statuses[70] = "completed"
+    h.github.jobs["me/one"] = []
+    h.now[0] += 600
+    h.fleet.tick()
+    assert ("me/one", 70) in h.fleet.canceller._moved   # another computer may be about to run it again
+    h.now[0] += 1
+    h.fleet.tick()
+    assert h.fleet.canceller._moved == {}
+
+
+def test_a_moved_run_that_is_gone_or_cant_be_read_for_a_day_is_forgotten() -> None:
+    h = Harness()
+    move(h)
+    h.github.jobs["me/one"] = []
+    h.github.fail_state = True
+    for _ in range(2):
+        h.now[0] += 12 * 3600
+        h.fleet.tick()
+    assert ("me/one", 70) in h.fleet.canceller._moved
+    assert [t for level, t in h.logs if level == "ERROR"] == ["me/one: checking moved run 70: down"]   # once
+    h.now[0] += 1
+    h.fleet.tick()
+    assert h.fleet.canceller._moved == {}
+    h.github.fail_state = False
+    h.github.statuses[70] = "completed"
+    move(h)
+    assert ("me/one", 70) in h.fleet.canceller._moved
+    h.github.statuses[70] = ""   # deleted: GitHub answers 404
+    h.github.jobs["me/one"] = []
+    h.fleet.tick()
+    assert h.fleet.canceller._moved == {}
+
+
+def test_two_computers_dont_move_a_run_in_turns_without_end() -> None:
+    first, second = two_computers()
+    move(first)   # done before the second computer looked, so it knows nothing of it
+    for _ in range(4):
+        first.now[0] += 400
+        for one, other in ((second, first), (first, second)):
+            before = len(first.github.calls)
+            one.fleet.tick()
+            if len(first.github.calls) > before:   # cancelled: the other one sees it finished before it runs again
+                first.github.jobs["me/one"] = []
+                first.github.statuses[70] = "completed"
+                other.fleet.tick()
+                one.fleet.tick()
+                first.github.jobs["me/one"] = [replace(stranded(), queued_at=first.now[0])]
+    assert first.github.calls == [("cancel", "me/one", 70), ("rerun", "me/one", 70)] * 2   # once by each
+
+
 def test_a_dropped_run_is_cancelled_and_logged_once_and_gets_no_vm() -> None:
     h = Harness()
     h.github.jobs["me/one"] = [job(n=7), job(n=8)]   # runs 7 and 8, a job each
