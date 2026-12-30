@@ -5,6 +5,22 @@
 - Features
   - A Mac with Apple silicon can run arm64 Linux jobs too, once `[service] systems` names `linux-arm64` ([#225](https://github.com/seanmccu/runshed/pull/225))
   - `[macos] image` in your `config.toml` sets the image macOS jobs run in, such as one with Xcode ([#226](https://github.com/seanmccu/runshed/pull/226))
+- Bugfixes
+  - A broken answer from GitHub no longer stops other repos' jobs, or takes a VM's place until a restart ([#233](https://github.com/seanmccu/runshed/pull/233))
+  - A VM that couldn't be deleted is tried again every 10 minutes and at the next start ([#236](https://github.com/seanmccu/runshed/pull/236))
+  - A Linux or macOS VM that was starting when the service died is deleted at the next start ([#236](https://github.com/seanmccu/runshed/pull/236))
+  - A queued job past the first 100 of its run gets a runner ([#234](https://github.com/seanmccu/runshed/pull/234))
+  - A run that starts while the service looks for jobs no longer gets two VMs for one job ([#234](https://github.com/seanmccu/runshed/pull/234))
+  - After the App is uninstalled and installed again, jobs run without a restart ([#234](https://github.com/seanmccu/runshed/pull/234))
+  - With the fallback on, a job without the pick job has its run moved once, not every few minutes ([#230](https://github.com/seanmccu/runshed/pull/230))
+  - A run that GitHub won't cancel no longer keeps a repo's other jobs waiting for a quiet machine ([#230](https://github.com/seanmccu/runshed/pull/230))
+  - Linux jobs wait when sbx's list of secrets can't be read, and `runshed status` says why ([#231](https://github.com/seanmccu/runshed/pull/231))
+  - `repo add` leaves a job that needs another CPU on GitHub's runners, such as `windows-11-arm` ([#232](https://github.com/seanmccu/runshed/pull/232))
+  - `repo add` prints the pick job for jobs with runshed's own label once the fallback is on ([#232](https://github.com/seanmccu/runshed/pull/232))
+  - `repo add` and `repo check` read more ways to write a workflow, such as a list that isn't indented ([#232](https://github.com/seanmccu/runshed/pull/232))
+  - A `config.toml` saved by Windows PowerShell is read, and one that isn't UTF-8 gets a clear error ([#235](https://github.com/seanmccu/runshed/pull/235))
+  - `runshed app` no longer hangs when the browser opens a connection it doesn't use ([#235](https://github.com/seanmccu/runshed/pull/235))
+  - A relative `RUNSHED_HOME` gives the service the same home folder as the command ([#235](https://github.com/seanmccu/runshed/pull/235))
 
 ## 0.6.1 - 2026-12-29
 
