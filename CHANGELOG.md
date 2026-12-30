@@ -18,6 +18,8 @@
   - `repo add` leaves a job that needs another CPU on GitHub's runners, such as `windows-11-arm` ([#232](https://github.com/seanmccu/runshed/pull/232))
   - `repo add` prints the pick job for jobs with runshed's own label once the fallback is on ([#232](https://github.com/seanmccu/runshed/pull/232))
   - `repo add` and `repo check` read more ways to write a workflow, such as a list that isn't indented ([#232](https://github.com/seanmccu/runshed/pull/232))
+  - A Mac that falls asleep while the service looks for jobs gets no new job and no fresh heartbeat ([#238](https://github.com/seanmccu/runshed/pull/238))
+  - The service goes on when the computer's clock is set back, not only once it has caught up ([#238](https://github.com/seanmccu/runshed/pull/238))
   - A `config.toml` saved by Windows PowerShell is read, and one that isn't UTF-8 gets a clear error ([#235](https://github.com/seanmccu/runshed/pull/235))
   - `runshed app` no longer hangs when the browser opens a connection it doesn't use ([#235](https://github.com/seanmccu/runshed/pull/235))
   - A relative `RUNSHED_HOME` gives the service the same home folder as the command ([#235](https://github.com/seanmccu/runshed/pull/235))
