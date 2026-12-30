@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from runshed._workflows import PICK_JOB, Job, Runs, changes, clone_of, jobs, read, route
 
 PICK = "seanmccu/runshed/.github/workflows/pick.yml@0123456789abcdef0123456789abcdef01234567"
@@ -260,3 +262,30 @@ def test_changes_mix_plain_and_picked_jobs_by_system() -> None:
     assert "  lin:   # now runs-on: ubuntu-24.04\n    needs: pick\n" \
            "    runs-on: ${{ fromJSON(needs.pick.outputs.linux) }}\n" in printed
     assert printed.count("Add the pick job") == 1
+
+
+@pytest.mark.parametrize("quote", ['"', "'"])
+def test_a_quoted_uses_is_the_pick_job_all_the_same(quote: str) -> None:
+    text = (f"jobs:\n  pick:\n    uses: {quote}{PICK}{quote}  # pinned\n  a:\n    needs: pick\n"
+            "    runs-on: ${{ fromJSON(needs.pick.outputs.linux) }}\n")
+    found = jobs("ci.yml", text)
+    assert [j.runs for j in found] == [Runs.PICK, Runs.PICKED]
+    assert found[0].uses == PICK   # repo add prints it for another workflow
+
+
+def test_a_comment_after_jobs_hides_no_job() -> None:
+    assert list(where("jobs:  # what CI runs\n  a:\n    runs-on: ubuntu-latest\n")) == ["a"]
+
+
+def test_a_list_at_its_keys_own_indentation_is_read() -> None:
+    text = ("jobs:\n  a:\n    needs:\n    - build\n    - lint  # last\n    runs-on:\n    - self-hosted\n"
+            "    - runshed-linux\n    steps:\n    - uses: actions/checkout@v6\n    - run: ls\n"
+            "  b:\n    runs-on: ubuntu-latest\n")
+    found = jobs("ci.yml", text)
+    assert [(j.name, j.runs, j.needs) for j in found] == [
+        ("a", Runs.RUNSHED, ("build", "lint")), ("b", Runs.GITHUB, ())]
+
+
+def test_repo_add_keeps_a_need_written_at_its_keys_own_indentation() -> None:
+    text = "jobs:\n  a:\n    needs:\n    - build\n    runs-on: ubuntu-latest\n"
+    assert "needs: [build, pick]" in changes(jobs("ci.yml", text), "u", ON, ALL)

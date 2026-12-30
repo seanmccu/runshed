@@ -75,14 +75,15 @@ def _lines(text: str) -> list[tuple[int, str]]:
 
 def _blocks(lines: list[tuple[int, str]], start: int, indent: int) -> list[tuple[str, str, list[tuple[int, str]]]]:
     """The keys at indent from lines[start] on, until a line less indented: each key, its value on the same line,
-    and the lines under it."""
+    and the lines under it. A list's entries may be at the key's own indentation."""
     found: list[tuple[str, str, list[tuple[int, str]]]] = []
     i = start
     while i < len(lines) and lines[i][0] >= indent:
         depth, line = lines[i]
         if depth == indent and (m := _KEY.match(line)):
             j = i + 1
-            while j < len(lines) and lines[j][0] > indent:
+            while j < len(lines) and (lines[j][0] > indent or
+                                      (lines[j][0] == indent and re.match(r"\s*-(\s|$)", lines[j][1]))):
                 j += 1
             found.append((m.group(2), _strip(m.group(3)), lines[i + 1:j]))
             i = j
@@ -101,12 +102,14 @@ def _needs(value: str, under: list[tuple[int, str]]) -> tuple[str, ...]:
 def jobs(workflow: str, text: str) -> list[Job]:
     """The jobs of one workflow file, and where each runs."""
     lines = _lines(text)
-    top = next((i for i, (depth, line) in enumerate(lines) if depth == 0 and re.match(r"^jobs:\s*$", line)), None)
+    top = next((i for i, (depth, line) in enumerate(lines) if depth == 0 and re.match(r"^jobs:(\s+#.*)?$", line)), None)
     if top is None or top + 1 >= len(lines) or lines[top + 1][0] == 0:
         return []
     raw = []
     for name, _value, body in _blocks(lines, top + 1, lines[top + 1][0]):
         keys = {key: (value, under) for key, value, under in _blocks(body, 0, body[0][0])} if body else {}
+        if "uses" in keys:
+            keys["uses"] = (keys["uses"][0].strip("'\""), keys["uses"][1])
         raw.append((name, keys, " ".join(line.strip() for _, line in body)))
     picks = [name for name, keys, _ in raw if PICK_USES.match(keys.get("uses", ("", []))[0])]
     found = []
