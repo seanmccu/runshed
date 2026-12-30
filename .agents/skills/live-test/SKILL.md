@@ -33,6 +33,8 @@ that the installed service kept running and that nothing of its changed.
 - **On a Mac:** the maintainer signed in to its desktop, about 80 GB free for the first run, and two `sudo` commands from
   them for the test's own softnet: the first run stops and prints them. Never ask for their password. What else differs
   there is in [docs/testing.md](../../../docs/testing.md#the-live-test).
+- **For arm64 Linux on a Mac:** sbx, installed, signed in and with its policy set, and on the `PATH` of the run. Never
+  sign in or set the policy yourself: ask the maintainer. A run without `--system linux-arm64` doesn't need sbx.
 - **Time:** a whole run takes about 35 minutes on a computer that serves Windows and Linux, and about 40 on a
   Mac. Most scenarios take a minute or two.
 
@@ -41,6 +43,7 @@ that the installed service kept running and that nothing of its changed.
 ```
 uv run python tests/live run                                   every scenario, on each system this computer serves
 uv run python tests/live run --only stopped --system linux     one scenario (--only repeats), on one system
+uv run python tests/live run --system linux-arm64              on a Mac, arm64 Linux: only when it's named
 uv run python tests/live run --keep                            keep each scenario's folder, also when it passed
 uv run python tests/live run --runshed 0.5.0                   another runshed: a release, a git ref or a wheel
 uv run python tests/live run --paid                            also the scenarios that spend paid Actions minutes
@@ -54,10 +57,11 @@ When to run what:
 - **`--paid`** adds the scenarios that send a job to GitHub's runners, which costs Actions minutes: `list` marks them
   `paid`. Run it for a change to the fallback, the pick job or overflow, and before a release.
 
-- **`--sleep`** adds `sleep`, which puts a Mac to sleep for 4 minutes and needs the maintainer, for `sudo`. Never run it
-  yourself: give the maintainer the command, `uv run python tests/live run --only sleep --sleep`, for a change to
-  `_power.py` or to what the service does around a sleep. It's started from a terminal on the Mac's desktop, over a
-  remote desktop if it has no screen, with every SSH session to the Mac closed, yours too: one keeps it from sleeping.
+- **`--sleep`** adds `sleep`, which puts a Mac to sleep for 4 minutes (9 with arm64 Linux) and needs the maintainer,
+  for `sudo`. Never run it yourself: give the maintainer the command, `uv run python tests/live run --only sleep
+  --sleep`, for a change to `_power.py` or to what the service does around a sleep. For arm64 Linux's wait after a
+  wake, add `--system macos --system linux-arm64`. It's started from a terminal on the Mac's desktop, over a remote
+  desktop if it has no screen, with every SSH session to the Mac closed, yours too: one keeps it from sleeping.
 
 While a run uses the checkout, don't run `uv sync` or `uv run` in it: they can reinstall the package each machine's
 `serve` runs from. Use `.venv`'s Python, or a second worktree.

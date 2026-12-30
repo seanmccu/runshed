@@ -15,7 +15,7 @@ import time
 from collections.abc import Sequence
 
 from install import install, last_release, source
-from machines import Machine, Results, Runshed, Skip, World, macos_pins
+from machines import ARM64_LINUX, ARM64_LINUX_NEEDS, Machine, Results, Runshed, Skip, World, macos_pins
 
 from scenarios import NAMES, Scenario
 
@@ -51,6 +51,11 @@ def skip(runshed: Runshed) -> str | None:
 def run(world: World, systems: Sequence[str], results: Results) -> None:
     last = start()
     old = install(last, world.folder)
+    if ARM64_LINUX in systems and (why := old.lacks(ARM64_LINUX_NEEDS)):
+        why = f"{ARM64_LINUX} {why}, which the machine starts on"
+        if not (systems := [system for system in systems if system != ARM64_LINUX]):
+            raise Skip(why)
+        print(f"     not on {why}", flush=True)
     if "macos" in systems and macos_pins(old) != macos_pins(world.runshed):
         raise Skip(f"{last} pins another Tart, softnet or macOS image, which the machines share")
     pc = world.machine("pc1", systems)

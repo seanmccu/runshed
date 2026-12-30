@@ -56,6 +56,12 @@ def every() -> list[Found]:
     return sorted(found, key=lambda each: each.name)
 
 
+def one_system(systems: Sequence[str]) -> str:
+    """The system for a scenario that needs only one: Linux where the run has it, x64 or arm64, whose VMs start the
+    fastest."""
+    return next((system for system in systems if system in ("linux", "linux-arm64")), systems[0])
+
+
 def example_workflow(name: str) -> str:
     """A workflow from examples/, with the test's labels in place of runshed's: runshed-live-<system>."""
     text = (ROOT / "examples" / name).read_text(encoding="utf-8")
