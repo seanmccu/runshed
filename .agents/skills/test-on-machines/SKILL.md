@@ -14,12 +14,12 @@ top of the repo.
 | The change | Where | Test |
 |---|---|---|
 | `_windows.py`, `_tools.py`, `payload/windows/`, a Windows tool's pin | Windows PC | the live test's `fresh-vm` and `probe`, and `runshed test` |
-| `_linux.py`, `payload/linux/`, the Linux image, shellcheck, rustup or sbx | Windows PC, and a Linux computer when the change touches running on a Linux host (KVM, lingering, systemd) | the live test's `fresh-vm` and `probe`, and `runshed test` |
+| `_linux.py`, `payload/linux/`, the Linux image, shellcheck, rustup or sbx | Windows PC, and a Linux computer when the change touches running on a Linux host (KVM, lingering, systemd). A Mac too, for arm64 Linux, when the change isn't the same for both CPUs (`payload/linux/build.sh`, an arm64 pin) or is about sbx on a Mac: the live test needs `--system linux-arm64` there | the live test's `fresh-vm` and `probe`, and `runshed test` |
 | `_macos.py`, `payload/macos/`, the macOS image, Tart or softnet | Mac | the live test's `fresh-vm` and `probe`, and `runshed test` |
 | The Actions runner's pin, `_runner.py`, `_public.py`, `_listener.py`, `_checks.py`, a VM setting in the defaults | Each system that uses it | the live test's `fresh-vm` and `probe`, and `runshed test` |
 | What languages jobs can set up: `[service] languages`, a `[languages.<name>]` table's sites | Each system it affects | the live test's `languages` |
 | How jobs run: `_fleet.py`, `_cancel.py`, `_github.py`, `_app.py`'s `serve`, or how a payload starts the runner | Each system it affects, or one when the code is the same for all | the live test's scenarios that cover it |
-| The installed service itself: `_service.py`, `start`, `stop`, `restart`, `_power.py` | Each system it affects | As the installed service (below). For `_power.py`, the live test's `sleep`, which the maintainer runs on the Mac |
+| The installed service itself: `_service.py`, `start`, `stop`, `restart`, `_power.py` | Each system it affects | As the installed service (below). For `_power.py`, and for the wait after a wake in `_fleet.py`, the live test's `sleep`, which the maintainer runs on the Mac |
 | Docs, tests, CI, the pick workflow | None: CI is the test | |
 
 When a change matches several rows, do each test they name. A new feature, or a change to how the service or a VM
