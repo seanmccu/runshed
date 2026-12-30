@@ -55,7 +55,7 @@ _JIT = re.compile(r"[A-Za-z0-9+/=]+")
 NO_POLICY = ("sbx's global network policy isn't set up: run sbx policy init balanced (what Linux jobs may reach: "
              "GitHub, package registries; runshed never sets sbx's rules)")
 NOT_SIGNED_IN = "sbx isn't signed in to Docker: run sbx login (its sign-in can end)"
-X64 = ("x86_64", "amd64")   # the runner's pin is the x64 build
+X64 = ("x86_64", "amd64")   # a Linux computer runs x64 jobs only
 # What a job's sandbox is denied, whatever name leads there: the private ranges, and IPv6's loopback, unique local
 # and link-local ones. Not IPv4-mapped addresses (::ffff:0:0/96): sbx then refuses every connection.
 PRIVATE = (*_public.PRIVATE, "::1/128", "fc00::/7", "fe80::/10")
@@ -81,8 +81,7 @@ def probe_script() -> str:
 def template_tag(linux: LinuxSettings) -> str:
     """The template for these pins and this build script: a new pin or script means a new template."""
     digest = hashlib.sha256()
-    for part in (linux.base_image, linux.runner.version, linux.runner.sha256, linux.shellcheck.version,
-                 linux.shellcheck.sha256, linux.rustup.version, linux.rustup.sha256, build_script()):
+    for part in (linux.base_image, *linux.template_pins, build_script()):
         digest.update(part.encode("utf-8") + b"\0")
     return f"{linux.names.linux_template}:{digest.hexdigest()[:12]}"
 
@@ -247,11 +246,10 @@ class SbxLinux:
         self._sbx("create", "--name", name, "--no-progress", "-t", self._linux.base_image, "shell",
                   timeout=BUILD_SECONDS)
         try:
-            r, s, u = self._linux.runner, self._linux.shellcheck, self._linux.rustup
             # The PATH sbx exec gives, which the runner starts with: build.sh puts rustup's folder before it
             path = self._sbx("exec", name, "printenv", "PATH", timeout=300).stdout.strip()
-            done = self._sbx("exec", "-i", name, "sudo", "bash", "-s", "--", r.version, r.sha256, s.version, s.sha256,
-                             u.version, u.sha256, path, input=build_script(), check=False, timeout=BUILD_SECONDS)
+            done = self._sbx("exec", "-i", name, "sudo", "bash", "-s", "--", *self._linux.template_pins, path,
+                             input=build_script(), check=False, timeout=BUILD_SECONDS)
             if not done.ok or "template ready" not in done.stdout:
                 tail = (done.stderr.strip() or done.stdout.strip())[-600:]
                 raise RunshedError(f"building the Linux template failed ({done.returncode}): {tail}")

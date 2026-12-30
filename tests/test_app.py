@@ -4,6 +4,7 @@ import base64
 import io
 import itertools
 import json
+import re
 import shutil
 import tomllib
 from collections.abc import Callable, Sequence
@@ -914,36 +915,37 @@ def test_pin_checksums_keeps_the_versions_and_writes_their_sha256s(tmp_path: Pat
         tag = version if tool.repo in ("astral-sh/uv", "openai/tart", "openai/softnet") else f"v{version}"
         http.on("GET", rf"repos/{tool.repo}/releases", reply(200, [{
             "tag_name": tag, "published_at": "2026-12-01T00:00:00Z",
-            "assets": [{"name": tool.asset(version), "digest": f"sha256:{keys[tool.sha_key]}"}]}]))
+            "assets": [{"name": t.asset(version), "digest": f"sha256:{keys[t.sha_key]}"}
+                       for t in _pin.TOOLS if t.repo == tool.repo]}]))
     rustup = str(keys[_pin.RUSTUP.version_key])   # a tag, and the sha256 file Rust publishes beside rustup-init
     http.on("GET", rf"rust-lang/rustup/git/ref/tags/{rustup}$", reply(200, {"object": {"type": "tag", "sha": "t"}}))
     http.on("GET", r"rust-lang/rustup/git/tags/t$", reply(200, {"tagger": {"date": "2026-11-03T00:00:00Z"}}))
-    for tool in _pin.TAGGED:   # Linux's and Windows' rustup-init have sha256s of their own
-        triple = "windows-msvc" if tool is _pin.WINDOWS_RUSTUP else "linux-gnu"
-        http.on("GET", rf"rustup/archive/{rustup}/x86_64-[a-z]+-{triple}/",
+    for tool in _pin.TAGGED:   # each system's and CPU's rustup-init has a sha256 of its own
+        http.on("GET", re.escape(tool.sha256_url(rustup)),
                 reply(200, f"{keys[tool.sha_key]} *./rustup-init".encode()))
     node = str(keys[_pin.NODE.version_key])   # nodejs.org's list, and the release's SHASUMS256.txt
     http.on("GET", r"nodejs\.org/dist/index\.json$", reply(200, [{"version": f"v{node}", "date": "2026-11-11"}]))
     http.on("GET", rf"nodejs\.org/dist/v{node}/SHASUMS256\.txt$",
             reply(200, f"{keys[_pin.NODE.sha_key]}  {_pin.NODE.asset(node)}\n".encode()))
-    # the runner's three files come from one release
+    # the runner's four files come from one release
     http.on("GET", r"repos/actions/runner/releases", reply(200, [{
         "tag_name": "v2.339.0", "published_at": "2026-12-01T00:00:00Z",
         "assets": [{"name": f"actions-runner-{os}-2.339.0.{ext}", "digest": "sha256:" + "e" * 64}
-                   for os, ext in (("win-x64", "zip"), ("linux-x64", "tar.gz"), ("osx-arm64", "tar.gz"))]}]))
+                   for os, ext in (("win-x64", "zip"), ("linux-x64", "tar.gz"), ("linux-arm64", "tar.gz"),
+                                   ("osx-arm64", "tar.gz"))]}]))
     report = Report()
     make(tmp_path, http=http).pin(config, dry_run=True, report=report, checksums=True)
     assert texts(report, Level.FAIL) == [
         f"runner.{s} isn't actions/runner 2.339.0's: run runshed pin --checksums and commit the defaults"
-        for s in ("win_x64_sha256", "linux_x64_sha256", "osx_arm64_sha256")]
+        for s in ("win_x64_sha256", "linux_x64_sha256", "linux_arm64_sha256", "osx_arm64_sha256")]
     make(tmp_path, http=http).pin(config, dry_run=False, report=Report(), checksums=True)
     after = tomllib.loads(config.read_text(encoding="utf-8"))
     assert after["runner"] == {"version": "2.339.0", "win_x64_sha256": "e" * 64, "linux_x64_sha256": "e" * 64,
-                               "osx_arm64_sha256": "e" * 64}
+                               "linux_arm64_sha256": "e" * 64, "osx_arm64_sha256": "e" * 64}
     assert {k: v for k, v in after.items() if k != "runner"} == {k: v for k, v in pinned.items() if k != "runner"}
     report = Report()
     make(tmp_path, http=http).pin(config, dry_run=True, report=report, checksums=True)
-    assert report.ok and texts(report, Level.OK) == ["each of the 13 sha256s is its version's"]
+    assert report.ok and texts(report, Level.OK) == ["each of the 16 sha256s is its version's"]
 
 
 def test_the_services_runner_check(tmp_path: Path) -> None:
@@ -1238,12 +1240,14 @@ def test_pin_writes_the_newest_pins(tmp_path: Path) -> None:
     http = FakeHttp()
     for repo, tag, assets in (("actions/runner", "v2.400.0", ("actions-runner-win-x64-2.400.0.zip",
                                                               "actions-runner-linux-x64-2.400.0.tar.gz",
+                                                              "actions-runner-linux-arm64-2.400.0.tar.gz",
                                                               "actions-runner-osx-arm64-2.400.0.tar.gz")),
                               ("openai/tart", "2.50.0", ("tart.tar.gz",)),
                               ("openai/softnet", "0.30.0", ("softnet.tar.gz",)),
                               ("git-for-windows/git", "v2.60.0.windows.1", ("Git-2.60.0-64-bit.tar.bz2",)),
                               ("PowerShell/PowerShell", "v7.8.0", ("PowerShell-7.8.0-win-x64.zip",)),
-                              ("koalaman/shellcheck", "v0.12.0", ("shellcheck-v0.12.0.linux.x86_64.tar.xz",)),
+                              ("koalaman/shellcheck", "v0.12.0", ("shellcheck-v0.12.0.linux.x86_64.tar.xz",
+                                                                 "shellcheck-v0.12.0.linux.aarch64.tar.xz")),
                               ("docker/sbx-releases", "v0.60.0", ("DockerSandboxes-linux-amd64-ubuntu2404.deb",)),
                               ("astral-sh/uv", "0.14.0", ("uv-x86_64-pc-windows-msvc.zip",))):
         listed = [{"tag_name": tag, "published_at": "2026-01-01T00:00:00Z",
@@ -1282,7 +1286,8 @@ def test_pin_writes_the_newest_pins(tmp_path: Path) -> None:
     pins = tomllib.loads(text)
     assert pins["runner"]["version"] == "2.400.0" and pins["windows"]["pwsh"]["sha256"] == sha
     assert pins["runner"]["linux_x64_sha256"] == sha and pins["linux"]["shellcheck"]["version"] == "0.12.0"
-    assert pins["linux"]["rustup"] == {"version": "1.30.0", "sha256": sha}
+    assert pins["linux"]["rustup"] == {"version": "1.30.0", "sha256": sha, "arm64_sha256": sha}
+    assert pins["runner"]["linux_arm64_sha256"] == pins["linux"]["shellcheck"]["arm64_sha256"] == sha
     assert pins["windows"]["rustup"] == {"version": "1.30.0", "sha256": sha}
     assert pins["windows"]["node"] == {"version": "22.99.0", "sha256": sha}
     assert all("Authorization" not in c[3] for c in http.requests if "rust-lang.org" in c[1] or "nodejs.org" in c[1])

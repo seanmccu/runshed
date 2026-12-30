@@ -13,6 +13,8 @@ old, in one weekly run, grouped by what moves together: the tools the VMs get, C
 - **The tools the VMs get** (the Actions runner, Git, PowerShell, uv, shellcheck, Node.js, rustup, Tart, softnet, sbx):
   Renovate changes the versions only, in one pull request labelled `needs-pin`. On that branch run
   `uv run runshed pin --checksums`, then commit and push the defaults: CI fails until the sha256s are the versions'.
+  The runner, shellcheck and rustup in the Linux template have one version and a sha256 for each CPU, x64 and arm64:
+  it writes both, and fails on a release that lacks either file.
   Node.js stays on the pinned major version: change to another LTS line by hand.
 - **gitleaks and actionlint in CI:** a pull request each, labelled `needs-pin` too, with the version only. Set the
   `_SHA256` below it in `.github/workflows/ci.yml` by hand: the pull request says where it comes from, and CI fails

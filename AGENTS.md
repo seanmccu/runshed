@@ -102,9 +102,9 @@ Linux, Windows and macOS with Python 3.12, and on Linux with the newest Python t
 the package installed from its wheel, `tests/check_repo.py`, each pinned tool's sha256 in the defaults checked
 against its version (Linux), the Windows payload parsed in Windows PowerShell 5.1, shellcheck on the payload and
 actionlint on the workflows, the Linux template's `build.sh` run in a container of the pinned base image with the
-pinned runner, shellcheck and rustup, the example container built, the pick workflow's own test and a secret scan. Its
-last job, `runshed: all checks`, passes only when every other job passed or was skipped; it's the one check main's
-ruleset requires, so a new job goes in its `needs`.
+pinned runner, shellcheck and rustup (on x64 and on arm64), the example container built, the pick workflow's own test
+and a secret scan. Its last job, `runshed: all checks`, passes only when every other job passed or was skipped; it's
+the one check main's ruleset requires, so a new job goes in its `needs`.
 Run before pushing, from the top folder:
 
 ```
