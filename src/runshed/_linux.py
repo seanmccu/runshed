@@ -180,6 +180,8 @@ class MacHost:
 
 
 class SbxLinux:
+    named = True
+
     def __init__(self, runner: Runner, linux: LinuxSettings, host: LinuxHost | MacHost | None = None,
                  public: _public.Lookup = _public.missing,
                  listener: Callable[[], HostListener] = _data_listener,
@@ -415,12 +417,21 @@ class SbxLinux:
         doesn't always (0.55.0), and run would then wait for the job's timeout, keeping the runner registered and the
         VM's place taken."""
         try:
-            self._sbx("rm", "-f", handle, check=False, timeout=300)
+            done = self._sbx("rm", "-f", handle, check=False, timeout=300)
         finally:
             self._denied.pop(handle, None)
             ended = self._attached.get(handle)
             if ended is not None:
                 ended.set()
+        if not done.ok and handle in self._sandboxes():   # not there: already gone
+            raise CommandFailed(done.args, done.returncode, done.stderr or done.stdout)
+
+    def _sandboxes(self) -> set[str]:
+        """The names of sbx's sandboxes, all of them. Raises RunshedError when sbx doesn't say."""
+        listed = _json(self._sbx("ls", "--json", timeout=60), "sbx ls")
+        if not isinstance(listed, list):
+            raise RunshedError("sbx ls gave no list")
+        return {str(s.get("name")) for s in listed if isinstance(s, dict)}
 
 
 def host_setup(host: LinuxHost, report: Report, *, elevate: bool = False) -> bool:

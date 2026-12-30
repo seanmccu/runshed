@@ -8,7 +8,7 @@ from conftest import make_settings
 from fleet_harness import WIN, FakeBackend, FakeGitHub, Harness, job, two_computers
 
 from runshed._errors import CommandFailed, GitHubError
-from runshed._fleet import REPOS_RETRY_SECONDS, REPOS_SECONDS, RUNNER_CHECK_SECONDS
+from runshed._fleet import LEFT_SECONDS, REPOS_RETRY_SECONDS, REPOS_SECONDS, RUNNER_CHECK_SECONDS
 from runshed._github import ActiveJobs, RunnerInfo
 from runshed._settings import Names, Settings, System
 
@@ -396,10 +396,98 @@ def test_clean_up_deletes_what_an_earlier_run_left() -> None:
     h.github.runner_list["me/one"] = [RunnerInfo(1, "runshed-pc-windows-aa", False, False),
                                       RunnerInfo(2, "runshed-pc-windows-bb", True, True),
                                       RunnerInfo(3, "someone-else", False, False)]
-    h.fleet.clean_up({WIN: ["old-vm"], System.LINUX: ["not-served"]})
+    h.fleet.clean_up({WIN: ["old-vm"]})
     assert h.fleet.repos == ("me/one", "me/two") and not h.github.deleted
     h.fleet.remove_old_runners()
     assert h.backend.destroyed == ["old-vm"] and h.github.deleted == [("me/one", 1)]
+
+
+STUCK = CommandFailed(["sbx", "rm"], -1, "timed out after 300 s")
+
+
+def test_a_vm_that_cant_be_deleted_stays_in_the_state_and_is_tried_again() -> None:
+    h = Harness()   # one Windows VM at a time
+    h.github.jobs["me/one"] = [job()]
+    h.backend.destroy_error = STUCK
+    h.fleet.tick()
+    h.run_threads()
+    vm = f"vm-{h.backend.booted[0]}"
+    assert h.fleet.handles() == {"windows": [vm]} and h.fleet.slots[0].phase == "done"
+    assert h.said("deleting its VM, which is tried again every 10 minutes") and h.said("done after 0 s")
+    assert not h.said("VM and runner deleted")
+    h.github.jobs["me/one"] = [job(n=2)]
+    h.fleet.tick()
+    assert len(h.github.made) == 2   # it doesn't keep its VM's place
+    h.github.jobs["me/one"] = []
+    h.run_threads()   # the second one can't be deleted either
+    second = f"vm-{h.backend.booted[1]}"
+    h.now[0] += LEFT_SECONDS - 1
+    h.fleet.tick()
+    assert h.pending == []
+    h.now[0] += 1
+    h.fleet.tick()
+    assert len(h.pending) == 2   # threads, which the pass doesn't wait for
+    h.run_threads()
+    assert h.fleet.handles() == {"windows": [vm, second]}
+    assert len([t for _, t in h.logs if f"{vm.removeprefix('vm-')}: deleting" in t or f"{vm}: deleting" in t]) == 1
+    h.backend.destroy_error = None
+    h.now[0] += LEFT_SECONDS
+    h.fleet.tick()
+    h.run_threads()
+    assert h.backend.destroyed == [vm, second] and h.fleet.handles() == {} and h.said(f"{vm}: its VM is deleted now")
+
+
+def test_the_log_doesnt_say_a_runner_is_deleted_that_wasnt(monkeypatch: pytest.MonkeyPatch) -> None:
+    h = Harness()
+    h.github.jobs["me/one"] = [job()]
+    h.fleet.tick()
+    break_call(h, monkeypatch, "delete_runner")
+    h.run_threads()
+    assert h.said("done after 0 s") and not h.said("VM and runner deleted") and h.fleet.handles() == {}
+
+
+def test_a_vm_left_from_an_earlier_run_that_cant_be_deleted_stays_in_the_state() -> None:
+    linux = FakeBackend()
+    h = Harness(linux=linux)   # Linux isn't served any more
+    h.backend.destroy_error = linux.destroy_error = STUCK
+    h.fleet.clean_up({WIN: ["old"], System.LINUX: ["not-served"]})
+    assert h.fleet.handles() == {"windows": ["old"], "linux": ["not-served"]}
+    for vm in ("old", "not-served"):
+        assert h.said(f"{vm}, left from an earlier run: deleting its VM")
+    h.backend.destroy_error = linux.destroy_error = None
+    h.now[0] += LEFT_SECONDS
+    h.fleet.tick()
+    h.run_threads()
+    assert (h.backend.destroyed, linux.destroyed) == (["old"], ["not-served"]) and h.fleet.handles() == {}
+
+
+@pytest.mark.parametrize("named", [True, False])
+def test_a_vm_is_in_the_state_while_it_boots_where_its_handle_is_known(named: bool, monkeypatch: pytest.MonkeyPatch
+                                                                      ) -> None:
+    h = Harness()
+    h.backend.named = named
+    seen: list[dict[str, list[str]]] = []
+
+    def boot(name: str) -> str:
+        seen.append(h.fleet.handles())
+        raise CommandFailed(["sbx", "create"], -1, "timed out after 300 s")
+    monkeypatch.setattr(h.backend, "boot", boot)
+    h.backend.destroy_error = STUCK
+    h.github.jobs["me/one"] = [job()]
+    h.fleet.tick()
+    h.run_threads()
+    expected = {"windows": [h.fleet.slots[0].name]} if named else {}
+    assert seen == [expected] and h.fleet.handles() == expected   # and after, when what it left can't be deleted
+
+
+def test_stop_says_the_next_start_deletes_a_vm_that_still_boots() -> None:
+    h = Harness()
+    h.backend.named = True
+    h.github.jobs["me/one"] = [job()]
+    h.fleet.tick()
+    h.fleet.stop(wait=0)
+    assert h.said("its runner is removed; the next start deletes its VM")
+    assert h.fleet.handles() == {"windows": [h.fleet.slots[0].name]}
 
 
 def test_a_pass_over_the_repos_reports_progress_and_ends_when_the_service_stops() -> None:

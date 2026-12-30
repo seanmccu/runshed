@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import hashlib
 import io
+import logging
 import os
 import re
 import shutil
@@ -38,6 +39,8 @@ from ._http import Http
 from ._report import Report
 from ._runner import Check, Completed, Runner, checks
 from ._settings import MacosSettings, System, Tool
+
+log = logging.getLogger(__name__)
 
 MACOS_FREE_GB = 80     # setup, for the default image: about 27 GB to download, and up to 50 GB on disk
 BASE_PREFIX = "runshed-macos-base-"
@@ -184,6 +187,7 @@ def _thread(work: Callable[[], None]) -> None:
 
 class TartMacos:
     system = System.MACOS
+    named = True
 
     def __init__(self, runner: Runner, data_dir: Path, macos: MacosSettings, *,
                  public: _public.Lookup = _public.missing, spawn: Spawn = _thread,
@@ -291,7 +295,7 @@ class TartMacos:
             self._stop(build)
             self._tart("rename", build, name)
         except BaseException:
-            self.destroy(build)
+            self._discard(build)
             raise
 
     # ---- each job ----
@@ -354,13 +358,13 @@ class TartMacos:
     def boot(self, name: str) -> str:
         m = self._macos
         public = self._public()   # first: when it can't be found, no VM starts
-        self._tart("clone", self.base, name, timeout=300)
         try:
+            self._tart("clone", self.base, name, timeout=300)   # one that timed out may have made the VM
             self._tart("set", name, "--cpu", str(m.cpus), "--memory", str(m.memory_mb), "--random-mac",
                        "--random-serial")
             self._start(name, public)
         except BaseException:
-            self.destroy(name)
+            self._discard(name)
             raise
         return name
 
@@ -397,14 +401,26 @@ class TartMacos:
         return checks(done)
 
     def _stop(self, name: str) -> None:
-        self._tart("stop", name, "--timeout", "30", check=False, timeout=120)
         vm = self._vms.pop(name, None)
+        self._tart("stop", name, "--timeout", "30", check=False, timeout=120)
         if vm is not None:
             vm.done.wait(60)
 
     def destroy(self, handle: str) -> None:
-        self._stop(handle)
-        self._tart("delete", handle, check=False, timeout=300)
+        try:
+            self._stop(handle)
+        except CommandFailed as e:   # the timeout: tart delete may work all the same
+            log.warning(f"{handle}: {e}")
+        done = self._tart("delete", handle, check=False, timeout=300)
+        if not done.ok and handle in self.vms():   # not there: already gone
+            raise CommandFailed(done.args, done.returncode, done.stderr or done.stdout)
+
+    def _discard(self, name: str) -> None:
+        """Deletes a VM whose start or build failed. When that fails too, it's logged, and the first error stays."""
+        try:
+            self.destroy(name)
+        except RunshedError as e:
+            log.error(f"{name}: its start failed; deleting its VM: {e}")
 
 
 # ---- setup ----
