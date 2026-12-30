@@ -87,7 +87,7 @@ def test_test_fails_when_the_public_address_cant_be_found(tmp_path: Path, pem: s
     make(tmp_path, runner, http, settings).test(report)
     failed = texts(report, Level.FAIL)
     assert any(t.startswith("can't find this computer's public address") and t.endswith(
-        "no Windows or macOS job runs until it can be") for t in failed)
+        "no job runs until it can be") for t in failed)
     assert any(t.startswith("windows: can't find this computer's public address") for t in failed)
     assert not any("-Probe" in " ".join(c) for c in runner.calls)
 

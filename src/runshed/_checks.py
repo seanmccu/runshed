@@ -231,7 +231,7 @@ def _public_ports(report: Report, machine: Machine, public: Callable[[], Sequenc
     try:
         found = public()
     except RunshedError as e:
-        report.bad(f"{e}: no Windows or macOS job runs until it can be")
+        report.bad(f"{e}: no job runs until it can be")
         return []
     answered = machine.answering(found, _public.PORTS)
     if answered:
