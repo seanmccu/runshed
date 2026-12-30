@@ -98,6 +98,38 @@ runs the two `sudo` commands, and `setup` alone prints them. macOS may say "Back
 that's the LaunchAgent. Tart and softnet are under the Functional Source License (FSL-1.1-ALv2): any use but a
 competing product, and Apache 2.0 two years after each release.
 
+### A macOS image with Xcode
+
+The default image has no Xcode, so jobs that build for iPhone or iPad need another one. Cirrus Labs publishes
+[macos-tahoe-xcode](https://github.com/cirruslabs/macos-image-templates/pkgs/container/macos-tahoe-xcode), tagged by
+Xcode version. It's big: Xcode 27.2's is 71 GB to download and about 85 GB on disk, so have about 120 GB free. `setup`
+checks the free space only for the default image. For another, it says how much is free and goes on.
+
+1. **Find the image's digest.** This prints it for the tag `27.2`:
+
+   ```sh
+   IMAGE=cirruslabs/macos-tahoe-xcode TAG=27.2
+   TOKEN=$(curl -s "https://ghcr.io/token?scope=repository:$IMAGE:pull" | plutil -extract token raw -)
+   curl -sI -H "Authorization: Bearer $TOKEN" -H "Accept: application/vnd.oci.image.manifest.v1+json" \
+     "https://ghcr.io/v2/$IMAGE/manifests/$TAG" | grep -i docker-content-digest
+   ```
+2. **Set it** in `~/.runshed/config.toml`:
+
+   ```toml
+   [macos]
+   image = "ghcr.io/cirruslabs/macos-tahoe-xcode@sha256:<the digest>"
+   ```
+3. **Run `runshed setup`,** which downloads the image, builds a new base VM and then removes the old one, **then
+   `runshed restart` and `runshed test`.**
+
+- **Any Tart image works** whose guest agent runs as the user `admin` with passwordless `sudo`, as in Cirrus Labs'.
+  `setup` checks that. Choose a publisher you trust: each job, with its `GITHUB_TOKEN`, runs inside the image
+  ([isolation.md](isolation.md#macos-jobs)).
+- **You update it yourself:** a new version of runshed changes only the default image. For a newer Xcode, set the new
+  digest and do step 3 again. To go back to the default, take the line out and do the same.
+- **Set the same image on every Mac that serves the same repos.** They share the label `runshed-macos`, so a job may
+  land on any of them.
+
 ### Arm64 Linux jobs on a Mac
 
 A Mac with Apple silicon can also serve arm64 Linux jobs, in sbx. They are a system of their own, `linux-arm64`, and a
@@ -333,6 +365,8 @@ uv tool upgrade runshed
 runshed setup      # downloads new tools, and builds a new template or base VM, when the pins changed
 runshed start
 ```
+
+A macOS image of your own stays as it is: [you update it yourself](#a-macos-image-with-xcode).
 
 If an install on Windows already failed with "Access is denied" (the `runshed` command is gone, the service still
 runs), stop the service by hand with `New-Item "$HOME\.runshed\stop-requested" -ItemType File`, wait 15 seconds, then

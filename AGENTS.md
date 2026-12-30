@@ -33,7 +33,8 @@ Loosening any of these needs the maintainer's OK, said in the commit and in `doc
 
 - `src/runshed/defaults/config.toml` holds defaults that work for anyone and the pins; a user's values go in
   their own `config.toml` (`~/.runshed/config.toml`, `--config` or `RUNSHED_CONFIG`), never here. A new setting
-  gets a comment above it saying what it does and what to run after changing it. Only the defaults set pins.
+  gets a comment above it saying what it does and what to run after changing it. Only the defaults set pins, but for
+  one: a user's `config.toml` may set `[macos] image`, by digest (`MACOS_IMAGE_KEY` in `_settings.py`).
 - Pin everything: downloads by exact version and sha256, actions by commit, packages through `uv.lock` with
   `exclude-newer` of 14 days. Each pin at least 14 days old when chosen (Renovate's `minimumReleaseAge`, or
   `runshed pin`), except a digest with no release date: Renovate offers those monthly. A pin Renovate updates has a

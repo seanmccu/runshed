@@ -23,7 +23,8 @@ A command that fails says last where its log is: each program it ran and each re
 read: usually a typing mistake. [configuration.md](configuration.md#settings) lists them.
 
 **"...: pins stay in ...".** Versions, images and sha256s can't be set in your `config.toml` or with a `RUNSHED_*`
-variable: they change with a new version of runshed.
+variable: they change with a new version of runshed. Only `[macos] image` can be set, in `config.toml` and not with a
+variable ([setup.md](setup.md#a-macos-image-with-xcode)).
 
 **"service.systems: this computer can't run ... jobs".** A Windows PC serves `windows` and `linux`, a Mac `macos` and
 `linux-arm64`, and a Linux computer `linux`.
@@ -99,8 +100,15 @@ password), then `runshed setup` again. `runshed init` runs them itself.
 **"building the macOS base VM needs about 80 GB free".** Free that much space on the Mac's disk, then run `setup`
 again.
 
+**"runshed doesn't know its size".** `setup` is downloading the image your `[macos] image` names, and checks the free
+space only for the default one. If the space it shows isn't enough, stop it with Ctrl+C, free some, and run it again.
+
+**"... can't run jobs: its guest agent must run as the user admin".** The image your `[macos] image` names isn't made
+like Cirrus Labs' images, which runshed needs. Choose another ([setup.md](setup.md#a-macos-image-with-xcode)).
+
 **"VM ... didn't answer within 300 s".** The Mac may have been busy. Run the command again; when it keeps failing,
-open an issue with what it printed.
+open an issue with what it printed. If it asks whether Tart's guest agent is in the image, your `[macos] image` may
+lack it: choose another.
 
 **"VM ... didn't shut down within 180 s"** or **"VM ... didn't shut down: ..."**. The base VM's build was done, but
 the VM didn't shut down, so it wasn't kept: a VM cut off before macOS wrote its changes could keep SSH and screen
