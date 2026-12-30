@@ -172,6 +172,12 @@ def test_errors_say_what_failed(app: _github.StoredApp) -> None:
         gh(http, app).repo("me/one")
 
 
+def test_an_answer_that_isnt_json_is_a_github_error(app: _github.StoredApp) -> None:
+    http = github_http().on("GET", r"/repos/me/one$", reply(200, b"<html>a proxy's sign-in page</html>"))
+    with pytest.raises(GitHubError, match="HTTP 200 with an answer that isn't JSON"):
+        gh(http, app).repo("me/one")
+
+
 def test_queued_jobs_come_from_queued_and_running_runs(app: _github.StoredApp) -> None:
     http = github_http()
     http.on("GET", r"runs\?status=queued", reply(200, {"workflow_runs": [{"id": 1}]}))

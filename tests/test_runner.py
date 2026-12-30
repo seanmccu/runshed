@@ -76,6 +76,21 @@ def test_interactive_returns_the_exit_code() -> None:
         runner.interactive(["no-such-program-runshed"])
 
 
+@pytest.mark.parametrize("stop", [None, threading.Event()], ids=["run", "run with stop"])
+def test_a_program_the_system_refuses_to_run_fails(stop: threading.Event | None, monkeypatch: pytest.MonkeyPatch,
+                                                   caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.DEBUG, "runshed")
+
+    def refuse(*_args: Any, **_kwargs: Any) -> None:
+        raise PermissionError(13, "Permission denied")
+    monkeypatch.setattr(subprocess, "Popen", refuse)   # what subprocess.run and call start a program with
+    with pytest.raises(CommandFailed, match="the system can't run it: Permission denied"):
+        SubprocessRunner().run(["tart", "list"], check=False, stop=stop)
+    with pytest.raises(CommandFailed, match="the system can't run it: Permission denied"):
+        SubprocessRunner().interactive(["tart", "list"])
+    assert caplog.text.count("ran tart list: the system can't run it: Permission denied after ") == 2
+
+
 SECRET = "made-up-5ecret"
 HOLD = "import sys; sys.stdin.read()"
 

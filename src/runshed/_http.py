@@ -4,6 +4,7 @@ Http, so tests can pass a fake.
 
 from __future__ import annotations
 
+import http.client
 import json as jsonlib
 import logging
 import time
@@ -13,7 +14,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
-from ._errors import NotRunning, masked
+from ._errors import GitHubError, NotRunning, masked
 
 log = logging.getLogger(__name__)
 
@@ -33,13 +34,19 @@ class Response:
         return self.body.decode("utf-8", errors="replace")
 
     def json(self) -> Any:
-        return jsonlib.loads(self.body or b"null")
+        """The body as JSON. One that isn't, such as a proxy's web page, raises GitHubError, as each caller does for
+        an answer it can't use."""
+        try:
+            return jsonlib.loads(self.body or b"null")
+        except ValueError as e:
+            raise GitHubError(f"HTTP {self.status} with an answer that isn't JSON: {e}") from e
 
 
 class Http(Protocol):
     def request(self, method: str, url: str, *, json: Any = None, headers: Mapping[str, str] | None = None,
                 timeout: float = 30, secret: str | None = None) -> Response:
-        """Sends a request. An HTTP error status comes back as a Response; no answer at all raises NotRunning.
+        """Sends a request. An HTTP error status comes back as a Response; no answer at all, or one that breaks off,
+        raises NotRunning.
         secret: a part of the URL that no log or error may show: *** stands in its place. Headers and json are never
         shown, so they need none."""
         ...
@@ -62,12 +69,14 @@ class UrllibHttp:
             log.debug(f"{method} {shown}: {result} after {time.monotonic() - started:.1f} s")
 
         try:
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
-                found = Response(resp.status, resp.read(), dict(resp.headers.items()))
-        except urllib.error.HTTPError as e:
-            found = Response(e.code, e.read(), dict(e.headers.items()) if e.headers else {})
-        except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
-            reason = getattr(e, "reason", e)
+            try:
+                with urllib.request.urlopen(req, timeout=timeout) as resp:
+                    found = Response(resp.status, resp.read(), dict(resp.headers.items()))
+            except urllib.error.HTTPError as e:   # its body can break off too
+                found = Response(e.code, e.read(), dict(e.headers.items()) if e.headers else {})
+        except (OSError, http.client.HTTPException) as e:
+            # An HTTPException's own text can have a part of the answer, which no log may show
+            reason = getattr(e, "reason", e) if isinstance(e, OSError) else f"a broken answer, {type(e).__name__}"
             log_it(f"no answer ({reason})")
             raise NotRunning(f"{shown} did not answer: {reason}") from e
         log_it(f"HTTP {found.status}")

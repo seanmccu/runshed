@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
-from ._errors import CommandFailed, NotRunning, masked
+from ._errors import CommandFailed, NotRunning, RunshedError, masked
 
 # The service runs under pythonw, which has no console: on Windows each console program it starts (wsb, powershell)
 # would open a window of its own, every few seconds, and take the focus. run captures their output, so they need none.
@@ -45,7 +45,8 @@ class Runner(Protocol):
             timeout: float | None = None, env: Mapping[str, str] | None = None,
             cwd: Path | None = None, stop: threading.Event | None = None,
             secret: str | None = None) -> Completed:
-        """Runs a program and returns its output. With check, a non-zero exit raises CommandFailed.
+        """Runs a program and returns its output. With check, a non-zero exit raises CommandFailed. A
+        program that isn't there raises NotRunning, and one that can't be run or is over its timeout CommandFailed.
         cwd: the folder it runs in (sbx wants a kit as a relative path). stop: once it's set, the program is ended,
         and its exit code is what that gave it. secret: a part of args that no log, error or output may show, such as
         the runner's JIT config: *** stands in its place. input and env are never shown, so they need none."""
@@ -63,6 +64,17 @@ def _log_run(args: Sequence[str], result: str, started: float) -> None:
     if len(command) > SHOWN_CHARS:
         command = command[:SHOWN_CHARS] + "..."
     log.debug(f"ran {command}: {result} after {time.monotonic() - started:.1f} s")
+
+
+def _not_run(args: Sequence[str], e: OSError, started: float) -> RunshedError:
+    """The error for a program the system didn't run: it isn't there, or the system refuses (no permission, no memory
+    for a new process). Its line goes in the log."""
+    if isinstance(e, FileNotFoundError):
+        _log_run(args, "not found", started)
+        return NotRunning(f"{args[0]} is not installed or not on PATH")
+    why = f"the system can't run it: {e.strerror or e}"
+    _log_run(args, why, started)
+    return CommandFailed(args, -1, why)
 
 
 class SubprocessRunner:
@@ -86,9 +98,8 @@ class SubprocessRunner:
                 code, out, err = proc.returncode, proc.stdout, proc.stderr
             else:
                 code, out, err = _run_until(list(args), data, timeout, merged, cwd, stop)
-        except FileNotFoundError as e:
-            _log_run(shown, "not found", started)
-            raise NotRunning(f"{args[0]} is not installed or not on PATH") from e
+        except OSError as e:
+            raise _not_run(shown, e, started) from e
         except subprocess.TimeoutExpired:
             _log_run(shown, "timed out", started)
             # from None: TimeoutExpired's own text has the arguments as they were
@@ -105,9 +116,8 @@ class SubprocessRunner:
             code = subprocess.call(list(args))
             _log_run(args, f"exit {code}", started)
             return code
-        except FileNotFoundError as e:
-            _log_run(args, "not found", started)
-            raise NotRunning(f"{args[0]} is not installed or not on PATH") from e
+        except OSError as e:
+            raise _not_run(args, e, started) from e
 
 
 def _run_until(args: list[str], data: bytes | None, timeout: float | None, env: Mapping[str, str] | None,
