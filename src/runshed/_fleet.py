@@ -17,6 +17,7 @@ import threading
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
+from functools import partial
 from typing import Any, Protocol
 
 from ._cancel import Canceller
@@ -28,6 +29,7 @@ from ._settings import STALE_BEATS, STALE_DEFAULT, STRANDED_BEATS, Settings, Sys
 REPOS_SECONDS = 300          # how often the App's repos (and whether each is private) are listed again
 REPOS_RETRY_SECONDS = 60     # after the list failed, when to try again
 BACKOFF_SECONDS = (60, 600)   # after a VM fails, no new one for 1 minute, doubling up to 10, until one works
+LEFT_SECONDS = 600   # how often a VM that couldn't be deleted is tried again: longer than one try can take
 RUNNER_CHECK_SECONDS = (6 * 3600, 600)  # how often the runner's age is checked; after a failure, sooner
 
 # After the computer wakes, how long a system gets no new VM. On a Mac, sbx refuses a sandbox all its traffic until it
@@ -41,6 +43,7 @@ class Backend(Protocol):
     """Makes and deletes the VMs for one system."""
 
     system: System
+    named: bool   # a VM's handle is the name boot is given, so it's known before the VM is there
 
     def ready(self) -> str | None:
         """None when it can run jobs now, else why it can't."""
@@ -65,20 +68,20 @@ class Backend(Protocol):
         ...
 
     def destroy(self, handle: str) -> None:
-        """Deletes the VM. Safe to call twice, or for a VM that is already gone."""
+        """Deletes the VM, or raises when it's still there. Safe to call twice, or for a VM that is already gone."""
         ...
 
 
 # When this computer must stop taking jobs because GitHub won't send them to its Actions runner, and why; None: not
 # while the runner is the newest
 RunnerCheck = Callable[[], tuple[float, str] | None]
-Spawn = Callable[[Callable[[], None]], None]
+Spawn = Callable[[Callable[[], object]], None]
 # Called before each repo of a pass over the repos, so a long pass (the first, with many repos) can show it's alive:
 # the service writes its state. False ends the pass: the service is stopping.
 Progress = Callable[[], bool]
 
 
-def thread_spawn(work: Callable[[], None]) -> None:
+def thread_spawn(work: Callable[[], object]) -> None:
     threading.Thread(target=work, daemon=True).start()
 
 
@@ -147,6 +150,9 @@ class Fleet:
         self._names = settings.names   # its labels and repo variables
         self._github = github
         self._backends = {s: b for s, b in backends.items() if s in settings.serve}
+        self._all_backends = backends   # with those of systems not served any more, to delete the VMs they left
+        # The VMs that couldn't be deleted, by system and handle, and when to try each again (_delete)
+        self._left: dict[tuple[System, str], float] = {}
         self._host = host
         self._ident = ident   # this computer's ID (_app.computer_id): runner names carry it, so they never clash
         self._clock = clock
@@ -195,6 +201,7 @@ class Fleet:
                 self._once(f"ready-{system}-{why}", logging.WARNING, f"{system} jobs can't run here: {why}")
         if self.stopping or self.sleeping:   # asleep: a dark wake, which ends again within seconds (asleep)
             return
+        self._delete_left(now)
         self._list_repos(now)
         self._write_repo_settings()
         if now - self.last_heartbeat >= self._settings.heartbeat_seconds:
@@ -551,15 +558,43 @@ class Fleet:
     def cancel(self, slot: Slot) -> None:
         slot.cancelled.set()
         if slot.handle is not None:
-            self._destroy(slot)
+            self._delete(slot.system, slot.handle, slot.name)
 
-    def _destroy(self, slot: Slot) -> None:
-        if slot.handle is None:
-            return
+    def _handle(self, slot: Slot) -> str | None:
+        """What the slot's VM is deleted by, already while it boots where that is known: a boot can take minutes, and
+        one that fails can leave a VM."""
+        return slot.handle or (slot.name if self._backends[slot.system].named else None)
+
+    def _delete(self, system: System, handle: str, what: str) -> bool:
+        """Deletes a VM and says whether that worked. One that can't be deleted is kept in _left, and so in the state
+        file: _delete_left tries it again, and so does the next start. It doesn't keep its VM's place: one that never
+        goes would stop its system for good. what: the VM, in words, for the log, which says only the first failure."""
+        key = (system, handle)
         try:
-            self._backends[slot.system].destroy(slot.handle)
+            self._all_backends[system].destroy(handle)
         except Exception as e:  # noqa: BLE001 (the VM's place, or the other VMs, wait on it)
-            _log_error(f"{slot.name}: deleting its VM", e)
+            with self._lock:
+                again = key in self._left
+                self._left[key] = self._clock() + LEFT_SECONDS
+            if not again:
+                _log_error(f"{what}: deleting its VM, which is tried again every {LEFT_SECONDS // 60} minutes and at "
+                           "the next start", e)
+            return False
+        with self._lock:
+            again = self._left.pop(key, None) is not None
+        if again:
+            log.info(f"{what}: its VM is deleted now")
+        return True
+
+    def _delete_left(self, now: float) -> None:
+        """Tries again to delete the VMs that couldn't be, each in a thread of its own: one try can take minutes, which
+        the pass doesn't wait for."""
+        with self._lock:
+            due = [key for key, at in self._left.items() if at <= now]
+            for key in due:
+                self._left[key] = now + LEFT_SECONDS
+        for system, handle in due:
+            self._spawn(partial(self._delete, system, handle, handle))
 
     # ---- one VM's life, in its own thread ----
 
@@ -586,15 +621,17 @@ class Fleet:
             if not slot.cancelled.is_set():
                 self._outcome(slot, True)
         finally:
-            self._destroy(slot)
+            handle = self._handle(slot)
+            deleted = handle is None or self._delete(slot.system, handle, slot.name)
             if slot.repo is not None and slot.runner_id is not None:
                 try:
                     self._github.delete_runner(slot.repo, slot.runner_id)
                 except Exception as e:  # noqa: BLE001 (the VM's place is freed all the same)
+                    deleted = False
                     _log_error(f"{slot.name}: removing its runner", e)
             if slot.repo is not None:
                 took = int(self._clock() - slot.created)
-                log.info(f"{slot.name}: done after {took} s; VM and runner deleted")
+                log.info(f"{slot.name}: done after {took} s" + ("; VM and runner deleted" if deleted else ""))
             slot.phase = "done"
 
     def _wait_for_jit(self, slot: Slot) -> str | None:
@@ -608,17 +645,11 @@ class Fleet:
     # ---- starting and stopping ----
 
     def clean_up(self, old_handles: Mapping[System, list[str]]) -> None:
-        """Deletes VMs a previous run left (a crash, a reboot) and lists the repos to serve. Then
-        remove_old_runners, which takes a GitHub call per repo."""
+        """Deletes VMs a previous run left (a crash, a reboot, a delete that failed), also of a system that isn't
+        served any more, and lists the repos to serve. Then remove_old_runners, which takes a GitHub call per repo."""
         for system, handles in old_handles.items():
-            backend = self._backends.get(system)
-            if backend is None:
-                continue
             for handle in handles:
-                try:
-                    backend.destroy(handle)
-                except RunshedError as e:
-                    log.warning(f"left from an earlier run: {handle}: {e}")
+                self._delete(system, handle, f"{handle}, left from an earlier run")
         self._list_repos(self._clock())
 
     def remove_old_runners(self) -> None:
@@ -648,7 +679,7 @@ class Fleet:
         while any(s.phase != "done" for s in self.slots) and self._clock() < deadline:
             sleep(0.5)
         for slot in [s for s in self.slots if s.phase != "done"]:
-            left = "; the next start deletes its VM" if slot.handle is not None else ""
+            left = "; the next start deletes its VM" if self._handle(slot) is not None else ""
             if slot.repo is not None and slot.runner_id is not None:
                 try:
                     self._github.delete_runner(slot.repo, slot.runner_id)
@@ -659,11 +690,15 @@ class Fleet:
                 log.warning(f"{slot.name}: still busy after {wait:g} s{left}")
 
     def handles(self) -> dict[str, list[str]]:
-        """Each system's live VMs, for the state file: what to clean up after a crash."""
+        """Each system's VMs, for the state file: what to clean up after a crash. The live ones, those that boot where
+        their handle is known, and those that couldn't be deleted."""
+        found = [(s.system, self._handle(s)) for s in list(self.slots) if s.phase != "done"]
+        with self._lock:   # after the slots: a VM that can't be deleted is in _left before its slot is done
+            found += self._left
         out: dict[str, list[str]] = {}
-        for slot in self.slots:
-            if slot.handle is not None and slot.phase != "done":
-                out.setdefault(slot.system.value, []).append(slot.handle)
+        for system, handle in dict.fromkeys(found):
+            if handle is not None:
+                out.setdefault(system.value, []).append(handle)
         return out
 
     def view(self) -> dict[str, Any]:

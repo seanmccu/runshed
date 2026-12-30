@@ -114,6 +114,7 @@ class FakeGitHub:
 
 class FakeBackend:
     system = WIN
+    named = False
 
     def __init__(self) -> None:
         self.why: str | None = None
@@ -123,6 +124,7 @@ class FakeBackend:
         self.destroyed: list[str] = []
         self.exit_code = 0
         self.boot_error: Exception | None = None
+        self.destroy_error: Exception | None = None
 
     def ready(self) -> str | None:
         if self.ready_error:
@@ -140,6 +142,8 @@ class FakeBackend:
         return self.exit_code
 
     def destroy(self, handle: str) -> None:
+        if self.destroy_error:
+            raise self.destroy_error
         self.destroyed.append(handle)
 
 
@@ -170,7 +174,7 @@ class Harness:
         self.backend = FakeBackend()
         self.now = now or [10_000.0]
         self.logs = Records().lines   # another harness's lines too, from when this one was made
-        self.pending: list[Callable[[], None]] = []
+        self.pending: list[Callable[[], object]] = []
         backends: dict[System, Backend] = {system: self.backend}
         if linux is not None:
             backends[System.LINUX] = linux

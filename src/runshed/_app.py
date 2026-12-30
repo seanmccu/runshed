@@ -105,18 +105,15 @@ class Runshed:
         return _tools.ready(self.data_dir, self.settings.windows)
 
     def backends(self) -> dict[System, Backend]:
-        w = self.settings.windows
-        found: dict[System, Backend] = {}
-        if System.WINDOWS in self.settings.serve:
-            found[System.WINDOWS] = WindowsSandbox(self._runner, self.tools, w.memory_mb, w.dns, public=self.public,
-                                                   sleep=self._sleep)
-        if System.LINUX in self.settings.serve:
-            found[System.LINUX] = self.linux()
-        if System.MACOS in self.settings.serve:
-            found[System.MACOS] = self.macos()
-        if System.LINUX_ARM64 in self.settings.serve:
-            found[System.LINUX_ARM64] = self.linux()
-        return found
+        """Those of the systems served."""
+        order = (System.WINDOWS, System.LINUX, System.MACOS, System.LINUX_ARM64)
+        return {system: self._backend(system) for system in order if system in self.settings.serve}
+
+    def _backend(self, system: System) -> Backend:
+        if system is System.WINDOWS:
+            w = self.settings.windows
+            return WindowsSandbox(self._runner, self.tools, w.memory_mb, w.dns, public=self.public, sleep=self._sleep)
+        return self.macos() if system is System.MACOS else self.linux()
 
     def linux(self) -> SbxLinux:
         """Linux jobs in sbx: x64 ones, or on a Mac arm64 ones."""
@@ -304,7 +301,12 @@ class Runshed:
                 log.warning(f"can't write the service's state, which runshed status reads: {e}")
             written = self._clock()
 
-        fleet = Fleet(self.settings, self.github(), self.backends(), host_name(),
+        handles = (_service.read_state(self.data_dir) or {}).get("handles", {})
+        old = {System(k): list(v) for k, v in handles.items() if k in System._value2member_map_}
+        backends = self.backends()
+        # A system taken out of [service] systems may have left a VM too
+        backends |= {system: self._backend(system) for system in old if system not in backends}
+        fleet = Fleet(self.settings, self.github(), backends, host_name(),
                       ident=computer_id(self.data_dir), clock=self._clock,
                       runner_check=self.runner_check, progress=progress)
         # launchd, systemd and docker stop serve with SIGTERM: stop as stop does, heartbeat off first
@@ -314,8 +316,7 @@ class Runshed:
             power.watch(fleet.asleep, fleet.woke)
         except OSError as e:
             log.warning(f"can't hear when this computer sleeps ({e}): jobs queued as it sleeps wait for it")
-        old = (_service.read_state(self.data_dir) or {}).get("handles", {})
-        fleet.clean_up({System(k): list(v) for k, v in old.items() if k in System._value2member_map_})
+        fleet.clean_up(old)
         log.info(f"serving {', '.join(s.value for s in self.settings.serve)} jobs of {self.repos_from()}")
         write(running=True)   # up, with its repos: what start waits for, before the slow first pass
         count = 0

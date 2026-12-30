@@ -298,7 +298,7 @@ def test_each_job_gets_a_clone_of_the_base_vm_and_the_runner_runs_attached(tmp_p
     vms = Vms(tmp_path, [BASE])
     macos = TartMacos(vms.runner, tmp_path, MACOS, public=lambda: PUBLIC, spawn=vms.spawn, sleep=lambda _: None)
     name = "runshed-air-macos-abc"
-    assert macos.boot(name) == name
+    assert macos.boot(name) == name and macos.named   # so the service knows it before the VM is there
     assert vms.calls("clone") == [("clone", BASE, name)]
     assert vms.calls("set") == [("set", name, "--cpu", "4", "--memory", "8192", "--random-mac", "--random-serial")]
     assert vms.calls("exec") == [("exec", name, "true")]
@@ -369,6 +369,51 @@ def test_a_vm_that_stops_while_starting_or_doesnt_answer_is_deleted(tmp_path: Pa
     with pytest.raises(RunshedError, match="didn't answer within 300 s"):
         macos.boot("vm")
     assert vms.local == [BASE]
+
+
+TIMED_OUT = CommandFailed(["tart"], -1, "timed out after 120 s")
+
+
+def mac(vms: Vms, tmp_path: Path, spawn: Callable[[Callable[[], None]], None] | None = None) -> TartMacos:
+    return TartMacos(vms.runner, tmp_path, MACOS, public=lambda: PUBLIC, spawn=spawn or vms.spawn,
+                     sleep=lambda _: None)
+
+
+def test_a_vm_is_deleted_when_tart_stop_times_out(tmp_path: Path) -> None:
+    vms = Vms(tmp_path, [BASE])
+    macos = mac(vms, tmp_path)
+    macos.boot("vm")
+    vms.on("stop", TIMED_OUT)
+    macos.destroy("vm")
+    assert vms.calls("delete") == [("delete", "vm")] and vms.local == [BASE]
+
+
+def test_a_vm_that_cant_be_deleted_is_an_error_and_one_that_is_gone_isnt(tmp_path: Path) -> None:
+    vms = Vms(tmp_path, [BASE, "vm"]).on("delete", done("", 1, 'VM "vm" is running'))
+    macos = mac(vms, tmp_path)
+    with pytest.raises(CommandFailed, match="is running"):
+        macos.destroy("vm")
+    macos.destroy("gone")
+
+
+def test_a_clone_that_timed_out_is_deleted(tmp_path: Path) -> None:
+    vms = Vms(tmp_path, [BASE])
+
+    def slow(args: Sequence[str]) -> Completed:
+        vms.local.append(args[3])
+        raise TIMED_OUT
+    vms.on("clone", slow)
+    with pytest.raises(CommandFailed, match="timed out"):
+        mac(vms, tmp_path).boot("vm")
+    assert vms.local == [BASE]
+
+
+def test_boot_says_why_it_failed_when_the_vm_cant_be_deleted_either(tmp_path: Path,
+                                                                    caplog: pytest.LogCaptureFixture) -> None:
+    vms = Vms(tmp_path, [BASE]).on("run", done("", 1, "softnet: not setuid")).on("delete", TIMED_OUT)
+    with pytest.raises(RunshedError, match="stopped while starting: softnet: not setuid"):
+        mac(vms, tmp_path, spawn=lambda work: work()).boot("vm")
+    assert "vm: its start failed; deleting its VM: " in caplog.text
 
 
 def test_run_refuses_an_odd_jit_config_and_reports_a_timeout(tmp_path: Path) -> None:

@@ -753,6 +753,19 @@ def test_serve_runs_ticks_writes_state_and_stops_cleanly(tmp_path: Path, pem: st
     assert "serving windows jobs" in out.getvalue()   # standard output too: docker logs
 
 
+def test_a_vm_left_by_a_system_no_longer_served_is_deleted_or_stays_in_the_state(tmp_path: Path, pem: str) -> None:
+    _github.store(tmp_path, 5, pem)
+    left = {"linux": ["runshed-pc-a1b2c3-linux-aabbcc"]}
+    _service.write_state(tmp_path, {"handles": left})
+    runner = FakeRunner().on(["sbx"], missing("sbx"))
+    make(tmp_path, runner).serve(ticks=1)
+    assert (_service.read_state(tmp_path) or {})["handles"] == left
+    runner = FakeRunner()
+    make(tmp_path, runner).serve(ticks=1)
+    assert ("sbx", "rm", "-f", *left["linux"]) in runner.calls
+    assert (_service.read_state(tmp_path) or {})["handles"] == {}
+
+
 def test_start_needs_the_app_and_the_tools(tmp_path: Path, pem: str) -> None:
     with pytest.raises(SettingsError, match="runshed app"):
         make(tmp_path).start(Report())

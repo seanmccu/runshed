@@ -60,6 +60,18 @@ That speed comes back without reuse:
   would run outside any VM. A slow tool install is better pinned in the pre-built image or the tools folder (one
   repo's Windows job spends about 23 of its 55 seconds installing two PowerShell modules).
 
+**A VM that can't be deleted** (#228) stays in the service's state file until a delete works: the service tries again
+every 10 minutes, and at its next start. Before, it was logged and forgotten, and kept its memory and disk. A VM whose
+name is known before it boots (Linux, macOS) is in the file from then on, so one that was booting when the service died
+is deleted too. Windows gives a sandbox's ID only once it has started.
+
+- **It gives its place back:** the next job gets a VM all the same. One that never goes would otherwise stop its system
+  for good. Where it does block a new VM (Windows Sandbox runs one at a time, and macOS two), that VM fails to boot and
+  the system pauses, as after any failed boot.
+- **Which failures count:** `sbx rm` and `tart delete` that fail, when the VM is still listed afterwards, or when the
+  list can't be read. For Windows only a `wsb stop` that times out: what else it answers for a sandbox that is gone or
+  stuck is untested.
+
 ## Each machine, and how it isolates a job
 
 Decided 2026-12-11: Windows and Linux jobs on a Windows 11 Pro PC, macOS jobs on a Mac.
@@ -232,7 +244,11 @@ setting, off by default ([below](#off-by-default)); the rest of this section is 
 - **A job already queued** for a machine that then went quiet would wait up to 24 hours, when GitHub fails it.
   From ci-runners 0.3.0, any machine's service moves such a job: after 5 minutes, it cancels the job's run and re-runs all of
   it, and the pick job sends it to GitHub's runner. All of it, because "re-run failed jobs" would reuse the pick
-  job's old answer. With no other machine running, the job waits for its own.
+  job's old answer. With no other machine running, the job waits for its own. A computer's service moves a run once
+  (#228): when the new attempt waits for a quiet machine too, a job most likely has runshed's plain label, which no
+  pick job sends elsewhere, and moving it again would start the whole run over every few minutes. It's left to wait,
+  and the log says why. The service forgets a moved run 10 minutes after it has finished, not at once, so two
+  computers that cancel it at the same time don't move it in turns.
 - **A fallback is said on the PR** (ci-runners 0.5.0), since it costs paid minutes and was only in the pick job's
   log. The pick job says it, not the service: a fallback usually means the service is off. One comment per PR,
   found again by a hidden marker and edited on later runs, including when the jobs are back. It covers only the

@@ -220,7 +220,7 @@ def public() -> tuple[str, ...]:
 def test_each_job_gets_a_sandbox_from_the_template_and_the_runner_runs_attached() -> None:
     fake = FakeRunner().on(["sbx", "exec"], done("", 0))
     linux = SbxLinux(fake, LINUX, public=public)
-    assert linux.boot("runshed-pc-linux-abc") == "runshed-pc-linux-abc"
+    assert linux.boot("runshed-pc-linux-abc") == "runshed-pc-linux-abc" and linux.named
     assert fake.calls[-3] == ("sbx", "create", "--name", "runshed-pc-linux-abc", "--no-progress", "-t",
                               REGISTRY + TAG, "--cpus", "4", "--memory", "8192m", "shell")
     # sbx's proxy connects an allowed name wherever it resolves: the sandbox is denied the private ranges and the
@@ -304,11 +304,11 @@ def test_a_sandbox_the_deny_rule_failed_for_is_deleted() -> None:
 @pytest.mark.parametrize("rm", [done("", 1, "not found"), CommandFailed(["sbx", "rm"], -1, "rm timed out")])
 def test_a_sandbox_whose_create_failed_is_deleted(create: Script, rm: Script,
                                                   caplog: pytest.LogCaptureFixture) -> None:
-    fake = FakeRunner().on(["sbx", "create"], create).on(["sbx", "rm"], rm)
+    fake = FakeRunner().on(["sbx", "create"], create).on(["sbx", "rm"], rm).on(["sbx", "ls"], done("[]"))
     with pytest.raises(CommandFailed, match="no space"):
         SbxLinux(fake, LINUX, public=public).boot("runshed-pc-linux-abc")
-    assert [c[1] for c in fake.calls] == ["create", "rm"]
-    assert fake.calls[-1] == ("sbx", "rm", "-f", "runshed-pc-linux-abc")
+    assert [c[1] for c in fake.calls][:2] == ["create", "rm"]
+    assert fake.calls[1] == ("sbx", "rm", "-f", "runshed-pc-linux-abc")
     assert ("rm timed out" in caplog.text) is isinstance(rm, Exception)   # logged, and the first error stays
 
 
@@ -389,6 +389,17 @@ def test_deleting_a_sandbox_ends_its_runner_when_sbx_doesnt(rm: Script) -> None:
     assert fake.calls[-1] == ("sbx", "rm", "-f", "runshed-pc-linux-abc")
     fake.on(["sbx", "rm"], done())
     linux.destroy("runshed-pc-linux-abc")   # again, with nothing attached: only sbx rm
+
+
+def test_a_sandbox_that_cant_be_deleted_is_an_error_and_one_that_is_gone_isnt() -> None:
+    fake = FakeRunner().on(["sbx", "rm"], done("", 1, "error: in use")).on(["sbx", "ls"], done('[{"name": "x"}]'))
+    linux = SbxLinux(fake, LINUX)
+    with pytest.raises(CommandFailed, match="in use"):
+        linux.destroy("x")
+    linux.destroy("gone")
+    fake.on(["sbx", "ls"], SIGNED_OUT)   # sbx can't say whether it's gone
+    with pytest.raises(CommandFailed, match="not signed in"):
+        linux.destroy("x")
 
 
 def listener() -> HostListener:
