@@ -17,6 +17,7 @@ from typing import Any
 import pytest
 from conftest import make_settings
 from fakes import FakeHttp, FakeRunner, done, github_http, missing, reply
+from fleet_harness import FakeBackend
 from test_macos import MACOS, Vms, installed, tarred
 from test_macos import pinned as macos_pinned
 from test_tools import pinned, zipped
@@ -522,6 +523,16 @@ def test_a_mac_serves_macos_jobs_when_its_arm64_linux_jobs_cant_run(
     app.serve(ticks=1)
     state = _service.read_state(tmp_path)
     assert state is not None and state["ready"]["macos"] is None and why in state["ready"]["linux-arm64"]
+
+
+def test_start_serves_the_other_system_when_ones_check_raises(tmp_path: Path, pem: str) -> None:
+    _github.store(tmp_path, 5, pem)
+    app = make(tmp_path, settings=make_settings(platform="darwin", RUNSHED_SERVICE_SYSTEMS="macos linux-arm64"),
+               platform="darwin")
+    good, bad = FakeBackend(), FakeBackend()
+    bad.ready_error = PermissionError(13, "Permission denied")
+    app.backends = lambda: {System.MACOS: good, System.LINUX_ARM64: bad}  # type: ignore[method-assign]
+    assert app._can_start() == {System.LINUX_ARM64: "its check failed: [Errno 13] Permission denied"}
 
 
 def test_a_mac_builds_the_arm64_template_and_serves_both(tmp_path: Path, pem: str,

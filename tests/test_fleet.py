@@ -300,6 +300,85 @@ def test_github_errors_are_logged_per_repo() -> None:
     assert h.said("me/one: down") and h.said("me/two: down")
 
 
+class Unexpected(Exception):
+    """An error runshed doesn't raise on purpose."""
+
+
+def break_call(h: Harness, monkeypatch: pytest.MonkeyPatch, call: str, repo: str = "me/one") -> None:
+    """From now on, this call to GitHub raises Unexpected for the repo."""
+    works = getattr(h.github, call)
+
+    def broken(of: str, *args: Any) -> Any:
+        if of == repo:
+            raise Unexpected("odd")
+        return works(of, *args)
+    monkeypatch.setattr(h.github, call, broken)
+
+
+@pytest.mark.parametrize("call", ["active_jobs", "jit_runner", "set_variable", "delete_variable"])
+def test_one_repos_unexpected_error_leaves_the_other_repos_served(call: str, monkeypatch: pytest.MonkeyPatch,
+                                                                  caplog: pytest.LogCaptureFixture) -> None:
+    h = Harness()   # one Windows VM at a time: me/one's job, the older one, would get it
+    h.github.jobs["me/two"] = [job("me/two", n=2, at=9_000.0)]
+    if call == "jit_runner":
+        h.github.jobs["me/one"] = [job(at=8_000.0)]
+    break_call(h, monkeypatch, call)
+    h.fleet.tick()
+    assert [s.repo for s in h.fleet.slots] == ["me/two"]
+    assert ("me/two", "RUNSHED_WINDOWS_SEEN", "10000") in h.github.variables
+    assert "me/one: " in caplog.text and "odd" in caplog.text
+    if call != "delete_variable":   # said once, without it
+        assert "Traceback" in caplog.text
+
+
+def test_when_the_list_of_repos_fails_unexpectedly_the_last_one_is_served(monkeypatch: pytest.MonkeyPatch) -> None:
+    h = Harness()
+    h.fleet.tick()
+    h.github.jobs["me/one"] = [job()]
+    h.now[0] += REPOS_SECONDS
+
+    def broken() -> dict[str, bool]:
+        raise Unexpected("odd")
+    monkeypatch.setattr(h.github, "installed_repos", broken)
+    h.fleet.tick()
+    assert h.said("can't list the Apps' repos (odd)") and [r for r, _ in h.github.made] == ["me/one"]
+
+
+def test_a_repo_that_goes_public_isnt_served_though_its_heartbeat_fails_unexpectedly(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    h = Harness()
+    h.fleet.tick()
+    h.github.private["me/one"] = False
+    h.now[0] += REPOS_SECONDS
+    break_call(h, monkeypatch, "set_variable")
+    h.fleet.tick()
+    assert h.fleet.repos == ("me/two",)
+
+
+def test_a_vm_whose_runner_cant_be_removed_gives_its_place_back(monkeypatch: pytest.MonkeyPatch) -> None:
+    h = Harness()   # one Windows VM at a time
+    h.github.jobs["me/one"] = [job()]
+    h.fleet.tick()
+    break_call(h, monkeypatch, "delete_runner")
+    h.run_threads()
+    h.github.jobs["me/one"] = [job(n=2)]
+    h.github.runner_list.clear()
+    h.fleet.tick()
+    assert len(h.github.made) == 2
+
+
+def test_a_vm_whose_deletion_fails_unexpectedly_gives_its_place_back(monkeypatch: pytest.MonkeyPatch) -> None:
+    h = Harness()
+    h.github.jobs["me/one"] = [job()]
+    h.fleet.tick()
+
+    def no_fork(handle: str) -> None:
+        raise BlockingIOError(35, "Resource temporarily unavailable")
+    monkeypatch.setattr(h.backend, "destroy", no_fork)
+    h.run_threads()
+    assert h.fleet.slots[0].phase == "done" and h.github.deleted == [("me/one", 101)]
+
+
 def test_neither_kind_of_linux_takes_the_others_jobs() -> None:
     """A Mac that serves arm64 Linux and a computer that serves x64 Linux, each with a job of both kinds queued."""
     queued = [job(label="runshed-linux", n=1), job(label="runshed-linux-arm64", n=2)]
@@ -380,6 +459,27 @@ def test_stop_removes_the_runner_of_a_vm_whose_thread_is_still_busy() -> None:
     assert "vm-y" in h.backend.destroyed and h.github.deleted == [("me/one", 101)]
     assert h.fleet.handles() == {"windows": ["vm-y"]}
     assert h.said("still busy after 60 s: its runner is removed; the next start deletes its VM")
+
+
+def test_stop_deletes_every_vm_and_runner_whatever_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    settings = make_settings()
+    h = Harness(replace(settings, windows=replace(settings.windows, max=2)))
+    h.github.jobs = {"me/one": [job()], "me/two": [job("me/two", n=2)]}
+    h.fleet.tick()
+    for slot in h.fleet.slots:
+        slot.handle = f"vm-{slot.repo}"
+    tried: list[str] = []
+
+    def destroy(handle: str) -> None:
+        tried.append(handle)
+        raise Unexpected("odd")
+    monkeypatch.setattr(h.backend, "destroy", destroy)
+    for call in ("set_variable", "delete_runner"):
+        break_call(h, monkeypatch, call)
+    h.fleet.stop(wait=0)
+    assert tried == ["vm-me/one", "vm-me/two"]
+    assert ("me/two", "RUNSHED_WINDOWS_SEEN", "0") in h.github.variables
+    assert [repo for repo, _ in h.github.deleted] == ["me/two"]
 
 
 def test_handles_and_view() -> None:
@@ -518,8 +618,9 @@ def test_a_runner_github_will_stop_using_takes_jobs_until_the_day_before() -> No
     assert check.asked == 2 and len(h.github.made) == 2
 
 
-def test_a_runner_check_that_fails_is_tried_again_in_10_minutes() -> None:
-    check = RunnerAnswers(GitHubError("HTTP 503"))
+@pytest.mark.parametrize("error", [GitHubError("HTTP 503"), ValueError("HTTP 503")])
+def test_a_runner_check_that_fails_is_tried_again_in_10_minutes(error: Exception) -> None:
+    check = RunnerAnswers(error)
     h = Harness(runner_check=check)
     h.github.jobs["me/one"] = [job()]
     h.fleet.tick()

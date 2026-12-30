@@ -16,7 +16,7 @@ from typing import Any
 
 from . import _checks, _github, _linux, _log, _macos, _pin, _power, _public, _repos, _service, _tools, _windows
 from ._errors import GitHubError, RunshedError, SettingsError
-from ._fleet import Backend, Fleet, runner_prefix
+from ._fleet import Backend, Fleet, runner_prefix, why_not_ready
 from ._github import AppInfo, GitHub
 from ._http import Http, WithGitHubToken
 from ._linux import SbxLinux
@@ -374,7 +374,7 @@ class Runshed:
         service runs the others, and its jobs wait until it is (or go to GitHub's runners, with the fallback on)."""
         self.github()  # the App is there
         why = {system: reason for system, backend in self.backends().items()
-               if (reason := backend.ready()) is not None}
+               if (reason := why_not_ready(backend)) is not None}
         if len(why) == len(self.settings.serve):
             raise SettingsError([f"{system}: {reason}" for system, reason in why.items()])
         return why
