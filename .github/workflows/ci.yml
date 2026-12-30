@@ -14,8 +14,10 @@ on:
 permissions:
   contents: read
 
+# A newer push to a pull request cancels its older run. Every other run has a group of its own, so each merge keeps its
+# result: in a shared group, GitHub would cancel a waiting run for a newer one even without cancel-in-progress.
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: true
 
 env:
@@ -149,7 +151,7 @@ jobs:
         run: |
           read -r version sha < <(python3 -c 'import tomllib; s = tomllib.load(open("src/runshed/defaults/config.toml", "rb"))["linux"]["shellcheck"]; print(s["version"], s["sha256"])')
           tarball="shellcheck-v${version}.linux.x86_64.tar.xz"
-          curl -fsSL -o "$tarball" "https://github.com/koalaman/shellcheck/releases/download/v${version}/${tarball}"
+          curl -fsSL --retry 3 --retry-all-errors -o "$tarball" "https://github.com/koalaman/shellcheck/releases/download/v${version}/${tarball}"
           echo "${sha}  ${tarball}" | sha256sum --check
           mkdir -p "$RUNNER_TEMP/bin"
           tar -xJf "$tarball" -C "$RUNNER_TEMP"
@@ -160,11 +162,12 @@ jobs:
       - name: actionlint the workflows, with shellcheck on each run step
         run: |
           tarball="actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
-          curl -fsSL -o "$tarball" "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/${tarball}"
+          curl -fsSL --retry 3 --retry-all-errors -o "$tarball" "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/${tarball}"
           echo "${ACTIONLINT_SHA256}  ${tarball}" | sha256sum --check
           tar -xzf "$tarball" actionlint
-          # the workflows, and the languages workflow a probe repo copies
-          ./actionlint -color .github/workflows/*.yml examples/runshed-languages.yml
+          # the workflows, and the example ones people copy, but for runshed-probe.yml: its runner labels are
+          # runshed's own, which actionlint doesn't know
+          ./actionlint -color .github/workflows/*.yml examples/runshed-languages.yml examples/using-pick.yml
 
   linux-template:
     # payload/linux/build.sh, run the way runshed setup runs it: as root (sudo bash -s) in the pinned base image
@@ -263,7 +266,7 @@ jobs:
       - name: gitleaks (whole history)
         run: |
           tarball="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
-          curl -fsSL -o "$tarball" "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/${tarball}"
+          curl -fsSL --retry 3 --retry-all-errors -o "$tarball" "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/${tarball}"
           echo "${GITLEAKS_SHA256}  ${tarball}" | sha256sum --check
           tar -xzf "$tarball" gitleaks
           ./gitleaks detect --source . --redact --no-banner --verbose
