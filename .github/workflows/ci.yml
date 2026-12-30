@@ -14,8 +14,10 @@ on:
 permissions:
   contents: read
 
+# A newer push to a pull request cancels its older run. Every other run has a group of its own, so each merge keeps its
+# result: in a shared group, GitHub would cancel a waiting run for a newer one even without cancel-in-progress.
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: true
 
 env:
