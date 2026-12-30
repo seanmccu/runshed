@@ -133,7 +133,7 @@ On a Mac:
   two macOS VMs of 4 GB: the test's, and one of the installed service's.
 - **What it leaves out:** `languages` doesn't check Rust, which the base VM lacks ([languages.md](languages.md)), and
   `update` is a `SKIP` when the release it starts from pins another Tart, softnet or image. It leaves arm64 Linux out
-  when that release doesn't serve it yet (0.6.0 and older).
+  when that release doesn't serve it yet (0.6.1 and older).
 
 `sleep` runs only with `--sleep`, on a Mac, and needs you: scheduling the wake needs root, so `sudo` asks for your
 password. It puts the whole Mac to sleep for 4 minutes (9 with arm64 Linux), the installed service included, and checks

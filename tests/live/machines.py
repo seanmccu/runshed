@@ -37,7 +37,7 @@ APP_FOLDER = "github-app"
 SHARED = ("windows-tools", "downloads", "tart", "macos")
 RELEASE = re.compile(r"\d+(\.\d+)+")
 ARM64_LINUX = "linux-arm64"
-ARM64_LINUX_NEEDS = "after 0.6.0"   # the oldest runshed that serves it
+ARM64_LINUX_NEEDS = "after 0.6.1"   # the oldest runshed that serves it
 # The memory limit of an arm64 Linux sandbox of the test's, in MB. A Mac runs two at once, beside a macOS VM of the
 # test's and one of the installed service's: with VMs of 4 GB, 14 GB at most, which fits in a Mac with 16 GB
 ARM64_LINUX_SIZE: Mapping[str, object] = {"memory_mb": 3072}

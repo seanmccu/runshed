@@ -111,8 +111,8 @@ def test_a_mac_tests_arm64_linux_only_when_its_named() -> None:
     assert machines.can_test("darwin") == ("macos", System.LINUX_ARM64.value)
     for platform in ("win32", "linux"):
         assert machines.can_test(platform) == machines.can_serve(platform)
-    old = machines.Runshed("python", "0.6.0", (0, 6, 0))
-    assert "needs runshed after 0.6.0" in (old.lacks(machines.ARM64_LINUX_NEEDS) or "")
+    old = machines.Runshed("python", "0.6.1", (0, 6, 1))
+    assert "needs runshed after 0.6.1" in (old.lacks(machines.ARM64_LINUX_NEEDS) or "")
 
 
 def test_a_run_needs_sbx_only_for_linux_jobs(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
