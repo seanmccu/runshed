@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.6.1 - 2026-12-29
 
 - Dependency updates
   - Actions runner 2.339.0 (was 2.338.2) in every job, without Node.js 20 ([#208](https://github.com/seanmccu/runshed/pull/208))
@@ -9,6 +9,7 @@
   - PowerShell 7.7.1 (was 7.7.0) in Windows jobs ([#208](https://github.com/seanmccu/runshed/pull/208))
   - uv 0.13.15 (was 0.13.12) in Windows jobs ([#208](https://github.com/seanmccu/runshed/pull/208))
   - Node.js 22.24.0 (was 22.23.5) in Windows jobs, a security release ([#208](https://github.com/seanmccu/runshed/pull/208))
+  - cryptography 51.0.1 (was 50.0.2) ([#211](https://github.com/seanmccu/runshed/pull/211))
 
 ## 0.6.0 - 2026-12-27
 
