@@ -240,7 +240,8 @@ setting, off by default ([below](#off-by-default)); the rest of this section is 
   counted the time asleep as a job's wait and cancelled the job. It would also have started a VM just before the Mac
   slept again. So from macOS's sleep notice to its wake notice, a pass starts no VM and cancels no run. A Mac that was
   told to sleep but keeps running with its display off, because a program asks it to, takes no jobs either until
-  it's awake: its heartbeat is off too.
+  it's awake: its heartbeat is off too. A pass under way at the sleep notice (#228) ends before its next repo, heartbeat,
+  runner or VM. The notice waits for at most the one heartbeat being written, since macOS waits only 30 seconds.
 - **A job already queued** for a machine that then went quiet would wait up to 24 hours, when GitHub fails it. From
   ci-runners 0.3.0, any machine's service moves such a job: after 5 minutes, it cancels the job's run and re-runs all of
   it, and the pick job sends it to GitHub's runner. All of it, because "re-run failed jobs" would reuse the pick job's
@@ -267,6 +268,8 @@ setting, off by default ([below](#off-by-default)); the rest of this section is 
   a stranded job uses the stale limit of the job's system from the repo, since the other machine may beat at another
   pace. The default stays 60: at a few repos it takes a small share of the limit, and it notices a crash within 3
   minutes. `runshed test` warns past half the limit.
+  When the clock is set back (#228), the service moves its stored times back with it and sends a heartbeat in that pass,
+  since the last one lies in the future.
 - **Turning the fallback off** (runshed#21): `[<system>] fallback = false` makes a system's jobs wait for its machine
   instead, for someone who would rather wait than pay, or whose jobs only work on their own machines. It was a setting
   with the default on, until #132 turned it off. The service writes the setting to each repo it serves as
