@@ -164,13 +164,14 @@ class Records(logging.Handler):
 class Harness:
     def __init__(self, settings: Settings | None = None, runner_check: RunnerCheck | None = None,
                  progress: Callable[[], bool] = lambda: True, *, github: FakeGitHub | None = None,
-                 ident: str = "a1b2c3", now: list[float] | None = None, linux: FakeBackend | None = None) -> None:
+                 ident: str = "a1b2c3", now: list[float] | None = None, linux: FakeBackend | None = None,
+                 system: System = WIN) -> None:
         self.github = github or FakeGitHub()
         self.backend = FakeBackend()
         self.now = now or [10_000.0]
         self.logs = Records().lines   # another harness's lines too, from when this one was made
         self.pending: list[Callable[[], None]] = []
-        backends: dict[System, Backend] = {WIN: self.backend}
+        backends: dict[System, Backend] = {system: self.backend}
         if linux is not None:
             backends[System.LINUX] = linux
         self.fleet = Fleet(settings or make_settings(), cast(GitHub, self.github), backends, "pc",

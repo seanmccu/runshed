@@ -167,6 +167,55 @@ def test_a_runs_on_with_runsheds_label_runs_on_runsheds_runners() -> None:
         (Runs.RUNSHED, "linux"), (Runs.RUNSHED, None), (Runs.OTHER, "linux")]
 
 
+def test_an_arm64_linux_job_is_never_read_as_x64_nor_the_other_way_round() -> None:
+    def read_as(runs_on: str) -> tuple[Runs, str | None]:
+        found, = jobs("ci.yml", f"jobs:\n  a:\n    runs-on: {runs_on}\n")
+        return found.runs, found.system
+    assert read_as("[self-hosted, runshed-linux-arm64]") == (Runs.RUNSHED, "linux-arm64")
+    assert read_as("[self-hosted, runshed-linux]") == (Runs.RUNSHED, "linux")
+    assert read_as("[self-hosted, runshed-linux-armv7]")[0] is Runs.OTHER   # not a label of runshed's
+    for label in ("ubuntu-24.04-arm", "ubuntu-22.04-arm", "my-linux-arm64", "ubuntu-aarch64"):
+        assert read_as(label) == (Runs.GITHUB, "linux-arm64"), label
+    for label in ("ubuntu-latest", "ubuntu-24.04", "linux-alarm", "ubuntu-farm-4"):
+        assert read_as(label) == (Runs.GITHUB, "linux"), label
+    assert read_as("[self-hosted, Linux, ARM64]") == (Runs.OTHER, "linux-arm64")
+    assert read_as("macos-15") == (Runs.GITHUB, "macos")
+
+
+BOTH_LINUX = ("jobs:\n  x64:\n    runs-on: ubuntu-24.04\n  arm:\n    runs-on: ubuntu-24.04-arm\n"
+              "  mine:\n    runs-on: [self-hosted, runshed-linux]\n"
+              "  mine-arm:\n    runs-on: [self-hosted, runshed-linux-arm64]\n  odd:\n    runs-on: my-runner\n")
+
+
+def test_a_workflow_with_both_kinds_of_linux_keeps_them_apart() -> None:
+    found = jobs("ci.yml", BOTH_LINUX)
+    assert [(j.name, j.runs, j.system) for j in found[:4]] == [
+        ("x64", Runs.GITHUB, "linux"), ("arm", Runs.GITHUB, "linux-arm64"),
+        ("mine", Runs.RUNSHED, "linux"), ("mine-arm", Runs.RUNSHED, "linux-arm64")]
+    off = {**OFF, "linux-arm64": False}
+    mac = changes(found, "", off, ("macos", "linux-arm64"))
+    assert "  arm:   # now runs-on: ubuntu-24.04-arm\n    runs-on: [self-hosted, runshed-linux-arm64]\n" in mac
+    assert "  x64:   # now runs-on: ubuntu-24.04\n    # this computer doesn't serve linux jobs" in mac
+    assert "runshed-<linux, linux-arm64, windows or macos>" in mac
+    pc = changes(found, "", off, ("windows", "linux"))
+    assert "  x64:   # now runs-on: ubuntu-24.04\n    runs-on: [self-hosted, runshed-linux]\n" in pc
+    assert "  arm:   # now runs-on: ubuntu-24.04-arm\n    # this computer doesn't serve linux-arm64 jobs" in pc
+    assert "runshed-<linux, windows or macos>" in pc
+
+
+def test_a_picked_arm64_job_says_an_older_pick_pin_needs_updating() -> None:
+    on = {**ON, "linux-arm64": True}
+    line = "    runs-on: ${{ fromJSON(needs.pick.outputs.linux-arm64) }}\n"
+    hint = "    # the pick job's pin needs a version of the pick workflow with this output: update an older one"
+    new = changes(jobs("ci.yml", "jobs:\n  a:\n    runs-on: ubuntu-24.04-arm\n"), "u", on, ("linux-arm64",))
+    assert line.strip() in new and hint not in new   # the pick job it adds is runshed's newest
+    has = f"jobs:\n  pick:\n    uses: {PICK}\n  a:\n    runs-on: ubuntu-24.04-arm\n  b:\n    runs-on: ubuntu-latest\n"
+    old = changes(jobs("ci.yml", has), "u", on, ("linux-arm64",))
+    assert line + hint in old and old.count(hint) == 1
+    other = jobs("ci.yml", has)[:1] + jobs("x.yml", "jobs:\n  a:\n    runs-on: ubuntu-24.04-arm\n")
+    assert hint in changes(other, PICK, on, ("linux-arm64",))   # another workflow's pin, for the pick job it adds
+
+
 def test_route_follows_each_systems_fallback_and_what_is_served_here() -> None:
     def how(runs_on: str, fallback: dict[str, bool], served: tuple[str, ...] = ("windows",)) -> str:
         return route(Job("ci.yml", "x", Runs.GITHUB, runs_on), fallback, served)

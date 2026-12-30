@@ -50,8 +50,14 @@ class System(StrEnum):
     """The systems jobs can ask for. Each runner has the label runshed-<system> (Names.label)."""
 
     WINDOWS = "windows"
-    LINUX = "linux"
+    LINUX = "linux"               # x64
+    LINUX_ARM64 = "linux-arm64"   # on a Mac with Apple silicon: a system of its own, so no x64 job lands there
     MACOS = "macos"
+
+    @property
+    def table(self) -> str:
+        """The table of config.toml with its settings: [linux] for both kinds, as a computer serves one of them."""
+        return "linux" if self is System.LINUX_ARM64 else self.value
 
 
 @dataclass(frozen=True)
@@ -70,7 +76,8 @@ class Names:
 
     def _variable(self, system: System, what: str) -> str:
         middle = f"{self.test.upper()}_" if self.test else ""
-        return f"RUNSHED_{middle}{system.value.upper()}_{what}"
+        # GitHub allows no dash in a variable's name: RUNSHED_LINUX_ARM64_SEEN
+        return f"RUNSHED_{middle}{system.value.upper().replace('-', '_')}_{what}"
 
     def seen(self, system: System) -> str:
         """The repo variable the heartbeat writes: when this computer last ran jobs for this system."""
@@ -86,7 +93,7 @@ class Names:
         return self._variable(system, "FALLBACK")
 
     def overflow_after(self, system: System) -> str:
-        """The repo variable with this system's overflow limit ([<system>] overflow_after), there only while it's
+        """The repo variable with this system's overflow limit (overflow_after in its table), there only while it's
         set and the fallback is on."""
         return self._variable(system, "OVERFLOW_AFTER")
 
@@ -108,15 +115,21 @@ class Names:
 
 
 def can_serve(platform: str = sys.platform) -> tuple[System, ...]:
-    """The systems this computer can run jobs for: Windows and Linux (in sbx) on Windows, macOS (in Tart) on a Mac,
-    Linux (in sbx) on Linux."""
+    """The systems this computer can run jobs for: Windows and Linux (in sbx) on Windows, macOS (in Tart) and arm64
+    Linux (in sbx) on a Mac, Linux (in sbx) on Linux."""
     if platform == "win32":
         return (System.WINDOWS, System.LINUX)
     if platform == "darwin":
-        return (System.MACOS,)
+        return (System.MACOS, System.LINUX_ARM64)
     if platform.startswith("linux"):
         return (System.LINUX,)
     return ()
+
+
+def serves_by_default(platform: str = sys.platform) -> tuple[System, ...]:
+    """What [service] systems = [] means: all this computer can run, but arm64 Linux, which a Mac serves only when the
+    setting names it."""
+    return tuple(system for system in can_serve(platform) if system is not System.LINUX_ARM64)
 
 
 @dataclass(frozen=True)
@@ -205,8 +218,14 @@ class Settings:
     cancel_obsolete_runs: bool = True     # a queued run a newer run of its workflow and branch replaced is cancelled
     cancel_conflicted_runs: bool = True   # a queued run of a pull request with a merge conflict is cancelled
 
+    def _of(self, system: System) -> WindowsSettings | LinuxSettings | MacosSettings:
+        """The settings of the system's table (System.table)."""
+        tables: dict[str, WindowsSettings | LinuxSettings | MacosSettings] = {
+            "windows": self.windows, "linux": self.linux, "macos": self.macos}
+        return tables[system.table]
+
     def max(self, system: System) -> int:
-        return {System.WINDOWS: self.windows.max, System.LINUX: self.linux.max, System.MACOS: self.macos.max}[system]
+        return self._of(system).max
 
     @property
     def runner_version(self) -> str:
@@ -220,8 +239,7 @@ class Settings:
 
     def fallback(self, system: System) -> bool:
         """Whether this system's jobs go to GitHub's runners while this computer is off, or wait (the default)."""
-        return {System.WINDOWS: self.windows.fallback, System.LINUX: self.linux.fallback,
-                System.MACOS: self.macos.fallback}[system]
+        return self._of(system).fallback
 
     def overflow_after(self, system: System) -> int | None:
         """How many of this system's jobs may wait for a free VM before the pick job sends new ones to GitHub's
@@ -234,12 +252,10 @@ class Settings:
         return None if self.fallback(system) else self._overflow_set(system)
 
     def _overflow_set(self, system: System) -> int | None:
-        return {System.WINDOWS: self.windows.overflow_after, System.LINUX: self.linux.overflow_after,
-                System.MACOS: self.macos.overflow_after}[system]
+        return self._of(system).overflow_after
 
     def warm(self, system: System) -> int:
-        return {System.WINDOWS: self.windows.warm, System.LINUX: self.linux.warm,
-                System.MACOS: self.macos.warm}[system]
+        return self._of(system).warm
 
 
 def tables(s: Settings) -> dict[str, Any]:
@@ -413,7 +429,8 @@ def settings_from_values(values: Mapping[Key, object], defaults: Path = DEFAULTS
         if sizes.warm > sizes.max:
             v.problem(f"{v.name(f'{name}.warm')} ({sizes.warm}) is more than {v.name(f'{name}.max')} ({sizes.max})")
     result = Settings(
-        defaults=defaults, config=config, repos=repos, serve=tuple(serve) or possible, probe_repo=probe,
+        defaults=defaults, config=config, repos=repos, serve=tuple(serve) or serves_by_default(platform),
+        probe_repo=probe,
         app_name=v.text("github.app_name"),
         poll_seconds=v.integer("service.poll_seconds", minimum=5, maximum=300),
         heartbeat_seconds=v.integer("service.heartbeat_seconds", minimum=30, maximum=600),

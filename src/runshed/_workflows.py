@@ -12,13 +12,18 @@ from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
 
+from ._settings import System
+
 # The pick workflow, as a job calls it: uses: <owner>/runshed/.github/workflows/pick.yml@<ref>
 PICK_USES = re.compile(r"^[\w.-]+/runshed/\.github/workflows/pick\.yml@\S+$")
 # Where the examples are: whoever installed runshed from PyPI has no copy of them
 EXAMPLES = "https://github.com/seanmccu/runshed/blob/main"
 _KEY = re.compile(r"^(\s*)([\w-]+):\s*(.*?)\s*$")
-# runshed's label in a runs-on: runshed-<system>, or runshed-${{ <expression> }} (a matrix naming each entry's system)
-_RUNSHED = re.compile(r"\brunshed-((windows|linux|macos)\b|\$\{\{)")
+# runshed's label in a runs-on: runshed-<system>, or runshed-${{ <expression> }} (a matrix naming each entry's system).
+# The whole label: runshed-linux isn't in runshed-linux-arm64
+_RUNSHED = re.compile(rf"\brunshed-(({'|'.join(System)})(?![\w-])|\$\{{\{{)")
+# An arm64 runner's label: GitHub's (ubuntu-24.04-arm), or a self-hosted one's (ARM64)
+_ARM64 = re.compile(r"(?<![a-z0-9])(arm|arm64|aarch64)(?![a-z0-9])")
 
 
 class Runs(Enum):
@@ -41,14 +46,16 @@ class Job:
 
     @property
     def system(self) -> str | None:
-        """The system a job runs, from its runs-on: linux, windows or macos; None when runs-on doesn't say (an
-        expression, a matrix, a label of its own)."""
+        """The system a job runs, from its runs-on: linux, linux-arm64, windows or macos; None when runs-on doesn't say
+        (an expression, a matrix, a label of its own)."""
         text = self.runs_on.lower()
         if "${{" in text:
             return None
+        if label := _RUNSHED.search(text):
+            return label.group(1)
         for system, words in (("windows", ("windows",)), ("macos", ("macos",)), ("linux", ("ubuntu", "linux"))):
             if any(w in text for w in words):
-                return system
+                return "linux-arm64" if system == "linux" and _ARM64.search(text) else system
         return None
 
 
@@ -171,6 +178,9 @@ def changes(found: list[Job], uses: str, fallback: Mapping[str, bool], served: C
     with the pick job to add (uses: the pick workflow at its pinned ref) where a workflow has none. "" when there's
     nothing to change."""
     out: list[str] = []
+    # What to put for a job whose system runs-on doesn't say: arm64 Linux only where it's served
+    unknown = f"<linux, {'linux-arm64, ' if 'linux-arm64' in served else ''}windows or macos>"
+    pinned = any(j.runs is Runs.PICK for j in found)   # uses is then the pin the repo has, which may be an old one
     for workflow in dict.fromkeys(j.workflow for j in found):
         here = [j for j in found if j.workflow == workflow]
         moving = [(j, route(j, fallback, served)) for j in here if j.runs is Runs.GITHUB]
@@ -192,11 +202,14 @@ def changes(found: list[Job], uses: str, fallback: Mapping[str, bool], served: C
                 continue
             if how == "pick" and pick is not None:
                 needs = job.needs if pick in job.needs else (*job.needs, pick)
-                output = "[matrix.system]" if matrix else f".{job.system or '<linux, windows or macos>'}"
+                output = "[matrix.system]" if matrix else f".{job.system or unknown}"
                 out += [f"    needs: {needs[0] if len(needs) == 1 else '[' + ', '.join(needs) + ']'}",
                         f"    runs-on: ${{{{ fromJSON(needs.{pick}.outputs{output}) }}}}"]
+                if pinned and job.system == "linux-arm64":
+                    out.append(f"    # the {pick} job's pin needs a version of the pick workflow with this output: "
+                               "update an older one")
             else:
-                label = ("${{ matrix.system }}" if matrix else job.system or "<linux, windows or macos>")
+                label = ("${{ matrix.system }}" if matrix else job.system or unknown)
                 out.append(f"    runs-on: [self-hosted, \"runshed-{label}\"]" if matrix else
                            f"    runs-on: [self-hosted, runshed-{label}]")
             if matrix:
