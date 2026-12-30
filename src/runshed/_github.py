@@ -18,7 +18,7 @@ import shutil
 import threading
 import time
 from collections import OrderedDict
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -35,7 +35,7 @@ from ._keys import private_dir, write_private
 API = "https://api.github.com"
 NEW_APP_URL = "https://github.com/settings/apps/new"
 APPS_URL = "https://github.com/settings/apps"
-REPOS_PAGE = 100   # repos per page of the installation's list
+PAGE = 100   # items per page of a list read to its end: the most GitHub gives
 CACHED_ANSWERS = 1000   # GET answers kept for their ETag: many times what one pass over the repos reads
 PERMISSIONS = {"administration": "write", "actions": "write", "actions_variables": "write", "metadata": "read",
                "pull_requests": "read"}
@@ -446,12 +446,38 @@ class GitHub:
     def send(self, method: str, path: str, body: Any = None, *, etag: str | None = None,
              app: StoredApp | None = None) -> Response:
         """The request as an App's installation (app's, else the one _route picks), and GitHub's answer as it
-        came."""
+        came. A 401 says GitHub no longer takes the token, as after the App was uninstalled and installed again: the
+        request is sent once more, with a new one. That's safe for any method: GitHub did nothing for the first."""
         app = app or self._route(path)
-        headers = {**_HEADERS, "Authorization": f"Bearer {self._installation_token(app)}"}
-        if etag:
-            headers["If-None-Match"] = etag
-        return self._http.request(method, self._api + path, json=body, headers=headers, timeout=30)
+
+        def answer(token: str) -> Response:
+            headers = {**_HEADERS, "Authorization": f"Bearer {token}"}
+            if etag:
+                headers["If-None-Match"] = etag
+            return self._http.request(method, self._api + path, json=body, headers=headers, timeout=30)
+
+        token = self._installation_token(app)
+        first = answer(token)
+        if first.status != 401:
+            return first
+        with self._lock:
+            if self._tokens.get(app.app_id, ("", 0.0))[0] == token:   # else another thread has renewed it already
+                del self._tokens[app.app_id]
+        return answer(self._installation_token(app))
+
+    def _pages(self, path: str, key: str, app: StoredApp | None = None) -> Iterator[Any]:
+        """Each item of a list GitHub gives in pages, under key in each answer. The next page is read only
+        when one is full, so a short list costs one request."""
+        page, joined = 1, "&" if "?" in path else "?"
+        while True:
+            data = self.call("GET", f"{path}{joined}per_page={PAGE}&page={page}", app=app)
+            items = data.get(key) if isinstance(data, dict) else None
+            if not isinstance(items, list):
+                raise GitHubError(f"GitHub's list of {key}, {path}, is not what it should be")
+            yield from items
+            if len(items) < PAGE:
+                return
+            page += 1
 
     # ---- what the service asks ----
 
@@ -469,23 +495,14 @@ class GitHub:
         found: dict[str, bool] = {}
         branches: dict[str, str] = {}
         for app, info in self._serving():
-            page = 1
-            while True:
-                data = self.call("GET", f"/installation/repositories?per_page={REPOS_PAGE}&page={page}", app=app)
-                repos = data.get("repositories") if isinstance(data, dict) else None
-                if not isinstance(repos, list):
-                    raise GitHubError(f"GitHub's list of App {info.slug}'s repos is not what it should be")
-                for repo in repos:
-                    name = repo.get("full_name") if isinstance(repo, dict) else None
-                    # Only the owner's repos: an installation on the owner has no others
-                    if (isinstance(name, str) and name.split("/")[0].lower() == info.owner.lower()
-                            and not repo.get("archived")):
-                        found[name] = bool(repo.get("private"))
-                        if isinstance(repo.get("default_branch"), str):
-                            branches[name] = repo["default_branch"]
-                if len(repos) < REPOS_PAGE:
-                    break
-                page += 1
+            for repo in self._pages("/installation/repositories", "repositories", app):
+                name = repo.get("full_name") if isinstance(repo, dict) else None
+                # Only the owner's repos: an installation on the owner has no others
+                if (isinstance(name, str) and name.split("/")[0].lower() == info.owner.lower()
+                        and not repo.get("archived")):
+                    found[name] = bool(repo.get("private"))
+                    if isinstance(repo.get("default_branch"), str):
+                        branches[name] = repo["default_branch"]
         with self._lock:
             self._default_branches = branches
         return found
@@ -498,24 +515,26 @@ class GitHub:
     def active_jobs(self, repo: str) -> ActiveJobs:
         """The repo's queued jobs, the runners running its jobs in progress, and the runs they belong to. A run is in
         progress once its first job (the pick job) has started, so queued jobs are looked for in queued and
-        in-progress runs."""
-        jobs: list[QueuedJob] = []
+        in-progress runs. A run that starts between the two lists is in both, so each run's jobs are read once, after
+        both. Each job counts once too, as it was read last: a list that changes between two pages can repeat one."""
+        jobs: dict[int, QueuedJob] = {}
         running: set[str] = set()
         found: dict[int, Run] = {}
         for status in ("queued", "in_progress"):
             runs = self.call("GET", f"/repos/{repo}/actions/runs?status={status}&per_page=50")
             for run in runs.get("workflow_runs", []) if isinstance(runs, dict) else []:
                 found[int(run["id"])] = _run(run)
-                path = f"/repos/{repo}/actions/runs/{int(run['id'])}/jobs?filter=latest&per_page=100"
-                listed = self.call("GET", path)
-                for job in listed.get("jobs", []) if isinstance(listed, dict) else []:
-                    if job.get("status") == "queued":
-                        jobs.append(QueuedJob(repo, int(job["id"]), int(run["id"]), str(job.get("name", "")),
-                                              tuple(str(label).lower() for label in job.get("labels", [])),
-                                              _timestamp(job.get("created_at"))))
-                    elif job.get("status") == "in_progress" and job.get("runner_name"):
-                        running.add(str(job["runner_name"]))
-        return ActiveJobs(jobs, frozenset(running), tuple(found.values()))
+        for run_id in found:
+            for job in self._pages(f"/repos/{repo}/actions/runs/{run_id}/jobs?filter=latest", "jobs"):
+                job_id = int(job["id"])
+                jobs.pop(job_id, None)
+                if job.get("status") == "queued":
+                    jobs[job_id] = QueuedJob(repo, job_id, run_id, str(job.get("name", "")),
+                                             tuple(str(label).lower() for label in job.get("labels", [])),
+                                             _timestamp(job.get("created_at")))
+                elif job.get("status") == "in_progress" and job.get("runner_name"):
+                    running.add(str(job["runner_name"]))
+        return ActiveJobs(list(jobs.values()), frozenset(running), tuple(found.values()))
 
     def mergeable_state(self, repo: str, number: int) -> str:
         """What GitHub says about merging a pull request: "dirty" when it has a merge conflict, "clean", "behind",
