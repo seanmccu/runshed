@@ -40,7 +40,7 @@ setting that says what it does and what to run after a change.
 | `[github] repos` | empty: all | narrows the private repos the App is installed on to these, for a computer that should serve only some |
 | `[github] probe_repo` | empty | where the probe workflow and the languages workflow are, for `test --workflow` |
 | `[github] app_name` | runshed | the name `app` offers for a new App |
-| `[service] systems` | empty: all it can | the systems this computer serves (`windows`, `linux` on Windows; `macos` on a Mac; `linux` on Linux) |
+| `[service] systems` | empty: all it can, but `linux-arm64` | the systems this computer serves (`windows`, `linux` on Windows; `macos`, `linux-arm64` on a Mac; `linux` on Linux); [arm64 Linux jobs](#arm64-linux-jobs-on-a-mac) run only where it's named |
 | `[service] poll_seconds` | 15 | how often it looks for queued jobs |
 | `[service] heartbeat_seconds` | 60 | how often it writes the heartbeat ([below](#the-heartbeats-pace)) |
 | `[service] job_timeout_minutes` | 120 | a longer job's VM is deleted |
@@ -63,6 +63,20 @@ setting that says what it does and what to run after a change.
 | `[macos] memory_mb`, `cpus` | 8192, 4 | memory and CPUs per macOS VM |
 | `[macos] dns` | 1.1.1.1, 8.8.8.8 | the DNS servers jobs use |
 
+## arm64 Linux jobs on a Mac
+
+A Mac serves macOS jobs only, unless your `config.toml` names `linux-arm64` too:
+
+```toml
+[service]
+systems = ["macos", "linux-arm64"]
+```
+
+It is a system of its own: its jobs ask for `runs-on: [self-hosted, runshed-linux-arm64]`, and its repo variables are
+`RUNSHED_LINUX_ARM64_...`. So a job for `runshed-linux`, which expects x64, never runs on a Mac, and an arm64 job never
+on an x64 computer. It has no table of its own: the `[linux]` settings hold for it, as a computer serves one kind of
+Linux.
+
 ## The heartbeat's pace
 
 Each heartbeat is a call per repo and system, and the App's limit of 5,000 calls an hour (each App's, for an
@@ -72,5 +86,6 @@ for its count of waiting jobs. The pick job reads it: a heartbeat 3 times as old
 network, the jobs of a system whose fallback is on go to GitHub's runners within 3 heartbeats. A slower heartbeat makes
 fewer calls and notices a crash later: at 120 seconds, the limit fits about 50 repos.
 
-Your workflows don't change: the service writes the stale limit to each repo as `RUNSHED_<SYSTEM>_STALE_SECONDS`.
+Your workflows don't change: the service writes the stale limit to each repo as `RUNSHED_<SYSTEM>_STALE_SECONDS`
+(`<SYSTEM>` is `WINDOWS`, `LINUX`, `LINUX_ARM64` or `MACOS`).
 `runshed test` says how many calls the heartbeat takes, and warns past half the limit.

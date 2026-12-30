@@ -300,6 +300,18 @@ def test_github_errors_are_logged_per_repo() -> None:
     assert h.said("me/one: down") and h.said("me/two: down")
 
 
+def test_neither_kind_of_linux_takes_the_others_jobs() -> None:
+    """A Mac that serves arm64 Linux and a computer that serves x64 Linux, each with a job of both kinds queued."""
+    queued = [job(label="runshed-linux", n=1), job(label="runshed-linux-arm64", n=2)]
+    for platform, system in (("darwin", System.LINUX_ARM64), ("linux", System.LINUX)):
+        h = Harness(make_settings(platform=platform, RUNSHED_SERVICE_SYSTEMS=system.value), system=system)
+        h.github.jobs["me/one"] = queued
+        h.fleet.tick()
+        assert len(h.github.made) == 1 and h.github.labels == ["self-hosted", f"runshed-{system}"]
+        assert h.github.made[0][1].startswith(f"runshed-pc-a1b2c3-{system}-")
+        assert {name for _, name, _ in h.github.variables} == {Names().seen(system)}
+
+
 def test_clean_up_deletes_what_an_earlier_run_left() -> None:
     h = Harness()
     h.github.runner_list["me/one"] = [RunnerInfo(1, "runshed-pc-windows-aa", False, False),
