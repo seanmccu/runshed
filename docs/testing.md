@@ -136,14 +136,15 @@ On a Mac:
   when that release doesn't serve it yet (0.6.0 and older).
 
 `sleep` runs only with `--sleep`, on a Mac, and needs you: scheduling the wake needs root, so `sudo` asks for your
-password. It puts the whole Mac to sleep for 4 minutes (9 with arm64 Linux), the installed service included, and checks that the service
-turned its heartbeat off first and on again after the wake, that it left jobs alone in between, and that a job's time
-in the queue counts from the wake. With `--system macos --system linux-arm64`, it also checks that after the wake the
-arm64 Linux job gets no VM, and its system no heartbeat, until sbx lets traffic through again, and that the macOS job
-doesn't wait for that. Run it from a terminal on the Mac's desktop. For a Mac without a screen, a remote
-desktop will do: it may freeze or disconnect during the sleep, and the test goes on. Close every SSH session to the
-Mac first: while one is open, the Mac only turns its display off and keeps running, and the scenario is a `SKIP` that
-says so.
+password. It puts the whole Mac to sleep for 4 minutes (9 with arm64 Linux), the installed service included, and checks
+that the service turned its heartbeat off first and on again after the wake, that it left jobs alone in between, and
+that a job's time in the queue counts from the wake. With `--system macos --system linux-arm64`, it also checks that
+after the wake the arm64 Linux job gets no VM, and its system no heartbeat, until the service's 4-minute wait is over
+([design.md](design.md#arm64-linux-on-a-mac)), and that the macOS job doesn't wait for that.
+
+Run it from a terminal on the Mac's desktop. For a Mac without a screen, a remote desktop will do: it may freeze or
+disconnect during the sleep, and the test goes on. Close every SSH session to the Mac first: while one is open, the
+Mac only turns its display off and keeps running, and the scenario is a `SKIP` that says so.
 
 ```sh
 uv run python tests/live run --only sleep --sleep
@@ -151,7 +152,7 @@ uv run python tests/live run --only sleep --sleep --system macos --system linux-
 ```
 
 A whole run takes about 35 minutes on a computer that serves Windows and Linux, without `--paid`, and about 40
-on a Mac with one VM at a time. Most scenarios take a minute or two, `quiet` about 4.5 (a job has to wait past the
+on a Mac with one VM at a time. On arm64 Linux alone it takes about 25. Most scenarios take a minute or two, `quiet` about 4.5 (a job has to wait past the
 time after which runshed would move it), `queue-timeout` about 7 (a job has to wait 2 minutes behind another that
 keeps the VM), `languages` about 6.5 (a fresh VM installs Java, .NET and Rust), and `obsolete-run` and
 `conflicted-run` 3 to 4 each on Linux (a job keeps the one VM busy for 2 minutes while other runs queue behind it).

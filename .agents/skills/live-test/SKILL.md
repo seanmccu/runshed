@@ -57,11 +57,11 @@ When to run what:
 - **`--paid`** adds the scenarios that send a job to GitHub's runners, which costs Actions minutes: `list` marks them
   `paid`. Run it for a change to the fallback, the pick job or overflow, and before a release.
 
-- **`--sleep`** adds `sleep`, which puts a Mac to sleep for 4 minutes (9 with arm64 Linux) and needs the maintainer, for `sudo`. Never run it
-  yourself: give the maintainer the command, `uv run python tests/live run --only sleep --sleep`, for a change to
-  `_power.py` or to what the service does around a sleep. For arm64 Linux's wait after a wake, add
-  `--system macos --system linux-arm64`. It's started from a terminal on the Mac's desktop, over a
-  remote desktop if it has no screen, with every SSH session to the Mac closed, yours too: one keeps it from sleeping.
+- **`--sleep`** adds `sleep`, which puts a Mac to sleep for 4 minutes (9 with arm64 Linux) and needs the maintainer,
+  for `sudo`. Never run it yourself: give the maintainer the command, `uv run python tests/live run --only sleep
+  --sleep`, for a change to `_power.py` or to what the service does around a sleep. For arm64 Linux's wait after a
+  wake, add `--system macos --system linux-arm64`. It's started from a terminal on the Mac's desktop, over a remote
+  desktop if it has no screen, with every SSH session to the Mac closed, yours too: one keeps it from sleeping.
 
 While a run uses the checkout, don't run `uv sync` or `uv run` in it: they can reinstall the package each machine's
 `serve` runs from. Use `.venv`'s Python, or a second worktree.
