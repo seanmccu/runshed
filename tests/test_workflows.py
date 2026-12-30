@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from runshed._workflows import PICK_JOB, Job, Runs, changes, clone_of, jobs, read, route
 
 PICK = "seanmccu/runshed/.github/workflows/pick.yml@0123456789abcdef0123456789abcdef01234567"
@@ -154,7 +156,8 @@ def test_changes_use_the_pick_job_a_workflow_has_and_skip_the_rest() -> None:
     printed = changes(found, "u", ON, ALL)
     assert "  gate:   # now runs-on: ubuntu-latest\n    needs: [done, choose]\n" \
            "    runs-on: ${{ fromJSON(needs.choose.outputs.linux) }}" in printed
-    assert "local:" not in printed and printed.count("Add the pick job") == 1
+    assert "  local:   # now runs-on: [self-hosted, runshed-linux]\n    needs: choose\n" in printed
+    assert "done:" not in printed and printed.count("Add the pick job") == 1
     assert "  runshed-pick:\n    uses: u\n" in printed and "needs: runshed-pick" in printed
     assert changes(jobs("ci.yml", text)[:2], "u", ON, ALL) == ""
 
@@ -260,3 +263,71 @@ def test_changes_mix_plain_and_picked_jobs_by_system() -> None:
     assert "  lin:   # now runs-on: ubuntu-24.04\n    needs: pick\n" \
            "    runs-on: ${{ fromJSON(needs.pick.outputs.linux) }}\n" in printed
     assert printed.count("Add the pick job") == 1
+
+
+@pytest.mark.parametrize("quote", ['"', "'"])
+def test_a_quoted_uses_is_the_pick_job_all_the_same(quote: str) -> None:
+    text = (f"jobs:\n  pick:\n    uses: {quote}{PICK}{quote}  # pinned\n  a:\n    needs: pick\n"
+            "    runs-on: ${{ fromJSON(needs.pick.outputs.linux) }}\n")
+    found = jobs("ci.yml", text)
+    assert [j.runs for j in found] == [Runs.PICK, Runs.PICKED]
+    assert found[0].uses == PICK   # repo add prints it for another workflow
+
+
+def test_a_comment_after_jobs_hides_no_job() -> None:
+    assert list(where("jobs:  # what CI runs\n  a:\n    runs-on: ubuntu-latest\n")) == ["a"]
+
+
+def test_a_list_at_its_keys_own_indentation_is_read() -> None:
+    text = ("jobs:\n  a:\n    needs:\n    - build\n    - lint  # last\n    runs-on:\n    - self-hosted\n"
+            "    - runshed-linux\n    steps:\n    - uses: actions/checkout@v6\n    - run: ls\n"
+            "  b:\n    runs-on: ubuntu-latest\n")
+    found = jobs("ci.yml", text)
+    assert [(j.name, j.runs, j.needs) for j in found] == [
+        ("a", Runs.RUNSHED, ("build", "lint")), ("b", Runs.GITHUB, ())]
+
+
+def test_repo_add_keeps_a_need_written_at_its_keys_own_indentation() -> None:
+    text = "jobs:\n  a:\n    needs:\n    - build\n    runs-on: ubuntu-latest\n"
+    assert "needs: [build, pick]" in changes(jobs("ci.yml", text), "u", ON, ALL)
+
+
+@pytest.mark.parametrize("fallback", [ON, OFF], ids=["fallback-on", "fallback-off"])
+@pytest.mark.parametrize(("label", "needs", "has"), [
+    ("windows-11-arm", "arm64", "windows VMs are x64"), ("windows-11-vs2026-arm", "arm64", "windows VMs are x64"),
+    ("macos-15-intel", "x64", "macos VMs are arm64"), ("macos-26-intel", "x64", "macos VMs are arm64"),
+    ("macos-15-large", "x64", "macos VMs are arm64"), ("macos-latest-large", "x64", "macos VMs are arm64")])
+def test_repo_add_offers_no_runner_with_another_cpu(label: str, needs: str, has: str,
+                                                    fallback: dict[str, bool]) -> None:
+    printed = changes(jobs("ci.yml", f"jobs:\n  a:\n    runs-on: {label}\n"), "u", fallback, ALL)
+    assert printed.endswith(f"  a:   # now runs-on: {label}\n    # it needs {needs}, and runshed's {has}: "
+                            "leave the job on GitHub's runners\n")
+    assert "Add the pick job" not in printed
+
+
+@pytest.mark.parametrize(("label", "system"), [
+    ("windows-2025-vs2026", "windows"), ("macos-latest", "macos"), ("macos-26", "macos"),
+    ("macos-15-xlarge", "macos"), ("macos-latest-xlarge", "macos")])
+def test_repo_add_still_offers_a_runner_with_the_same_cpu(label: str, system: str) -> None:
+    printed = changes(jobs("ci.yml", f"jobs:\n  a:\n    runs-on: {label}\n"), "", OFF, ALL)
+    assert f"    runs-on: [self-hosted, runshed-{system}]\n" in printed
+
+
+PLAIN = ("jobs:\n  lin:\n    needs: build\n    runs-on: [self-hosted, runshed-linux]\n"
+         "  win:\n    runs-on: [self-hosted, runshed-windows]\n")
+PLAIN_MATRIX = "jobs:\n  a:\n    runs-on: [self-hosted, \"runshed-${{ matrix.system }}\"]\n"
+
+
+def test_a_plain_label_gets_the_pick_jobs_lines_once_its_systems_fallback_is_on() -> None:
+    printed = changes(jobs("ci.yml", PLAIN), "u", {**OFF, "linux": True}, ALL)
+    assert printed.count("Add the pick job") == 1 and "  pick:\n    uses: u\n" in printed
+    assert printed.endswith("  lin:   # now runs-on: [self-hosted, runshed-linux]\n    needs: [build, pick]\n"
+                            "    runs-on: ${{ fromJSON(needs.pick.outputs.linux) }}\n")   # and win is left alone
+    matrix = changes(jobs("ci.yml", PLAIN_MATRIX), "u", {**OFF, "linux": True}, ALL)
+    assert "    runs-on: ${{ fromJSON(needs.pick.outputs[matrix.system]) }}\n" in matrix
+
+
+def test_a_plain_label_with_the_fallback_off_is_left_alone() -> None:
+    assert changes(jobs("ci.yml", PLAIN), "", OFF, ALL) == ""
+    assert changes(jobs("ci.yml", PLAIN), "", OFF, ("macos",)) == ""   # served by another computer: still right
+    assert changes(jobs("ci.yml", PLAIN_MATRIX), "", {**OFF, "linux": True}, ("windows",)) == ""

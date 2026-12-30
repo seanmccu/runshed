@@ -31,8 +31,7 @@ def check(github: GitHub, settings: Settings, runner: Runner, report: Report, re
     # served here has the fallback on
     pick = (any(fallback[s] for s in served) if jobs is None else
             any(j.runs in (_workflows.Runs.PICK, _workflows.Runs.PICKED) or
-                (j.runs is _workflows.Runs.GITHUB and _workflows.route(j, fallback, served) == "pick")
-                for j in jobs))
+                _workflows.route(j, fallback, served) == "pick" for j in jobs))
     report.section(f"Repo {repo}")
     installed = github.installed_repos()
     name = next((n for n in installed if n.lower() == repo.lower()), None)
@@ -56,7 +55,7 @@ def check(github: GitHub, settings: Settings, runner: Runner, report: Report, re
     if jobs is None:
         report.warn(f"workflows not checked: {unread}")
         return None
-    _check_workflows(report, repo, clone, jobs, fallback, adding=adding)
+    _check_workflows(report, repo, clone, jobs, fallback, served, adding=adding)
     return jobs
 
 
@@ -76,7 +75,7 @@ def add(github: GitHub, settings: Settings, runner: Runner, report: Report, repo
         return ""
     fallback, served = fallbacks(settings)
     uses = next((j.uses for j in jobs if j.runs is _workflows.Runs.PICK), None)
-    needed = any(j.runs is _workflows.Runs.GITHUB and _workflows.route(j, fallback, served) == "pick" for j in jobs)
+    needed = any(_workflows.route(j, fallback, served) == "pick" for j in jobs)
     if uses is None and needed:
         try:
             heads = runner.run(["git", "ls-remote", f"https://github.com/{PICK_REPO}.git",
@@ -212,7 +211,7 @@ def _clone_jobs(runner: Runner, repo: str, clone: Path) -> tuple[list[_workflows
 
 
 def _check_workflows(report: Report, repo: str, clone: Path, jobs: list[_workflows.Job],
-                     fallback: dict[str, bool], *, adding: bool) -> None:
+                     fallback: dict[str, bool], served: list[str], *, adding: bool) -> None:
     if not jobs:
         report.bad(f"no workflow jobs in {clone / '.github' / 'workflows'}")
         return
@@ -228,9 +227,12 @@ def _check_workflows(report: Report, repo: str, clone: Path, jobs: list[_workflo
                 report.good(f"{where} is the pick job")
             case _workflows.Runs.PICKED:
                 report.good(f"{where} runs where the pick job says")
-            case _workflows.Runs.RUNSHED if job.system is not None and fallback[job.system]:
+            case _workflows.Runs.RUNSHED if _workflows.route(job, fallback, served) == "pick":
+                # A matrix doesn't say its systems here: those served with the fallback on
+                on = [job.system] if job.system is not None else [s for s in served if fallback[s]]
+                tables = " and ".join(dict.fromkeys(f"[{System(s).table}]" for s in on))
                 report.say(f"{where} always waits for runshed's runners ({job.runs_on}), though "
-                           f"[{System(job.system).table}] fallback is on: the pick job would send it to GitHub's "
+                           f"{tables} fallback is on: the pick job would send it to GitHub's "
                            "runners while they're off")
             case _workflows.Runs.RUNSHED:
                 report.good(f"{where} runs on runshed's runners ({job.runs_on})")
