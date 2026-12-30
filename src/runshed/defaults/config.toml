@@ -103,13 +103,15 @@ sites = ["sh.rustup.rs", "static.rust-lang.org", "index.crates.io", "static.crat
 
 # ---- The GitHub Actions runner, for every system ---------------------------------------------------------
 # GitHub stops sending jobs to one 63 days after a newer release. Each system's build is checked against its sha256:
-# Windows' when setup downloads the tools, Linux's while it builds the template, macOS's while it builds the base VM.
+# Windows' when setup downloads the tools, Linux's (x64, or arm64 for linux-arm64) while it builds the template, macOS's
+# while it builds the base VM.
 # Apply with runshed setup, then runshed restart.
 [runner]
 # renovate: datasource=github-releases depName=actions/runner
 version = "2.339.0"
 win_x64_sha256 = "49e22434985b55afba13e17301bdb2a67eee043f5528f65f261a6e7dda2bfded"
 linux_x64_sha256 = "f0838d46be1acab720e7d01fdb60ff7b3b5b6c763c3de9d045aadfcbbb4a1599"
+linux_arm64_sha256 = "e129f0ffb318df105d5bfe077981e1e064fda500be5e9f115574f490d0e21429"
 osx_arm64_sha256 = "663c02b9a236af59c56083952e19e0e8a92db6118f6dd6bb57f65bb40085d1a0"
 
 # ---- Linux jobs, in sbx (Docker Sandboxes) -----------------------------------------------------------
@@ -156,21 +158,23 @@ version = "0.56.0"
 deb_sha256 = "3c21d2aa7303861ae0a6b11d2237f823275ef7b7a6e0fc71893bf54ec1519e87"
 
 # shellcheck (GitHub's Linux runners have it; the base image doesn't), checked against its sha256 while setup builds
-# the template.
+# the template: sha256 is the x64 build's, arm64_sha256 the one for linux-arm64.
 [linux.shellcheck]
 # renovate: datasource=github-releases depName=koalaman/shellcheck
 version = "0.12.0"
 sha256 = "28827970d4166f58329182a0593f506ea54b40e34f18414ff43392baff9dc754"
+arm64_sha256 = "ce1d8583a588c1065afc6808ee2d80746d463228323281e625300b3c5df35491"
 
 # rustup, Rust's installer, without a toolchain: GitHub's Linux runners have it, and Rust jobs call it (rustup toolchain
 # install). A job's toolchain downloads during the job, from [languages.rust]'s sites. rustup-init for
-# x86_64-unknown-linux-gnu, checked against its sha256 (static.rust-lang.org publishes it beside the file) while setup
-# builds the template; its own updates are off, so this pin decides. Apply with runshed setup (it builds a new
-# template), then runshed restart.
+# x86_64-unknown-linux-gnu (sha256), or aarch64-unknown-linux-gnu for linux-arm64 (arm64_sha256), checked while setup
+# builds the template (static.rust-lang.org publishes each sha256 beside its file); its own updates are off, so this
+# pin decides. Apply with runshed setup (it builds a new template), then runshed restart.
 [linux.rustup]
 # renovate: datasource=github-tags depName=rust-lang/rustup
 version = "1.29.3"
 sha256 = "b1c8cb14e30889e7e2999e6b69e62d9e9b9ffc0f4df8180564d306d9680e6c55"
+arm64_sha256 = "9f608c142e0e38a78957d0661ba1dfaf0b6fb37184cfaa4b9a0aa57af6184282"
 
 # ---- macOS jobs, in Tart -----------------------------------------------------------------------------
 # Each job gets a copy-on-write clone of a base VM that runshed setup builds, deleted when the job ends. Its network

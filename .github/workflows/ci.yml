@@ -164,25 +164,38 @@ jobs:
   linux-template:
     # payload/linux/build.sh, run the way runshed setup runs it: as root (sudo bash -s) in the pinned base image
     # ([linux] image, here a container rather than an sbx sandbox), with the pinned runner, shellcheck and rustup and
-    # their sha256s, all from the defaults, and the container's PATH as the job's (setup passes sbx exec's). A broken download, sha256 or script fails here, before a machine builds a
-    # template from it, and so does a Renovate pull request that changes one of those pins. The probes don't run
-    # here (GitHub's runners reach private addresses), nor the Windows and macOS payload (Windows Sandbox, Tart).
-    name: Linux template build (payload/linux/build.sh)
-    runs-on: ubuntu-latest
+    # their sha256s, all from the defaults, and the container's PATH as the job's (setup passes sbx exec's). Once for
+    # each CPU, on a runner that has it: x64, and arm64 for linux-arm64 on a Mac. A broken download, sha256 or script
+    # fails here, before a machine builds a template from it, and so does a Renovate pull request that changes one of
+    # those pins. The probes don't run here (GitHub's runners reach private addresses), nor the Windows and macOS
+    # payload (Windows Sandbox, Tart).
+    name: Linux template build (${{ matrix.cpu }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - cpu: x64
+            os: ubuntu-latest
+          - cpu: arm64
+            os: ubuntu-24.04-arm
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: build.sh as root in the base image, with the pins from the defaults
+        env:
+          CPU: ${{ matrix.cpu }}
         run: |
           set -o pipefail
           read -r image runner_version runner_sha256 shellcheck_version shellcheck_sha256 rustup_version \
             rustup_sha256 < <(python3 -c '
-          import tomllib
+          import os, tomllib
           d = tomllib.load(open("src/runshed/defaults/config.toml", "rb"))
+          cpu = os.environ["CPU"]
+          sha = "arm64_sha256" if cpu == "arm64" else "sha256"
           r, s, u = d["runner"], d["linux"]["shellcheck"], d["linux"]["rustup"]
-          print(d["linux"]["image"], r["version"], r["linux_x64_sha256"], s["version"], s["sha256"], u["version"],
-                u["sha256"])')
-          echo "image $image, runner $runner_version, shellcheck $shellcheck_version, rustup $rustup_version"
+          print(d["linux"]["image"], r["version"], r[f"linux_{cpu}_sha256"], s["version"], s[sha], u["version"], u[sha])')
+          echo "$CPU, image $image, runner $runner_version, shellcheck $shellcheck_version, rustup $rustup_version"
           docker run -d --name build "$image" sleep infinity
           job_path=$(docker exec -u agent build printenv PATH)
           docker exec -i build sudo bash -s -- "$runner_version" "$runner_sha256" "$shellcheck_version" \

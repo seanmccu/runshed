@@ -139,6 +139,7 @@ class Tool:
     name: str
     version: str
     sha256: str
+    arm64_sha256: str = ""   # the arm64 build's, for a tool of the Linux template: sha256 is then the x64 build's
 
 
 @dataclass(frozen=True)
@@ -179,6 +180,13 @@ class LinuxSettings:
     sites: tuple[str, ...] = ()   # what each job's sandbox is allowed besides sbx's policy: its languages' sites
     names: Names = Names()        # the template's name
     overflow_after: int | None = None
+    arm64: bool = False           # the sandboxes are arm64: this computer serves linux-arm64
+
+    @property
+    def template_pins(self) -> tuple[str, ...]:
+        """The version and sha256 of each tool in the template, for the sandboxes' CPU: build.sh's arguments."""
+        return tuple(text for tool in (self.runner, self.shellcheck, self.rustup)
+                     for text in (tool.version, tool.arm64_sha256 if self.arm64 else tool.sha256))
 
 
 @dataclass(frozen=True)
@@ -262,7 +270,8 @@ def tables(s: Settings) -> dict[str, Any]:
     """The settings as config.toml lays them out (what config --json prints), with the files they came from: a key
     has the same name here as in the TOML. A setting with no default (overflow_after) is there only when it's set."""
     def tool(t: Tool) -> dict[str, str]:
-        return {"version": t.version, "sha256": t.sha256}
+        return {"version": t.version, "sha256": t.sha256} | (
+            {"arm64_sha256": t.arm64_sha256} if t.arm64_sha256 else {})
 
     def overflow(limit: int | None) -> dict[str, int]:
         return {} if limit is None else {"overflow_after": limit}
@@ -278,7 +287,8 @@ def tables(s: Settings) -> dict[str, Any]:
                     "cancel_obsolete_runs": s.cancel_obsolete_runs,
                     "cancel_conflicted_runs": s.cancel_conflicted_runs},
         "runner": {"version": w.runner.version, "win_x64_sha256": w.runner.sha256,
-                   "linux_x64_sha256": lx.runner.sha256, "osx_arm64_sha256": m.runner.sha256},
+                   "linux_x64_sha256": lx.runner.sha256, "linux_arm64_sha256": lx.runner.arm64_sha256,
+                   "osx_arm64_sha256": m.runner.sha256},
         "linux": {"max": lx.max, "fallback": lx.fallback, **overflow(lx.overflow_after), "warm": lx.warm,
                   "memory_mb": lx.memory_mb, "cpus": lx.cpus,
                   "image": lx.base_image, "sbx": {"version": lx.sbx.version, "deb_sha256": lx.sbx.sha256},
@@ -294,15 +304,13 @@ def tables(s: Settings) -> dict[str, Any]:
     }
 
 
-def _tool(v: _config.Values, name: str, table: str, sha: str = "sha256") -> Tool:
-    """A pinned download: [table] version, and its sha256 (sha: the key, for the runner's per-system builds)."""
-    return Tool(name, v.match((*table.split("."), "version"), _VERSION, "a version"),
-                v.match((*table.split("."), sha), _SHA256, "a sha256 (64 hex digits)"))
-
-
-def _runner(v: _config.Values, sha: str) -> Tool:
-    return Tool("runner", v.match(("runner", "version"), _VERSION, "a version"),
-                v.match(("runner", sha), _SHA256, "a sha256 (64 hex digits)"))
+def _tool(v: _config.Values, name: str, table: str, sha: str = "sha256", arm64_sha: str = "") -> Tool:
+    """A pinned download: [table] version, and its sha256 (sha: the key, for the runner's per-system builds).
+    arm64_sha: the key of its arm64 build's, for a tool of the Linux template."""
+    def sha256(key: str) -> str:
+        return v.match((*table.split("."), key), _SHA256, "a sha256 (64 hex digits)")
+    return Tool(name, v.match((*table.split("."), "version"), _VERSION, "a version"), sha256(sha),
+                sha256(arm64_sha) if arm64_sha else "")
 
 
 def _dns(v: _config.Values, key: Key) -> tuple[str, ...]:
@@ -388,7 +396,7 @@ def settings_from_values(values: Mapping[Key, object], defaults: Path = DEFAULTS
         warm=v.optional_integer("windows.warm", minimum=0, maximum=1) or 0,
         memory_mb=v.integer("windows.memory_mb", minimum=2048),
         dns=_dns(v, ("windows", "dns")),
-        runner=_runner(v, "win_x64_sha256"),
+        runner=_tool(v, "runner", "runner", "win_x64_sha256"),
         git=_tool(v, "git", "windows.git"),
         pwsh=_tool(v, "pwsh", "windows.pwsh"),
         uv=_tool(v, "uv", "windows.uv"),
@@ -406,11 +414,12 @@ def settings_from_values(values: Mapping[Key, object], defaults: Path = DEFAULTS
         base_image=v.match("linux.image", _IMAGE,
                            "a Docker Hub image pinned by digest (docker.io/<namespace>/<name>@sha256:...)"),
         sbx=_tool(v, "sbx", "linux.sbx", "deb_sha256"),
-        runner=_runner(v, "linux_x64_sha256"),
-        shellcheck=_tool(v, "shellcheck", "linux.shellcheck"),
-        rustup=_tool(v, "rustup", "linux.rustup"),
+        runner=_tool(v, "runner", "runner", "linux_x64_sha256", "linux_arm64_sha256"),
+        shellcheck=_tool(v, "shellcheck", "linux.shellcheck", arm64_sha="arm64_sha256"),
+        rustup=_tool(v, "rustup", "linux.rustup", arm64_sha="arm64_sha256"),
         sites=sites,
         names=names,
+        arm64=System.LINUX_ARM64 in serve,
     )
     macos = MacosSettings(
         max=v.integer("macos.max", minimum=1, maximum=MACOS_MAX),
@@ -423,7 +432,7 @@ def settings_from_values(values: Mapping[Key, object], defaults: Path = DEFAULTS
         base_image=v.match("macos.image", _OCI_IMAGE, "a Tart image pinned by digest (<registry>/<name>@sha256:...)"),
         tart=_tool(v, "tart", "macos.tart"),
         softnet=_tool(v, "softnet", "macos.softnet"),
-        runner=_runner(v, "osx_arm64_sha256"),
+        runner=_tool(v, "runner", "runner", "osx_arm64_sha256"),
     )
     for name, sizes in (("linux", linux), ("macos", macos)):
         if sizes.warm > sizes.max:

@@ -477,7 +477,7 @@ so a new runner leaves 49 days to update. Nothing updated the pins but someone r
     Renovate's service runs a repo every four hours, but only once a day until one of its update PRs is merged, at any
     hour. A daily run can miss four hours every week, and then no PR ever opens.
 - **The sha256s are `pin`'s:** Renovate changes a tool's version, but has no documented way to fetch the sha256 of one
-  file in a release (the runner has three). So the tools the VMs get come in one PR labelled `needs-pin`; on its
+  file in a release (the runner has four). So the tools the VMs get come in one PR labelled `needs-pin`; on its
   branch, `runshed pin --checksums` writes the sha256 GitHub publishes for each pinned version. rustup has git tags,
   not GitHub releases: Renovate follows its tags, and `pin` takes its sha256 from the file Rust publishes beside
   `rustup-init`. Node.js has no files on GitHub: both read nodejs.org's list of releases, and `pin` takes the sha256

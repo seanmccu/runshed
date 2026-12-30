@@ -40,7 +40,7 @@ setting that says what it does and what to run after a change.
 | `[github] repos` | empty: all | narrows the private repos the App is installed on to these, for a computer that should serve only some |
 | `[github] probe_repo` | empty | where the probe workflow and the languages workflow are, for `test --workflow` |
 | `[github] app_name` | runshed | the name `app` offers for a new App |
-| `[service] systems` | empty: all it can, but `linux-arm64` | the systems this computer serves (`windows`, `linux` on Windows; `macos`, `linux-arm64` on a Mac; `linux` on Linux); [arm64 Linux jobs](#arm64-linux-jobs-on-a-mac) run only where it's named |
+| `[service] systems` | empty: all it can, except `linux-arm64` | the systems this computer serves (`windows`, `linux` on Windows; `macos`, `linux-arm64` on a Mac; `linux` on Linux); [arm64 Linux jobs](#arm64-linux-jobs-on-a-mac) run only where it's named |
 | `[service] poll_seconds` | 15 | how often it looks for queued jobs |
 | `[service] heartbeat_seconds` | 60 | how often it writes the heartbeat ([below](#the-heartbeats-pace)) |
 | `[service] job_timeout_minutes` | 120 | a longer job's VM is deleted |

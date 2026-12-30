@@ -61,6 +61,12 @@ def test_the_template_tag_follows_the_pins_and_the_script() -> None:
     assert template_tag(other) != TAG
     rustup = make_settings(RUNSHED_SERVICE_SYSTEMS="linux", RUNSHED_LINUX_RUSTUP_SHA256="0" * 64).linux
     assert template_tag(rustup) != TAG
+    # arm64 sandboxes have a template of their own, which follows the arm64 sha256s
+    arm64 = replace(LINUX, arm64=True)
+    assert template_tag(arm64) != TAG
+    changed = replace(LINUX.rustup, arm64_sha256="0" * 64)
+    assert template_tag(replace(arm64, rustup=changed)) != template_tag(arm64)
+    assert template_tag(replace(LINUX, rustup=changed)) == TAG
     assert "\r" not in build_script() and build_script().startswith("#!/usr/bin/env bash\n")
 
 
@@ -122,6 +128,15 @@ def test_build_makes_the_template_in_a_throwaway_sandbox_and_removes_old_ones() 
     assert not any(c[:3] == ("sbx", "template", "rm") and "other:1" in c[-1] for c in fake.calls)
     assert texts(report) == [f"template {TAG} built from docker.io/sbx/shell-docker-image",
                              "removed the old template runshed-linux:old"]
+
+
+def test_arm64_sandboxes_build_with_the_arm64_sha256s() -> None:
+    arm64 = make_settings(platform="darwin", RUNSHED_SERVICE_SYSTEMS="macos linux-arm64").linux
+    fake = runner().on(["sbx", "exec"], done("... template ready\n"))
+    SbxLinux(fake, arm64).build(Report())
+    script = next(c for c in fake.calls if c[:3] == ("sbx", "exec", "-i"))
+    assert script[8:14] == (arm64.runner.version, arm64.runner.arm64_sha256, arm64.shellcheck.version,
+                            arm64.shellcheck.arm64_sha256, arm64.rustup.version, arm64.rustup.arm64_sha256)
 
 
 def test_a_service_with_a_test_name_builds_and_removes_only_its_own_templates() -> None:

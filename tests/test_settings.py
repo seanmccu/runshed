@@ -79,6 +79,22 @@ def test_the_linux_settings_hold_for_arm64_linux() -> None:
     assert (off.fallback(arm), off.overflow_after(arm), off.overflow_unused(arm)) == (False, None, 8)
 
 
+def test_only_a_computer_that_serves_arm64_linux_builds_with_its_checksums() -> None:
+    arm64 = make_settings(platform="darwin", RUNSHED_SERVICE_SYSTEMS="linux-arm64")
+    others = [make_settings(platform="darwin"), make_settings(platform="linux"),
+              make_settings(RUNSHED_SERVICE_SYSTEMS="windows linux")]
+    assert arm64.linux.arm64 and not any(s.linux.arm64 for s in others)
+    pinned = tables(arm64)
+    assert pinned["linux"] == tables(others[0])["linux"] and pinned["runner"] == tables(others[0])["runner"]
+    runner, shellcheck, rustup = pinned["runner"], pinned["linux"]["shellcheck"], pinned["linux"]["rustup"]
+    assert arm64.linux.template_pins == (
+        runner["version"], runner["linux_arm64_sha256"], shellcheck["version"], shellcheck["arm64_sha256"],
+        rustup["version"], rustup["arm64_sha256"])
+    for s in others:
+        assert s.linux.template_pins == (runner["version"], runner["linux_x64_sha256"], shellcheck["version"],
+                                         shellcheck["sha256"], rustup["version"], rustup["sha256"])
+
+
 def test_system_names() -> None:
     names = make_settings().names
     assert names == Names() and names.label(System.WINDOWS) == "runshed-windows"
@@ -177,6 +193,9 @@ def test_an_environment_variable_wins_and_splits_a_list(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize(("text", "environ", "problem"), [
     ('[runner]\nversion = "1.0.0"\n', {}, "pins stay"),
+    (f'[runner]\nlinux_arm64_sha256 = "{"0" * 64}"\n', {}, "pins stay"),
+    (f'[linux.shellcheck]\narm64_sha256 = "{"0" * 64}"\n', {}, "pins stay"),
+    ("", {"RUNSHED_LINUX_RUSTUP_ARM64_SHA256": "0" * 64}, "would change linux.rustup.arm64_sha256, a pin"),
     ("", {"RUNSHED_RUNNER_VERSION": "1.0.0"}, "RUNSHED_RUNNER_VERSION would change runner.version, a pin"),
     ('[github]\nrepo = ["me/x"]\n', {}, "sets github.repo, which isn't one of these settings"),
     ('[github]\nrepos = "me/x"\n', {}, "github.repos must be a list of text"),

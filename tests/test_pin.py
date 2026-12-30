@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 from fakes import FakeHttp, reply
 
-from runshed import _pin
+from runshed import _config, _pin
 from runshed._errors import GitHubError, SettingsError
 from runshed._http import WithGitHubToken
 from runshed._settings import DEFAULTS
@@ -56,11 +56,12 @@ def test_no_digest_or_no_old_release_fails() -> None:
 
 
 def test_each_tool_names_its_file() -> None:
-    tags = ("v1.2.3", "v2.5.0.windows.2", "v7.7.0", "v1.2.3", "v0.11.0", "v0.55.0", "0.13.10", "v1.2.3", "2.42.0",
-            "0.26.0")
+    tags = ("v1.2.3", "v2.5.0.windows.2", "v7.7.0", "v1.2.3", "v1.2.3", "v0.11.0", "v0.11.0", "v0.55.0",
+            "0.13.10", "v1.2.3", "2.42.0", "0.26.0")
     assert [t.asset(t.version(tag)) for t, tag in zip(_pin.TOOLS, tags, strict=True)] == [
         "actions-runner-win-x64-1.2.3.zip", "Git-2.5.0.2-64-bit.tar.bz2", "PowerShell-7.7.0-win-x64.zip",
-        "actions-runner-linux-x64-1.2.3.tar.gz", "shellcheck-v0.11.0.linux.x86_64.tar.xz",
+        "actions-runner-linux-x64-1.2.3.tar.gz", "actions-runner-linux-arm64-1.2.3.tar.gz",
+        "shellcheck-v0.11.0.linux.x86_64.tar.xz", "shellcheck-v0.11.0.linux.aarch64.tar.xz",
         "DockerSandboxes-linux-amd64-ubuntu2404.deb", "uv-x86_64-pc-windows-msvc.zip",
         "actions-runner-osx-arm64-1.2.3.tar.gz", "tart.tar.gz", "softnet.tar.gz"]
     assert [t.version(tag) for t, tag in zip(_pin.TOOLS[-2:], tags[-2:], strict=True)] == ["2.42.0", "0.26.0"]
@@ -206,6 +207,27 @@ def test_rustups_sha256_must_be_there() -> None:
         _pin.tagged_of(http, _pin.RUSTUP, "1.29.3")
     with pytest.raises(GitHubError, match="HTTP 404"):
         _pin.tagged_of(FakeHttp(), _pin.RUSTUP, "1.29.3")
+
+
+def test_the_linux_templates_tools_have_one_version_and_a_sha256_for_each_cpu() -> None:
+    linux = {"actions/runner", "koalaman/shellcheck", "rust-lang/rustup"}
+    keys: dict[_config.Key, set[_config.Key]] = {}
+    for tool in (*_pin.TOOLS, *_pin.TAGGED):
+        if tool.repo in linux and tool.version_key[0] != "windows":
+            keys.setdefault(tool.version_key, set()).add(tool.sha_key)
+    assert keys[("runner", "version")] >= {("runner", "linux_x64_sha256"), ("runner", "linux_arm64_sha256")}
+    for name in ("shellcheck", "rustup"):
+        assert keys[("linux", name, "version")] == {("linux", name, "sha256"), ("linux", name, "arm64_sha256")}
+
+
+def test_a_release_without_its_arm64_file_isnt_taken() -> None:
+    arm64 = next(t for t in _pin.TOOLS if t.sha_key == ("linux", "shellcheck", "arm64_sha256"))
+    http = FakeHttp().on("GET", r"koalaman/shellcheck/releases", reply(200, [
+        release("v0.13.0", "2026-11-01T00:00:00Z", "shellcheck-v0.13.0.linux.x86_64.tar.xz")]))
+    with pytest.raises(GitHubError, match="no shellcheck-v0.13.0.linux.aarch64.tar.xz"):
+        _pin.newest(http, arm64, NOW)
+    with pytest.raises(GitHubError, match="aarch64-unknown-linux-gnu/rustup-init.sha256 gave no sha256"):
+        _pin.newest_tagged(rustup_http(), _pin.ARM64_RUSTUP, NOW)   # Rust publishes only the x64 one there
 
 
 def test_rustup_is_pinned_in_the_defaults_where_its_tool_says() -> None:
