@@ -15,6 +15,8 @@ from ._settings import STALE_BEATS, STALE_DEFAULT, STRANDED_BEATS, Settings, Sys
 
 # How long a cancelled run may take to finish: before it's re-run, or before a dropped one is forgotten
 RERUN_WAIT_SECONDS = 600
+# GitHub fails a job that waited this long for a runner: a moved run that can't be read for as long is forgotten
+QUEUED_AT_MOST_SECONDS = 24 * 3600
 # The start of the line the service logs, once, for an App that may not read pull requests (the live test looks for it)
 NO_PULLS = "may not read pull requests"
 
@@ -43,6 +45,8 @@ class Canceller:
         self.serving_since = now   # when this service started serving, or the computer last woke (cancel_expired)
         # (repo, run): when it was cancelled, to re-run, and its attempt then (another computer's re-run adds one)
         self._moving: dict[tuple[str, int], tuple[float, int]] = {}
+        # (repo, run): when a run that was moved was last seen unfinished. It's moved once (move_stranded)
+        self._moved: dict[tuple[str, int], float] = {}
         # (repo, run): when it was dropped, which is cancelled for good and never re-run (drop), and its attempt then
         self._dropped: dict[tuple[str, int], tuple[float, int]] = {}
         self._no_pulls: set[str] = set()   # accounts whose App may not read pull requests: no conflict check there
@@ -56,7 +60,12 @@ class Canceller:
         heartbeat is as old, its run
         is cancelled, then re-run: the pick job then sends it to GitHub's runner. Any machine's service does this,
         for any system, so the PC moves the Mac's jobs and the Mac the PC's. Not for a system whose fallback is off
-        in the repo (RUNSHED_<SYSTEM>_FALLBACK false): its jobs wait for its machine, and a re-run would too."""
+        in the repo (RUNSHED_<SYSTEM>_FALLBACK false): its jobs wait for its machine, and a re-run would too.
+
+        A run is moved once. One whose new attempt waits for a quiet machine again most likely has a job with
+        runshed's plain label, which no pick job sends elsewhere: moving it again would start all of it over every few
+        minutes, without end. It's left to wait, and the log says why, once. A run that can't be read or cancelled
+        keeps no other from being moved: it's logged, and tried again on the next tick."""
         beats: dict[System, float | None] = {}
         waits: dict[System, bool] = {}
         limits: dict[System, float] = {}
@@ -81,8 +90,19 @@ class Canceller:
             if beat is None or now - beat >= limits[system]:
                 runs.add(job.run_id)
         for run_id in sorted(runs):
-            _, attempt = self._github.run_state(repo, run_id)
-            self._github.cancel_run(repo, run_id)
+            if (repo, run_id) in self._moved:
+                self._once(f"left-{repo}-{run_id}", logging.WARNING,
+                           f"{repo}: run {run_id} was run again once, and a job of it waits for a machine that went "
+                           "quiet again: left to wait. A job goes to GitHub's runners only when its runs-on comes "
+                           f"from the pick job: runshed repo add {repo} prints what to change")
+                continue
+            try:
+                _, attempt = self._github.run_state(repo, run_id)
+                self._github.cancel_run(repo, run_id)
+            except RunshedError as e:
+                self._once(f"move-{repo}-{run_id}-{e}", logging.ERROR,
+                           f"{repo}: cancelling run {run_id}, to run it again: {e}")
+                continue
             self._moving[(repo, run_id)] = (now, attempt)
             log.warning(f"{repo}: run {run_id} has a job waiting for a machine that went quiet: cancelled, "
                         "to run again on GitHub's runners")
@@ -106,20 +126,22 @@ class Canceller:
     def rerun_cancelled(self, now: float) -> None:
         """Re-runs each run move_stranded cancelled, once it has finished. Another computer may have moved the same
         run: once its attempt has gone up, that one re-ran it, and there's nothing left to do."""
+        self._forget_moved(now)
         for (repo, run_id), (since, attempt) in list(self._moving.items()):
             try:
                 status, now_attempt = self._github.run_state(repo, run_id)
                 if now_attempt > attempt:
-                    self._rerun_by_another(repo, run_id)
+                    self._rerun_by_another(repo, run_id, now)
                 elif status == "completed":
                     try:
                         self._github.rerun(repo, run_id)
                     except RunshedError:
                         if self._github.run_state(repo, run_id)[1] <= attempt:
                             raise
-                        self._rerun_by_another(repo, run_id)
+                        self._rerun_by_another(repo, run_id, now)
                         continue
                     del self._moving[(repo, run_id)]
+                    self._moved[(repo, run_id)] = now
                     log.info(f"{repo}: run {run_id} runs again, on GitHub's runners for the quiet machine")
                 elif now - since > RERUN_WAIT_SECONDS:
                     del self._moving[(repo, run_id)]
@@ -128,9 +150,26 @@ class Canceller:
             except RunshedError as e:
                 log.error(f"{repo}: re-running run {run_id}: {e}")
 
-    def _rerun_by_another(self, repo: str, run_id: int) -> None:
+    def _rerun_by_another(self, repo: str, run_id: int, now: float) -> None:
         del self._moving[(repo, run_id)]
+        self._moved[(repo, run_id)] = now
         log.info(f"{repo}: run {run_id} runs again: another computer re-ran it")
+
+    def _forget_moved(self, now: float) -> None:
+        """Forgets each moved run once it's gone, or has been finished for RERUN_WAIT_SECONDS. Not as soon as it has
+        finished: another computer may have cancelled it to move it too, and forgetting it then would let the two
+        move it in turns, without end. One that can't be read is kept until its jobs can't be waiting any more."""
+        for (repo, run_id), unfinished in list(self._moved.items()):
+            limit = RERUN_WAIT_SECONDS
+            try:
+                status, _ = self._github.run_state(repo, run_id, missing_ok=True)
+            except RunshedError as e:
+                status, limit = "unknown", QUEUED_AT_MOST_SECONDS
+                self._once(f"moved-{repo}-{run_id}", logging.ERROR, f"{repo}: checking moved run {run_id}: {e}")
+            if status == "" or (status in ("completed", "unknown") and now - unfinished > limit):
+                del self._moved[(repo, run_id)]
+            elif status not in ("completed", "unknown"):
+                self._moved[(repo, run_id)] = now
 
     # ---- runs a newer push or a merge conflict made pointless ----
 
