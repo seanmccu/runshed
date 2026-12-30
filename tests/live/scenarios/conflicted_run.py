@@ -17,7 +17,7 @@ from collections.abc import Sequence
 from github import BASE_BRANCHES, PULL_BRANCHES, pushed_text, pushed_workflow, tag
 from machines import Results, Skip, Stop, World
 
-from scenarios import Scenario
+from scenarios import Scenario, one_system
 
 HOLD = 150             # how long a job keeps the VM busy, so that the pull request's run queues behind it
 START_SECONDS = 600    # for that job to start: a Windows VM takes 1 to 4 minutes
@@ -31,7 +31,7 @@ NO_PERMISSION = ("the App the test uses has no Pull requests: Read-only permissi
 
 
 def run(world: World, systems: Sequence[str], results: Results) -> None:
-    system = "linux" if "linux" in systems else systems[0]
+    system = one_system(systems)
     repo = world.github
     repo.put(f".github/workflows/{pushed_workflow(system)}", pushed_text(system, 0))   # its run needs no wait
     pc = world.machine("pc1", [system], most=1)

@@ -15,8 +15,8 @@ from scenarios import Scenario
 
 LOGGED_SECONDS = 120   # the runner's line comes once its program ends, a little after its job
 # How each system's runner gets its config, with *** in its place (_windows.run, _linux.run, _macos.run)
-RUNNERS = {"windows": r"DEBUG ran wsb exec .* -JitConfig \*\*\*",
-           "linux": r"DEBUG ran sbx exec .* --jitconfig '\*\*\*'",
+SBX = r"DEBUG ran sbx exec .* --jitconfig '\*\*\*'"
+RUNNERS = {"windows": r"DEBUG ran wsb exec .* -JitConfig \*\*\*", "linux": SBX, "linux-arm64": SBX,
            "macos": r"DEBUG ran \S*tart exec .* --jitconfig '\*\*\*'"}
 REQUEST = r"DEBUG GET https://api\.github\.com/\S+: HTTP 200 after "
 SECRETS = {"a runner's config": r"[A-Za-z0-9+/=]{200,}",   # base64, some thousand characters

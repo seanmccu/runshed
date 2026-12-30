@@ -20,12 +20,14 @@ from scenarios import (  # noqa: E402
     debug_log,
     every,
     example_workflow,
+    one_system,
     pick_workflow,
     picked_job,
     sleep,
 )
 from scenarios.overflow import number  # noqa: E402
 
+from runshed._fleet import WAKE_SECONDS  # noqa: E402
 from runshed._settings import Names, System  # noqa: E402
 
 
@@ -126,6 +128,31 @@ def test_the_sleep_scenario_sees_a_job_handled_while_the_mac_slept() -> None:
     assert sleep.handled("") == []
 
 
+def test_the_sleep_scenario_knows_when_each_systems_vm_started_after_the_wake() -> None:
+    log = (f"2026-12-29 21:00:00,100 INFO {sleep.OFF}\n2026-12-29 21:09:00,200 INFO {sleep.ON}\n"
+           "2026-12-29 21:09:00,201 INFO linux-arm64: no new VM for 240 s after this computer woke\n"
+           "2026-12-29 21:09:09,000 INFO me/x: macos runner runshed-mac-ab12-macos-cd34 for a queued job\n"
+           "2026-12-29 21:13:21,000 INFO me/x: linux-arm64 runner runshed-mac-ab12-linux-arm64-ef56 for a queued job\n")
+    assert sleep.start_delay(log, "macos") == 9 and sleep.start_delay(log, "linux-arm64") == 261
+    assert sleep.start_delay(log, "linux") is None   # another system than linux-arm64
+    assert sleep.start_delay(log.replace(sleep.ON, "still asleep"), "macos") is None
+    before = "2026-12-29 20:59:00,000 INFO me/x: macos runner before for a queued job\n"
+    assert sleep.start_delay(before + log, "macos") == 9
+
+
+def test_with_arm64_linux_a_job_may_wait_longer_than_the_services_wait_after_a_wake() -> None:
+    assert WAKE_SECONDS == {System.LINUX_ARM64: sleep.WAIT}
+    assert sleep.limit(["macos"]) == sleep.LIMIT
+    # The wait, a look for jobs, and a minute for the sandbox to start and take its job
+    assert sleep.limit(["macos", "linux-arm64"]) * 60 >= sleep.WAIT + sleep.POLL + 60
+    assert sleep.WAIT > 3 * sleep.POLL   # the heartbeat is read twice that after the wake
+
+
+def test_a_scenario_on_one_system_takes_linux_where_the_run_has_it() -> None:
+    assert one_system(["windows", "linux"]) == "linux" and one_system(["macos", "linux-arm64"]) == "linux-arm64"
+    assert one_system(["windows"]) == "windows" and one_system(["macos"]) == "macos"
+
+
 def test_the_sleep_scenario_counts_the_dark_wakes_of_its_own_sleep() -> None:
     log = """2026-12-22 14:58:21 -0600 DarkWake            \tDarkWake from Deep Idle [CDNP] : due to enet lan0/ 25 secs
 2026-12-22 15:51:33 -0600 Wake                \tDarkWake to FullWake from Deep Idle [CDNVA] : due to HID Activity
@@ -167,6 +194,8 @@ def test_the_debug_log_scenario_knows_the_runners_lines_and_what_a_secret_looks_
     lines = {"windows": "ran wsb exec --id 1 --command 'powershell.exe -JitConfig ***' --run-as System --raw: exit 0",
              "linux": "ran sbx exec runshed-pc-1 /home/agent/run.sh --jitconfig '***': exit 0 after 9.1 s",
              "macos": "ran /Users/me/macos/tart exec vm /bin/zsh -lc run.sh --jitconfig '***': exit 0 after 9.1 s"}
+    assert set(debug_log.RUNNERS) == {system.value for system in System}
+    assert debug_log.RUNNERS["linux-arm64"] == debug_log.RUNNERS["linux"]
     for system, line in lines.items():
         assert re.search(debug_log.RUNNERS[system], f"DEBUG {line}")
         assert not re.search(debug_log.RUNNERS[system], f"DEBUG {line.replace('***', 'eyIuc')}")

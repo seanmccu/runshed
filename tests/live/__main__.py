@@ -10,6 +10,7 @@ is deleted once it passes, and what its machines share between runs (the Windows
   uv run python tests/live run                        every scenario, on each system this computer serves
   uv run python tests/live run --only fresh-vm        one scenario (repeat it for more)
   uv run python tests/live run --system linux         on one system
+  uv run python tests/live run --system linux-arm64   on a Mac, arm64 Linux: only when it's named
   uv run python tests/live run --keep                 keep each scenario's folder, also if it passed
   uv run python tests/live run --runshed 0.5.0        test that release instead (or a branch, tag, commit or wheel)
   uv run python tests/live run --paid                 also the scenarios that cost Actions minutes on GitHub's runners
@@ -21,6 +22,7 @@ from __future__ import annotations
 
 import argparse
 import io
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -32,6 +34,8 @@ from github import Repo
 from install import install
 from machines import (
     APP_FOLDER,
+    ARM64_LINUX,
+    ARM64_LINUX_NEEDS,
     INSTALLED,
     ROOT,
     THIS_CHECKOUT,
@@ -42,6 +46,7 @@ from machines import (
     Stop,
     World,
     can_serve,
+    can_test,
     delete_folder,
     installed_running,
     keep_awake,
@@ -70,7 +75,9 @@ def preflight(systems: Sequence[str]) -> None:
         raise SystemExit(f"no GitHub App key in {INSTALLED / APP_FOLDER}: set up runshed first (runshed init)")
     if subprocess.run(["gh", "auth", "status"], capture_output=True, check=False).returncode:
         raise SystemExit("gh isn't signed in: gh auth login")
-    if "linux" in systems and subprocess.run(["sbx", "version"], capture_output=True, check=False).returncode:
+    if {"linux", ARM64_LINUX} & set(systems) and (
+            shutil.which("sbx") is None
+            or subprocess.run(["sbx", "version"], capture_output=True, check=False).returncode):
         raise SystemExit("sbx isn't there, which Linux jobs need: leave Linux out with --system")
 
 
@@ -109,9 +116,7 @@ def scenario(found: Found, folder: Path, repo: Repo, runshed: Runshed, shared: P
 
 
 def ready_mac(runshed: Runshed, shared: Path) -> None:
-    """Keeps the Mac awake until the run ends (runshed does only while a VM runs), and sets up what its machines
-    share."""
-    keep_awake(True)
+    """Sets up what a Mac's macOS machines share."""
     folder = Path(tempfile.mkdtemp(prefix="prepare-", dir=TEST_HOME))
     try:
         prepare_macos(World(folder, Repo("prepare/no-repo"), runshed, shared))
@@ -136,14 +141,15 @@ def main() -> int:
                                      "beside the installed service.")
     parser.add_argument("what", choices=("run", "list"), help="run the scenarios, or list what each one checks")
     parser.add_argument("--only", action="append", metavar="SCENARIO", help="run only this scenario; repeatable")
-    parser.add_argument("--system", action="append", choices=can_serve() or None,
-                        help="run on this system only; repeatable (default: each one this computer serves)")
+    parser.add_argument("--system", action="append", choices=can_test() or None,
+                        help="run on this system only; repeatable (default: each one this computer serves, which "
+                             "on a Mac leaves out linux-arm64)")
     parser.add_argument("--keep", action="store_true", help="keep each scenario's folder, also if it passed")
     parser.add_argument("--paid", action="store_true",
                         help="also run the scenarios that send a job to GitHub's runners, which costs Actions minutes")
     parser.add_argument("--sleep", action="store_true",
-                        help="also run the scenario that puts this Mac to sleep for 4 minutes, the installed service "
-                             "included. It needs you at the Mac: sudo asks for your password")
+                        help="also run the scenario that puts this Mac to sleep for some minutes, the installed "
+                             "service included. It needs you at the Mac: sudo asks for your password")
     parser.add_argument("--runshed", metavar="WHAT",
                         help="the runshed the machines run, instead of this checkout's: a release from PyPI, such as "
                              "0.5.0, a branch, tag or commit of this repo, or a wheel. A scenario that needs a later "
@@ -171,6 +177,8 @@ def main() -> int:
     installed = Path(tempfile.mkdtemp(prefix="install-", dir=TEST_HOME)) if args.runshed else None
     try:
         runshed = install(args.runshed, installed) if installed else THIS_CHECKOUT
+        if ARM64_LINUX in systems and (why := runshed.lacks(ARM64_LINUX_NEEDS)):
+            raise SystemExit(f"{ARM64_LINUX} {why}")
         return test(args, found, systems, runshed)
     finally:
         if installed:
@@ -185,6 +193,8 @@ def test(args: argparse.Namespace, found: list[Found], systems: Sequence[str], r
     shared = TEST_HOME / "shared"
     for name in ("windows-tools", "downloads", "tart", "macos"):
         (shared / name).mkdir(parents=True, exist_ok=True)
+    if sys.platform == "darwin":   # until the run ends: runshed keeps it awake only while a VM runs
+        keep_awake(True)
     if "macos" in systems:
         ready_mac(runshed, shared)
     folder = Path(tempfile.mkdtemp(prefix=time.strftime("run-%Y%m%d-%H%M%S-"), dir=TEST_HOME))

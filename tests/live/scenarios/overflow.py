@@ -7,9 +7,9 @@ beside its heartbeat. A workflow started then, whose pick job is this checkout's
 runner. The jobs that were queued all run on the machine. Once the count is back to 0, the same workflow runs its job
 on the machine.
 
-On Linux when the run has it, else on the run's first system: one system shows it, and each run of the workflow costs
-paid minutes. About 3 minutes of GitHub's ubuntu-slim runner in all: the two pick jobs, and the one job that overflows.
-With the count broken, it stops before any of them."""
+On Linux when the run has it, x64 or arm64, else on the run's first system: one system shows it, and each run of the
+workflow costs paid minutes. About 3 minutes of GitHub's ubuntu-slim runner in all: the two pick jobs, and the one job
+that overflows. With the count broken, it stops before any of them."""
 
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ from collections.abc import Callable, Sequence
 from github import variable
 from machines import Results, World
 
-from scenarios import PICK_CALLER, Scenario, picked_job, put_pick
+from scenarios import PICK_CALLER, Scenario, one_system, picked_job, put_pick
 
 LIMIT = 1             # the machine's overflow_after
 JOBS = 4              # one gets the VM and three wait: over the limit until two of them are done
@@ -46,7 +46,7 @@ def number(value: str | None) -> int:
 
 
 def run(world: World, systems: Sequence[str], results: Results) -> None:
-    system = "linux" if "linux" in systems else systems[0]
+    system = one_system(systems)
     if len(systems) > 1:
         print(f"     on {system} only: one system shows it, and each run of the pick job costs paid minutes",
               flush=True)

@@ -36,6 +36,11 @@ APP_FOLDER = "github-app"
 # the Windows tools and their downloads, and on a Mac Tart's VMs (the base VM, about 50 GB) and its tools
 SHARED = ("windows-tools", "downloads", "tart", "macos")
 RELEASE = re.compile(r"\d+(\.\d+)+")
+ARM64_LINUX = "linux-arm64"
+ARM64_LINUX_NEEDS = "after 0.6.0"   # the oldest runshed that serves it
+# The memory limit of an arm64 Linux sandbox of the test's, in MB. A Mac runs two at once, beside a macOS VM of the
+# test's and one of the installed service's: with VMs of 4 GB, 14 GB at most, which fits in a Mac with 16 GB
+ARM64_LINUX_SIZE: Mapping[str, object] = {"memory_mb": 3072}
 GUID = re.compile(r"[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}")
 SERVE_START_SECONDS = 180
 SERVE_STOP_SECONDS = 150   # stop waits 90 s for the VMs; a little more for the process to end
@@ -57,6 +62,12 @@ def can_serve(platform: str = sys.platform) -> tuple[str, ...]:
     if platform == "darwin":
         return ("macos",)
     return ("linux",) if platform.startswith("linux") else ()
+
+
+def can_test(platform: str = sys.platform) -> tuple[str, ...]:
+    """The systems --system takes: those this computer serves, and on a Mac arm64 Linux, which runshed serves only
+    when it's told to, so a run without --system needs no sbx there."""
+    return (*can_serve(platform), *((ARM64_LINUX,) if platform == "darwin" else ()))
 
 
 def needed(needs: str) -> tuple[tuple[int, ...], bool]:
@@ -110,8 +121,8 @@ def config_toml(repos: Sequence[str], systems: Sequence[str], *, fallback: bool 
                 each: Mapping[str, object] | None = None, macos: Mapping[str, object] | None = None) -> str:
     """A machine's config.toml: only the run's repo, only the systems asked for, quick polls and heartbeats, and the
     test's name. most: VMs at once for Linux and macOS ([<system>] max; Windows Sandbox runs one anyway). service:
-    more [service] settings, by name, which win over the test's; each: more settings for every system's own table;
-    macos: for [macos] only, unless each has them."""
+    more [service] settings, by name, which win over the test's; each: more settings for every system's table;
+    macos: for [macos] only, unless each has them. linux-arm64 has no table of its own: its settings are [linux]'s."""
     def words(items: Sequence[str]) -> str:
         return "[" + ", ".join(json.dumps(item) for item in items) + "]"
 
@@ -120,9 +131,10 @@ def config_toml(repos: Sequence[str], systems: Sequence[str], *, fallback: bool 
 
     lines = ["[github]", f"repos = {words(repos)}", "", "[service]", f"systems = {words(systems)}",
              *more({"poll_seconds": 5, "heartbeat_seconds": 30, "idle_minutes": 2, **(service or {})}), ""]
+    sizes = {"macos": macos or {}, ARM64_LINUX: ARM64_LINUX_SIZE}
     for system in systems:
-        lines += [f"[{system}]", f"fallback = {'true' if fallback else 'false'}",
-                  *more({**(macos or {}), **(each or {})} if system == "macos" else each)]
+        lines += [f"[{'linux' if system == ARM64_LINUX else system}]", f"fallback = {'true' if fallback else 'false'}",
+                  *more({**sizes.get(system, {}), **(each or {})})]
         lines += [f"max = {most}", ""] if most is not None and system != "windows" else [""]
     return "\n".join([*lines, "[test]", f'name = "{NAME}"', ""])
 
