@@ -24,6 +24,9 @@ _KEY = re.compile(r"^(\s*)([\w-]+):\s*(.*?)\s*$")
 _RUNSHED = re.compile(rf"\brunshed-(({'|'.join(System)})(?![\w-])|\$\{{\{{)")
 # An arm64 runner's label: GitHub's (ubuntu-24.04-arm), or a self-hosted one's (ARM64)
 _ARM64 = re.compile(r"(?<![a-z0-9])(arm|arm64|aarch64)(?![a-z0-9])")
+# An Intel Mac's label: GitHub's macos-15-intel, macos-15-large and macos-latest-large (-xlarge is arm64), or a
+# self-hosted one's (X64)
+_INTEL_MAC = re.compile(r"(?<![a-z0-9])(intel|x64|macos-(latest|\d+)-large)(?![a-z0-9])")
 
 
 class Runs(Enum):
@@ -56,6 +59,17 @@ class Job:
         for system, words in (("windows", ("windows",)), ("macos", ("macos",)), ("linux", ("ubuntu", "linux"))):
             if any(w in text for w in words):
                 return "linux-arm64" if system == "linux" and _ARM64.search(text) else system
+        return None
+
+    @property
+    def other_cpu(self) -> str | None:
+        """The CPU a job's runs-on asks for when runshed's VM of its system has the other one: arm64 for windows,
+        x64 for macos. None when it's the same, and for Linux, whose two CPUs are systems of their own."""
+        text = self.runs_on.lower()
+        if self.system == "windows" and _ARM64.search(text):
+            return "arm64"
+        if self.system == "macos" and _INTEL_MAC.search(text):
+            return "x64"
         return None
 
 
@@ -166,8 +180,11 @@ def route(job: Job, fallback: Mapping[str, bool], served: Collection[str]) -> st
     """How a job on GitHub's runners would run here: "pick", where the pick job says, for a system whose fallback is
     on; "plain", always on runshed's runners, for a system served here with the fallback off; "skip" for a system
     with the fallback off that this computer doesn't serve, whose jobs would wait for a computer that may not be
-    there. A job whose system runs-on doesn't say goes through the pick job when any system served here has the
-    fallback on. fallback: each system's setting; served: the systems this computer serves."""
+    there; "cpu" for a job that needs another CPU than runshed's VM of its system has. A job whose system runs-on
+    doesn't say goes through the pick job when any system served here has the fallback on.
+    fallback: each system's setting; served: the systems this computer serves."""
+    if job.other_cpu:
+        return "cpu"
     if job.system is None:
         return "pick" if any(fallback.get(s, False) for s in served) else "plain"
     if fallback.get(job.system, False):
@@ -199,6 +216,10 @@ def changes(found: list[Job], uses: str, fallback: Mapping[str, bool], served: C
         for job, how in moving:
             matrix = "matrix." in job.runs_on
             out += ["", f"  {job.name}:   # now runs-on: {job.runs_on or '(none)'}"]
+            if how == "cpu":
+                out.append(f"    # it needs {job.other_cpu}, and runshed's {job.system} VMs are "
+                           f"{'x64' if job.other_cpu == 'arm64' else 'arm64'}: leave the job on GitHub's runners")
+                continue
             if how == "skip":
                 out.append(f"    # this computer doesn't serve {job.system} jobs, and their fallback is off: run "
                            "runshed repo add on the computer that does, or leave the job on GitHub's runners")

@@ -289,3 +289,25 @@ def test_a_list_at_its_keys_own_indentation_is_read() -> None:
 def test_repo_add_keeps_a_need_written_at_its_keys_own_indentation() -> None:
     text = "jobs:\n  a:\n    needs:\n    - build\n    runs-on: ubuntu-latest\n"
     assert "needs: [build, pick]" in changes(jobs("ci.yml", text), "u", ON, ALL)
+
+
+@pytest.mark.parametrize("fallback", [ON, OFF], ids=["fallback-on", "fallback-off"])
+@pytest.mark.parametrize(("label", "needs", "has"), [
+    ("windows-11-arm", "arm64", "windows VMs are x64"), ("windows-11-vs2026-arm", "arm64", "windows VMs are x64"),
+    ("macos-15-intel", "x64", "macos VMs are arm64"), ("macos-26-intel", "x64", "macos VMs are arm64"),
+    ("macos-15-large", "x64", "macos VMs are arm64"), ("macos-latest-large", "x64", "macos VMs are arm64")])
+def test_repo_add_offers_no_runner_with_another_cpu(label: str, needs: str, has: str,
+                                                    fallback: dict[str, bool]) -> None:
+    printed = changes(jobs("ci.yml", f"jobs:\n  a:\n    runs-on: {label}\n"), "u", fallback, ALL)
+    assert printed.endswith(f"  a:   # now runs-on: {label}\n    # it needs {needs}, and runshed's {has}: "
+                            "leave the job on GitHub's runners\n")
+    assert "Add the pick job" not in printed
+
+
+@pytest.mark.parametrize(("label", "system"), [
+    ("windows-2025-vs2026", "windows"), ("macos-latest", "macos"), ("macos-26", "macos"),
+    ("macos-15-xlarge", "macos"), ("macos-latest-xlarge", "macos")])
+def test_repo_add_still_offers_a_runner_with_the_same_cpu(label: str, system: str) -> None:
+    printed = changes(jobs("ci.yml", f"jobs:\n  a:\n    runs-on: {label}\n"), "", OFF, ALL)
+    assert f"    runs-on: [self-hosted, runshed-{system}]\n" in printed
+
