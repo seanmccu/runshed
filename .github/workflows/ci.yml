@@ -151,7 +151,7 @@ jobs:
         run: |
           read -r version sha < <(python3 -c 'import tomllib; s = tomllib.load(open("src/runshed/defaults/config.toml", "rb"))["linux"]["shellcheck"]; print(s["version"], s["sha256"])')
           tarball="shellcheck-v${version}.linux.x86_64.tar.xz"
-          curl -fsSL -o "$tarball" "https://github.com/koalaman/shellcheck/releases/download/v${version}/${tarball}"
+          curl -fsSL --retry 3 --retry-all-errors -o "$tarball" "https://github.com/koalaman/shellcheck/releases/download/v${version}/${tarball}"
           echo "${sha}  ${tarball}" | sha256sum --check
           mkdir -p "$RUNNER_TEMP/bin"
           tar -xJf "$tarball" -C "$RUNNER_TEMP"
@@ -162,7 +162,7 @@ jobs:
       - name: actionlint the workflows, with shellcheck on each run step
         run: |
           tarball="actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
-          curl -fsSL -o "$tarball" "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/${tarball}"
+          curl -fsSL --retry 3 --retry-all-errors -o "$tarball" "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/${tarball}"
           echo "${ACTIONLINT_SHA256}  ${tarball}" | sha256sum --check
           tar -xzf "$tarball" actionlint
           # the workflows, and the languages workflow a probe repo copies
@@ -265,7 +265,7 @@ jobs:
       - name: gitleaks (whole history)
         run: |
           tarball="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
-          curl -fsSL -o "$tarball" "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/${tarball}"
+          curl -fsSL --retry 3 --retry-all-errors -o "$tarball" "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/${tarball}"
           echo "${GITLEAKS_SHA256}  ${tarball}" | sha256sum --check
           tar -xzf "$tarball" gitleaks
           ./gitleaks detect --source . --redact --no-banner --verbose
