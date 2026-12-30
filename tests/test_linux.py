@@ -100,6 +100,32 @@ def test_a_secret_for_every_sandbox_stops_linux_jobs() -> None:
         SbxLinux(runner(secrets=secrets), LINUX).build(Report())
 
 
+@pytest.mark.parametrize("answer", ['{"secrets": [], "custom_secrets": []}', '{"secrets": []}',
+                                    '{"secrets": null, "custom_secrets": null}'])
+def test_an_empty_list_of_secrets_lets_linux_jobs_run(answer: str) -> None:
+    assert SbxLinux(runner(TAG, secrets=answer), LINUX).ready() is None
+
+
+@pytest.mark.parametrize("answer", [
+    '[{"scope": "(global)", "name": "marker"}]', '{"secrets": ["marker"]}', '{"global": [{"name": "marker"}]}',
+    '{"secrets": [], "global": [{"name": "marker"}]}', '{"secrets": {"name": "marker"}}',
+    '{"secrets": [{"id": "marker"}]}', '{"secrets": [{"name": {"value": "marker"}}]}', '{"custom_secrets": []}',
+    '{}', '[]', 'null', 'SCOPE NAME marker'])
+def test_linux_jobs_dont_run_when_sbxs_list_of_secrets_cant_be_read(answer: str) -> None:
+    linux = SbxLinux(runner(TAG, secrets=answer), LINUX)
+    why = str(linux.ready())
+    assert "can't read sbx's list of secrets" in why and "marker" not in why
+    with pytest.raises(RunshedError, match="can't read sbx's list of secrets") as raised:   # setup stops too
+        linux.build(Report())
+    assert "marker" not in str(raised.value)
+
+
+def test_a_failed_list_of_secrets_is_an_error_without_its_text() -> None:
+    fake = runner(TAG).on(["sbx", "secret", "ls"], done('{"secrets": [{"name": "marker"}]}', 1, "marker"))
+    why = str(SbxLinux(fake, LINUX).ready())
+    assert "sbx secret ls failed (exit 1)" in why and "marker" not in why
+
+
 def test_odd_output_from_sbx_is_an_error() -> None:
     with pytest.raises(RunshedError, match="didn't give JSON"):
         SbxLinux(FakeRunner().on(["sbx", "template", "ls"], done("REPOSITORY TAG")), LINUX).templates()
