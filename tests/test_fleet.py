@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import threading
 from dataclasses import replace
 from typing import Any
 
@@ -601,6 +602,178 @@ def test_sleep_turns_the_heartbeat_off_until_waking() -> None:
     h.fleet.woke()
     h.fleet.tick()
     assert h.github.variables[-1][2] == str(int(h.now[0]))
+
+
+def test_a_heartbeat_being_written_as_the_mac_falls_asleep_doesnt_stand(monkeypatch: pytest.MonkeyPatch) -> None:
+    h = Harness()
+    write, notices = h.github.set_variable, []
+
+    def slow(repo: str, name: str, value: str) -> None:
+        if name.endswith("_SEEN") and not notices:   # macOS's notice comes in its own thread, while the pass writes
+            notices.append(threading.Thread(target=h.fleet.asleep))
+            notices[0].start()
+            notices[0].join(0.5)
+            assert h.fleet.sleeping
+        write(repo, name, value)
+    monkeypatch.setattr(h.github, "set_variable", slow)
+    h.fleet.tick()
+    notices[0].join(10)
+    assert {repo: value for repo, _, value in h.github.variables} == {"me/one": "0", "me/two": "0"}
+    assert [repo for repo, _, value in h.github.variables if value != "0"] == ["me/one"]   # then the pass ended
+
+
+@pytest.mark.parametrize("goes_on", [True, False])
+def test_a_heartbeat_cut_short_by_a_short_sleep_is_due_again(goes_on: bool, monkeypatch: pytest.MonkeyPatch) -> None:
+    h = Harness()
+
+    def nap() -> bool:   # between two repos
+        if h.github.variables and not naps:
+            naps.append(True)
+            h.fleet.asleep()
+            h.fleet.woke()
+            return goes_on
+        return True
+    naps: list[bool] = []
+    monkeypatch.setattr(h.fleet, "_progress", nap)
+    h.fleet.tick()
+    assert {value for _, _, value in h.github.variables[-2:]} == {"0"} and h.fleet.last_heartbeat == 0
+    h.now[0] += 15
+    h.fleet.tick()
+    assert [(repo, value) for repo, _, value in h.github.variables[-2:]] == [("me/one", "10015"), ("me/two", "10015")]
+
+
+def test_the_heartbeat_goes_off_in_every_repo_when_the_mac_sleeps_as_the_service_stops() -> None:
+    h = Harness()
+    h.fleet.tick()
+    h.fleet._progress = lambda: False
+    h.fleet.asleep()
+    assert [(repo, value) for repo, _, value in h.github.variables[-2:]] == [("me/one", "0"), ("me/two", "0")]
+
+
+@pytest.mark.parametrize("call", ["active_jobs", "runners", "jit_runner"])
+def test_a_pass_under_way_as_the_mac_falls_asleep_starts_no_vm(call: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    settings = make_settings()
+    h = Harness(replace(settings, windows=replace(settings.windows, max=2)))
+    h.github.jobs = {"me/one": [job()], "me/two": [job("me/two", n=2)]}
+    works, asked = getattr(h.github, call), []
+
+    def asleep_meanwhile(repo: str, *args: Any) -> Any:
+        asked.append(repo)
+        h.fleet.asleep()
+        return works(repo, *args)
+    monkeypatch.setattr(h.github, call, asleep_meanwhile)
+    ended: list[float] = []
+    monkeypatch.setattr(h.fleet, "_expire", ended.append)
+    h.fleet.tick()
+    assert (ended == []) is (call != "jit_runner")   # nothing after the repos either, once it's asleep
+    assert set(asked) == {"me/one"} and h.fleet.slots == [] and h.pending == []
+    assert [repo for repo, _ in h.github.deleted] == [repo for repo, _ in h.github.made]   # no runner is left either
+    monkeypatch.setattr(h.github, call, works)
+    h.fleet.woke()
+    h.fleet.tick()
+    assert [s.repo for s in h.fleet.slots] == ["me/one", "me/two"]
+
+
+def test_a_pass_that_a_sleep_interrupts_before_the_first_repo_ends(monkeypatch: pytest.MonkeyPatch) -> None:
+    h = Harness()
+
+    def nap() -> None:   # the check of the system lasts until the Mac is awake again: the pass's time is from before
+        h.fleet.asleep()
+        h.fleet.woke()
+    monkeypatch.setattr(h.backend, "ready", nap)
+    h.fleet.tick()
+    assert h.fleet.repos == ()   # not even listed
+    monkeypatch.undo()
+    h.fleet.tick()
+    assert h.fleet.repos == ("me/one", "me/two")
+
+
+def test_no_warm_vm_starts_once_the_mac_falls_asleep(monkeypatch: pytest.MonkeyPatch) -> None:
+    settings = make_settings()
+    h = Harness(replace(settings, windows=replace(settings.windows, max=2, warm=2)))
+    monkeypatch.setattr(h.fleet, "_spawn", lambda work: (h.pending.append(work), h.fleet.asleep()))
+    h.fleet.tick()
+    assert len(h.pending) == 1
+
+
+def ahead(h: Harness) -> None:
+    """The clock turns out to be two hours ahead, and is set back: 15 seconds later, the next pass."""
+    h.now[0] += 15 - 7200
+    h.fleet.tick()
+
+
+def test_a_clock_set_back_doesnt_stop_the_heartbeat() -> None:
+    h = Harness()
+    h.fleet.tick()
+    ahead(h)
+    assert h.github.variables[-1] == ("me/two", "RUNSHED_WINDOWS_SEEN", "2815") and h.said("the clock was set back")
+    beats = len(h.github.variables)
+    h.now[0] += 15
+    h.fleet.tick()
+    assert len(h.github.variables) == beats   # once, not on every pass
+
+
+def test_a_clock_set_back_doesnt_keep_the_repos_from_being_listed_or_the_runner_from_being_checked() -> None:
+    check = RunnerAnswers(GitHubError("HTTP 503"))
+    h = Harness(runner_check=check)
+    h.github.fail_list = True   # no network yet
+    h.fleet.clean_up({})   # before the first pass
+    h.github.fail_list = False
+    ahead(h)
+    h.now[0] += REPOS_RETRY_SECONDS
+    h.fleet.tick()
+    assert h.fleet.repos == ("me/one", "me/two") and check.asked == 1
+    ahead(h)
+    h.now[0] += RUNNER_CHECK_SECONDS[1]
+    h.fleet.tick()
+    assert check.asked == 2
+
+
+def test_a_clock_set_back_makes_no_pause_or_wait_longer() -> None:
+    h = Harness()
+    h.github.jobs["me/one"] = [job()]
+    h.backend.exit_code = 1
+    h.backend.destroy_error = STUCK
+    h.fleet.tick()
+    h.run_threads()   # a pause of 60 s, and a VM to delete in 10 minutes
+    h.backend.exit_code, h.backend.destroy_error = 0, None
+    ahead(h)
+    assert len(h.github.made) == 1   # the pause isn't shorter either
+    h.now[0] += 60
+    h.fleet.tick()
+    assert len(h.github.made) == 2
+    h.now[0] += LEFT_SECONDS
+    h.fleet.tick()
+    h.run_threads()
+    assert f"vm-{h.backend.booted[0]}" in h.backend.destroyed
+
+
+@pytest.mark.parametrize("phase", ["waiting", "busy"])
+def test_a_vm_over_its_time_is_deleted_after_the_clock_was_set_back(phase: str) -> None:
+    h = Harness()
+    h.github.jobs["me/one"] = [job()]
+    h.fleet.tick()
+    h.github.jobs["me/one"] = []
+    slot = h.fleet.slots[0]
+    slot.handle, slot.phase, slot.busy_since = "vm-x", phase, h.now[0]
+    ahead(h)
+    assert slot.created == h.now[0] and not slot.cancelled.is_set()
+    settings = make_settings()
+    h.now[0] += 60 * (settings.idle_minutes if phase == "waiting" else settings.job_timeout_minutes) + 1
+    h.fleet.tick()
+    assert slot.cancelled.is_set()
+
+
+def test_an_offline_runner_covers_a_job_no_longer_after_the_clock_was_set_back() -> None:
+    h = Harness()
+    h.github.jobs["me/one"] = [job()]
+    h.github.runner_list["me/one"] = [other(1)]
+    h.fleet.tick()
+    ahead(h)
+    assert h.github.made == []
+    h.now[0] += 300
+    h.fleet.tick()
+    assert len(h.github.made) == 1
 
 
 def mac() -> tuple[Harness, FakeBackend]:

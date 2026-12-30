@@ -32,6 +32,20 @@ def test_a_job_stranded_on_a_quiet_machine_goes_to_githubs_runner() -> None:
     assert h.github.calls[-1] == ("rerun", "me/one", 70) and h.said("run 70 runs again")
 
 
+def test_the_clock_set_back_makes_no_wait_for_a_cancelled_run_longer() -> None:
+    h = Harness()
+    c = h.fleet.canceller
+    c._moving, c._moved, c._dropped = {("me/one", 1): (h.now[0], 1)}, {("me/one", 2): h.now[0]}, {
+        ("me/one", 3): (h.now[0], 1)}
+    h.github.statuses = {1: "in_progress", 3: "in_progress"}   # GitHub doesn't end them; the second one is completed
+    h.now[0] -= 7200
+    h.fleet.tick()
+    assert c.serving_since == h.now[0] and c._moving and c._moved and c._dropped
+    h.now[0] += 601
+    h.fleet.tick()
+    assert not (c._moving or c._moved or c._dropped)
+
+
 @pytest.mark.parametrize("seen", ["9800", None, "0", "x"])
 def test_only_a_quiet_heartbeat_moves_a_job(seen: str | None) -> None:
     h = Harness()

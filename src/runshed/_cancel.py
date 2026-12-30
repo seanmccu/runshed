@@ -51,6 +51,13 @@ class Canceller:
         self._dropped: dict[tuple[str, int], tuple[float, int]] = {}
         self._no_pulls: set[str] = set()   # accounts whose App may not read pull requests: no conflict check there
 
+    def set_back(self, by: float) -> None:
+        """The clock was set back: the stored times go back with it (Fleet._set_back)."""
+        self.serving_since -= by
+        self._moving = {key: (since - by, attempt) for key, (since, attempt) in self._moving.items()}
+        self._moved = {key: since - by for key, since in self._moved.items()}
+        self._dropped = {key: (since - by, attempt) for key, (since, attempt) in self._dropped.items()}
+
     # ---- jobs whose machine went quiet ----
 
     def move_stranded(self, repo: str, jobs: list[QueuedJob], now: float) -> None:
