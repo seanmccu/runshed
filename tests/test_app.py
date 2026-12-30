@@ -1125,6 +1125,28 @@ def test_repo_check_says_a_plain_runs_on_waits_though_the_fallback_is_on(tmp_pat
         "fallback is on")]
 
 
+@pytest.mark.parametrize("label", ["runshed-windows", '"runshed-${{ matrix.system }}"'], ids=["plain", "matrix"])
+def test_repo_check_and_add_send_a_plain_label_through_the_pick_job_once_the_fallback_is_on(
+        tmp_path: Path, pem: str, label: str) -> None:
+    _github.store(tmp_path, 5, pem)
+    folder, runner = clone(tmp_path, f"jobs:\n  test:\n    runs-on: [self-hosted, {label}]\n")
+    runner.on(["git", "ls-remote"], done("abc123\trefs/heads/main\n"))
+    can_call = "the pick workflow (seanmccu/runshed) is public: any repo can call it"
+    on = make(tmp_path, runner, settings=make_settings(RUNSHED_WINDOWS_FALLBACK="true"))
+    report = Report()
+    on.repo_check(report, "me/one", folder)
+    assert report.ok and can_call in texts(report, Level.OK)
+    assert [t for t in texts(report, Level.INFO) if "though [windows] fallback is on" in t]
+    printed = on.repo_add(Report(), "me/one", folder)
+    assert "    uses: seanmccu/runshed/.github/workflows/pick.yml@abc123 # main\n" in printed
+    assert "    needs: pick\n    runs-on: ${{ fromJSON(needs.pick.outputs" in printed
+    off = make(tmp_path, runner, settings=make_settings(**FALLBACK_OFF))
+    report = Report()
+    assert off.repo_add(report, "me/one", folder) == ""
+    assert report.ok and can_call not in texts(report)
+    assert f"ci.yml: test runs on runshed's runners ([self-hosted, {label}])" in texts(report, Level.OK)
+
+
 def test_repo_check_and_add_on_a_mac_that_serves_arm64_linux(tmp_path: Path, pem: str) -> None:
     _github.store(tmp_path, 5, pem)
     folder, runner = clone(tmp_path, "jobs:\n  test:\n    runs-on: [self-hosted, runshed-linux-arm64]\n"

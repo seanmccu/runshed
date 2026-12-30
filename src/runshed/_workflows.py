@@ -177,12 +177,18 @@ PICK_JOB = """\
 
 
 def route(job: Job, fallback: Mapping[str, bool], served: Collection[str]) -> str:
-    """How a job on GitHub's runners would run here: "pick", where the pick job says, for a system whose fallback is
-    on; "plain", always on runshed's runners, for a system served here with the fallback off; "skip" for a system
-    with the fallback off that this computer doesn't serve, whose jobs would wait for a computer that may not be
-    there; "cpu" for a job that needs another CPU than runshed's VM of its system has. A job whose system runs-on
-    doesn't say goes through the pick job when any system served here has the fallback on.
+    """How a job should run here: "pick", where the pick job says, for a system whose fallback is on; "plain",
+    always on runshed's runners, for a system served here with the fallback off; "skip" for a system with the
+    fallback off that this computer doesn't serve, whose jobs would wait for a computer that may not be there;
+    "cpu" for a job that needs another CPU than runshed's VM of its system has; "keep" for a job that stays as it is:
+    one with runshed's plain label and the fallback off, or one that isn't on GitHub's runners or runshed's. A job
+    whose system runs-on doesn't say goes through the pick job when any system served here has the fallback on.
     fallback: each system's setting; served: the systems this computer serves."""
+    if job.runs is Runs.RUNSHED:
+        on = [job.system] if job.system is not None else served
+        return "pick" if any(fallback.get(s, False) for s in on) else "keep"
+    if job.runs is not Runs.GITHUB:
+        return "keep"
     if job.other_cpu:
         return "cpu"
     if job.system is None:
@@ -193,17 +199,17 @@ def route(job: Job, fallback: Mapping[str, bool], served: Collection[str]) -> st
 
 
 def changes(found: list[Job], uses: str, fallback: Mapping[str, bool], served: Collection[str]) -> str:
-    """What to change, file by file, for each job on GitHub's runners to run here (route): for a system whose
-    fallback is off, a plain runs-on with runshed's label; for one whose fallback is on, where the pick job says,
-    with the pick job to add (uses: the pick workflow at its pinned ref) where a workflow has none. "" when there's
-    nothing to change."""
+    """What to change, file by file, for each job to run here as its system's fallback says (route): for a job on
+    GitHub's runners whose system's fallback is off, a plain runs-on with runshed's label; for one whose fallback is
+    on, and one that has the plain label though it's on, where the pick job says, with the pick job to add (uses:
+    the pick workflow at its pinned ref) where a workflow has none. "" when there's nothing to change."""
     out: list[str] = []
     # What to put for a job whose system runs-on doesn't say: arm64 Linux only where it's served
     unknown = f"<linux, {'linux-arm64, ' if 'linux-arm64' in served else ''}windows or macos>"
     pinned = any(j.runs is Runs.PICK for j in found)   # uses is then the pin the repo has, which may be an old one
     for workflow in dict.fromkeys(j.workflow for j in found):
         here = [j for j in found if j.workflow == workflow]
-        moving = [(j, route(j, fallback, served)) for j in here if j.runs is Runs.GITHUB]
+        moving = [(j, how) for j in here if (how := route(j, fallback, served)) != "keep"]
         if not moving:
             continue
         pick = next((j.name for j in here if j.runs is Runs.PICK), None)

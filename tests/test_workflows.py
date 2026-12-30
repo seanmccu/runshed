@@ -156,7 +156,8 @@ def test_changes_use_the_pick_job_a_workflow_has_and_skip_the_rest() -> None:
     printed = changes(found, "u", ON, ALL)
     assert "  gate:   # now runs-on: ubuntu-latest\n    needs: [done, choose]\n" \
            "    runs-on: ${{ fromJSON(needs.choose.outputs.linux) }}" in printed
-    assert "local:" not in printed and printed.count("Add the pick job") == 1
+    assert "  local:   # now runs-on: [self-hosted, runshed-linux]\n    needs: choose\n" in printed
+    assert "done:" not in printed and printed.count("Add the pick job") == 1
     assert "  runshed-pick:\n    uses: u\n" in printed and "needs: runshed-pick" in printed
     assert changes(jobs("ci.yml", text)[:2], "u", ON, ALL) == ""
 
@@ -311,3 +312,22 @@ def test_repo_add_still_offers_a_runner_with_the_same_cpu(label: str, system: st
     printed = changes(jobs("ci.yml", f"jobs:\n  a:\n    runs-on: {label}\n"), "", OFF, ALL)
     assert f"    runs-on: [self-hosted, runshed-{system}]\n" in printed
 
+
+PLAIN = ("jobs:\n  lin:\n    needs: build\n    runs-on: [self-hosted, runshed-linux]\n"
+         "  win:\n    runs-on: [self-hosted, runshed-windows]\n")
+PLAIN_MATRIX = "jobs:\n  a:\n    runs-on: [self-hosted, \"runshed-${{ matrix.system }}\"]\n"
+
+
+def test_a_plain_label_gets_the_pick_jobs_lines_once_its_systems_fallback_is_on() -> None:
+    printed = changes(jobs("ci.yml", PLAIN), "u", {**OFF, "linux": True}, ALL)
+    assert printed.count("Add the pick job") == 1 and "  pick:\n    uses: u\n" in printed
+    assert printed.endswith("  lin:   # now runs-on: [self-hosted, runshed-linux]\n    needs: [build, pick]\n"
+                            "    runs-on: ${{ fromJSON(needs.pick.outputs.linux) }}\n")   # and win is left alone
+    matrix = changes(jobs("ci.yml", PLAIN_MATRIX), "u", {**OFF, "linux": True}, ALL)
+    assert "    runs-on: ${{ fromJSON(needs.pick.outputs[matrix.system]) }}\n" in matrix
+
+
+def test_a_plain_label_with_the_fallback_off_is_left_alone() -> None:
+    assert changes(jobs("ci.yml", PLAIN), "", OFF, ALL) == ""
+    assert changes(jobs("ci.yml", PLAIN), "", OFF, ("macos",)) == ""   # served by another computer: still right
+    assert changes(jobs("ci.yml", PLAIN_MATRIX), "", {**OFF, "linux": True}, ("windows",)) == ""
