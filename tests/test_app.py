@@ -20,7 +20,7 @@ from test_macos import pinned as macos_pinned
 from test_tools import pinned, zipped
 
 from runshed import _github, _log, _macos, _pin, _repos, _service, _windows
-from runshed._app import ID_FILE, STATE_SECONDS, Runshed, computer_id, host_name
+from runshed._app import ID_FILE, NO_LINUX_ARM64, STATE_SECONDS, Runshed, computer_id, host_name
 from runshed._errors import CommandFailed, NotRunning, RunshedError, SettingsError
 from runshed._http import Response
 from runshed._linux import template_tag
@@ -480,6 +480,27 @@ def test_setup_downloads_tart_and_builds_the_macos_base_vm(tmp_path: Path, monke
                                            f"softnet {MACOS.softnet.version} downloaded, sha256 checked"]
     assert f"base VM {base} built from ghcr.io/cirruslabs/macos-tahoe-base" in texts(report)
     assert list(app.backends()) == [System.MACOS]
+
+
+def test_a_mac_that_serves_arm64_linux_too_says_it_cant_yet_and_serves_macos(
+        tmp_path: Path, pem: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    _github.store(tmp_path, 5, pem)
+    app = macos_app(tmp_path, monkeypatch, Vms(tmp_path))
+    app.settings = replace(app.settings, serve=(System.MACOS, System.LINUX_ARM64))
+    monkeypatch.setattr(_macos, "setup", lambda *args, **kwargs: False)
+    monkeypatch.setattr(TartMacos, "ready", lambda self: None)
+    with pytest.raises(RunshedError, match="can't run arm64 Linux jobs yet"):
+        app.setup(Report())
+    report = Report()
+    assert app.setup(report, keep_going=True) is False
+    assert texts(report, Level.FAIL) == [f"linux-arm64 jobs can't run here yet, so they wait: {NO_LINUX_ARM64}"]
+    assert app._can_start() == {System.LINUX_ARM64: NO_LINUX_ARM64}   # start warns of it, and serves macOS jobs
+    app.serve(ticks=1)
+    state = _service.read_state(tmp_path)
+    assert state is not None and state["ready"] == {"macos": None, "linux-arm64": NO_LINUX_ARM64}
+    app.settings = replace(app.settings, serve=(System.LINUX_ARM64,))
+    with pytest.raises(SettingsError, match="linux-arm64: this version of runshed can't run arm64 Linux jobs yet"):
+        app._can_start()
 
 
 def test_setup_checks_the_space_for_the_macos_image(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1038,6 +1059,22 @@ def test_repo_check_says_a_plain_runs_on_waits_though_the_fallback_is_on(tmp_pat
     assert report.ok and [t for t in texts(report) if t.startswith(
         "ci.yml: test always waits for runshed's runners ([self-hosted, runshed-windows]), though [windows] "
         "fallback is on")]
+
+
+def test_repo_check_and_add_on_a_mac_that_serves_arm64_linux(tmp_path: Path, pem: str) -> None:
+    _github.store(tmp_path, 5, pem)
+    folder, runner = clone(tmp_path, "jobs:\n  test:\n    runs-on: [self-hosted, runshed-linux-arm64]\n"
+                                     "  more:\n    runs-on: ubuntu-24.04-arm\n  x64:\n    runs-on: ubuntu-latest\n")
+    mac = {"platform": "darwin", "RUNSHED_SERVICE_SYSTEMS": "macos linux-arm64"}
+    report = Report()
+    printed = make(tmp_path, runner, settings=make_settings(**mac)).repo_add(report, "me/one", folder)
+    assert "ci.yml: test runs on runshed's runners ([self-hosted, runshed-linux-arm64])" in texts(report, Level.OK)
+    assert "  more:   # now runs-on: ubuntu-24.04-arm\n    runs-on: [self-hosted, runshed-linux-arm64]\n" in printed
+    assert "this computer doesn't serve linux jobs" in printed and "runshed-linux]" not in printed
+    report = Report()
+    make(tmp_path, runner, settings=make_settings(**mac, RUNSHED_LINUX_FALLBACK="true")).repo_check(
+        report, "me/one", folder)
+    assert [t for t in texts(report) if "runshed-linux-arm64]), though [linux] fallback is on" in t]
 
 
 def test_repo_add_with_the_fallback_off_prints_a_plain_runs_on_and_asks_git_nothing(tmp_path: Path, pem: str) -> None:

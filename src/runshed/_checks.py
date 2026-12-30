@@ -52,8 +52,8 @@ def served(report: Report, settings: Settings, repos_from: str, fallback_words: 
     for system in settings.serve:
         unused = settings.overflow_unused(system)
         if unused is not None:
-            report.warn(f"[{system}] overflow_after = {unused} does nothing, as [{system}] fallback is off: "
-                        f"{system} jobs wait for this computer however many are queued. Set fallback = true "
+            report.warn(f"[{system.table}] overflow_after = {unused} does nothing, as [{system.table}] fallback is "
+                        f"off: {system} jobs wait for this computer however many are queued. Set fallback = true "
                         "too, or take overflow_after out")
 
 

@@ -64,6 +64,8 @@ runshed config                  # the settings it reads, checked, as config.toml
   and that its jobs run here: for a system whose `fallback` is off, a plain `runs-on: [self-hosted, runshed-<system>]`;
   for one whose `fallback` is on, the pick job's answer. Where the pick job is used or needed, it also checks the repo
   can call the pick workflow (its Actions policy too). `--path CLONE`: the repo's clone (default: this folder).
+  `<system>` is `windows`, `linux` (x64), `linux-arm64` or `macos`. A job on an arm64 Linux runner of GitHub's
+  (`ubuntu-24.04-arm`) counts as `linux-arm64`, whose `fallback` is `[linux]`'s.
 - **`repo add`** prints those `runs-on` lines, and the pick job only for a system whose `fallback` is on. A job for a
   system this computer doesn't serve, with its `fallback` off, is left for the computer that serves it: run
   `repo add` there. It takes `--path` too. More: [workflows.md](workflows.md).
@@ -105,7 +107,7 @@ those in a script, not the text, which may change.
 | `updated_seconds_ago` | how long ago the service last wrote its state, which the rest is read from; `null` when it never did |
 | `heartbeat_seconds_ago` | how old its heartbeat is; `null` when it hasn't sent one since it started or last woke |
 | `stale_seconds` | older than this, the heartbeat counts as off |
-| `systems` | the systems it serves |
+| `systems` | the systems it serves: `windows`, `linux`, `linux-arm64`, `macos` |
 | `repos` | the repos it serves now |
 | `repos_filter` | `[github] repos`; empty: all |
 | `fallback` | each system's setting |

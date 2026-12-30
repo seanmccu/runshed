@@ -22,7 +22,7 @@ from ._http import Http, WithGitHubToken
 from ._linux import SbxLinux
 from ._macos import TartMacos
 from ._report import Report
-from ._runner import Runner
+from ._runner import Check, Runner
 from ._settings import DEBUG_ENV_VAR, Settings, System
 from ._windows import WindowsSandbox
 
@@ -32,7 +32,36 @@ ID_FILE = "id"   # in the home folder: computer_id
 NO_SYSTEMD = ("systemd doesn't run this computer (as in a container), so runshed has no service here: run runshed "
               "serve in the foreground, as the container's command")
 
+NO_LINUX_ARM64 = ("this version of runshed can't run arm64 Linux jobs yet: take linux-arm64 out of [service] systems "
+                  "in your config.toml")
+
 log = logging.getLogger(__name__)
+
+
+class NoLinuxArm64:
+    """linux-arm64 on a Mac that serves it, until runshed can start its sandboxes there: never ready, so it gets no
+    heartbeat and no VM, and setup, start and test say why."""
+
+    system = System.LINUX_ARM64
+
+    def ready(self) -> str | None:
+        return NO_LINUX_ARM64
+
+    def boot(self, name: str) -> str:
+        raise RunshedError(NO_LINUX_ARM64)
+
+    def run(self, handle: str, jit_config: str, timeout: float) -> int:
+        raise RunshedError(NO_LINUX_ARM64)
+
+    def probe(self, handle: str, timeout: float, port: int, public: Sequence[str] = (),
+              gateway: Sequence[str] = ()) -> list[Check]:
+        raise RunshedError(NO_LINUX_ARM64)
+
+    def destroy(self, handle: str) -> None:
+        """Nothing to delete: boot never starts one."""
+
+    def setup(self, report: Report, elevate: bool) -> bool:
+        raise RunshedError(NO_LINUX_ARM64)
 
 
 def host_name(node: str | None = None) -> str:
@@ -114,6 +143,8 @@ class Runshed:
             found[System.LINUX] = self.linux()
         if System.MACOS in self.settings.serve:
             found[System.MACOS] = self.macos()
+        if System.LINUX_ARM64 in self.settings.serve:
+            found[System.LINUX_ARM64] = NoLinuxArm64()
         return found
 
     def linux(self) -> SbxLinux:
@@ -171,7 +202,8 @@ class Runshed:
                 self._runner, self._http, self.data_dir, self.settings.windows, report)),
             (System.LINUX, lambda report, elevate: _linux.setup(self.linux(), report, elevate=elevate)),
             (System.MACOS, lambda report, elevate: _macos.setup(
-                self._runner, self._http, self.data_dir, self.macos(), report, elevate=elevate))]
+                self._runner, self._http, self.data_dir, self.macos(), report, elevate=elevate)),
+            (System.LINUX_ARM64, NoLinuxArm64().setup)]
         for system, step in steps:
             if system not in self.settings.serve or system in skip:
                 continue

@@ -7,7 +7,7 @@ import pytest
 from conftest import make_settings
 
 from runshed._errors import SettingsError
-from runshed._settings import DEFAULTS, Names, System, can_serve, load_settings, tables
+from runshed._settings import DEFAULTS, Names, System, can_serve, load_settings, serves_by_default, tables
 
 
 def test_the_defaults_load_and_serve_windows_and_linux_on_windows() -> None:
@@ -35,6 +35,48 @@ def test_a_mac_serves_macos_linux_serves_linux_and_elsewhere_nothing() -> None:
     assert s.macos.base_image.startswith("ghcr.io/cirruslabs/macos-tahoe-base@sha256:")
     assert s.macos.runner.version == s.windows.runner.version and s.macos.runner.sha256 != s.windows.runner.sha256
     assert (s.macos.tart.name, s.macos.softnet.name) == ("tart", "softnet")
+
+
+def test_a_mac_serves_arm64_linux_only_when_the_setting_names_it(tmp_path: Path) -> None:
+    assert can_serve("darwin") == (System.MACOS, System.LINUX_ARM64)
+    for text in ("", "[service]\nsystems = []\n", '[service]\nsystems = ["macos"]\n'):
+        assert load_settings(config(tmp_path, text), tmp_path, platform="darwin", environ={}).serve == (System.MACOS,)
+    both = load_settings(config(tmp_path, '[service]\nsystems = ["macos", "linux-arm64"]\n'), tmp_path,
+                         platform="darwin", environ={})
+    assert both.serve == (System.MACOS, System.LINUX_ARM64)
+    assert make_settings(platform="darwin", RUNSHED_SERVICE_SYSTEMS="linux-arm64").serve == (System.LINUX_ARM64,)
+    with pytest.raises(SettingsError, match="this computer can't run linux jobs"):
+        make_settings(platform="darwin", RUNSHED_SERVICE_SYSTEMS="linux")
+
+
+@pytest.mark.parametrize("platform", ["win32", "linux"])
+def test_only_a_mac_can_serve_arm64_linux(platform: str) -> None:
+    assert System.LINUX_ARM64 not in can_serve(platform)
+    assert serves_by_default(platform) == can_serve(platform)
+    with pytest.raises(SettingsError, match="this computer can't run linux-arm64 jobs"):
+        make_settings(platform=platform, RUNSHED_SERVICE_SYSTEMS="linux-arm64")
+
+
+def test_arm64_linux_has_its_own_label_and_variables() -> None:
+    names, arm = Names(), System.LINUX_ARM64
+    assert names.label(arm) == "runshed-linux-arm64" and Names("live").label(arm) == "runshed-live-linux-arm64"
+    assert [f(arm) for f in (names.seen, names.stale, names.fallback, names.overflow_after, names.waiting)] == [
+        "RUNSHED_LINUX_ARM64_SEEN", "RUNSHED_LINUX_ARM64_STALE_SECONDS", "RUNSHED_LINUX_ARM64_FALLBACK",
+        "RUNSHED_LINUX_ARM64_OVERFLOW_AFTER", "RUNSHED_LINUX_ARM64_WAITING"]
+    assert Names("live").seen(arm) == "RUNSHED_LIVE_LINUX_ARM64_SEEN"
+    # GitHub takes only letters, digits and _ in a variable's name
+    assert all(re.fullmatch(r"[A-Z0-9_]+", f(s)) for s in System for f in (names.seen, Names("live").waiting))
+
+
+def test_the_linux_settings_hold_for_arm64_linux() -> None:
+    given = {"RUNSHED_LINUX_MAX": "3", "RUNSHED_LINUX_WARM": "1", "RUNSHED_LINUX_OVERFLOW_AFTER": "8"}
+    on = make_settings(platform="darwin", RUNSHED_LINUX_FALLBACK="true", **given)
+    off = make_settings(platform="darwin", **given)
+    arm = System.LINUX_ARM64
+    assert arm.table == "linux" and [s.table for s in System if s is not arm] == ["windows", "linux", "macos"]
+    assert (on.max(arm), on.warm(arm), on.fallback(arm), on.overflow_after(arm), on.overflow_unused(arm)) == (
+        3, 1, True, 8, None)
+    assert (off.fallback(arm), off.overflow_after(arm), off.overflow_unused(arm)) == (False, None, 8)
 
 
 def test_system_names() -> None:
@@ -191,7 +233,7 @@ def test_overflow_after_has_no_default_and_only_counts_with_the_fallback_on(tmp_
 def test_the_defaults_show_overflow_after_as_a_comment_below_each_systems_fallback() -> None:
     lines = DEFAULTS.read_text(encoding="utf-8").splitlines()
     examples = [i for i, line in enumerate(lines) if line.startswith("# overflow_after = ")]
-    assert len(examples) == len(System)
+    assert len(examples) == len({s.table for s in System})
     for i in examples:
         above = next(j for j in range(i, 0, -1) if not lines[j].startswith("#"))
         assert lines[above] == "fallback = false" and "only with fallback = true" in lines[above + 1]

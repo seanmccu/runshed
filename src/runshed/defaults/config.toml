@@ -23,8 +23,10 @@ app_name = "runshed"
 
 # ---- How it runs -------------------------------------------------------------------------------------
 [service]
-# Which systems this computer runs jobs for: "windows", "linux", "macos". []: what it can run (windows and linux on
-# Windows, macos on a Mac, linux on Linux). Apply with runshed restart.
+# Which systems this computer runs jobs for: "windows", "linux" (x64), "macos", "linux-arm64". []: what it can run
+# (windows and linux on Windows, macos on a Mac, linux on Linux), but never linux-arm64: a Mac with Apple silicon runs
+# arm64 Linux jobs only when this names it, as in ["macos", "linux-arm64"]. Their label is runshed-linux-arm64, so a
+# job for runshed-linux (x64) never runs there. Apply with runshed setup, then runshed restart.
 systems = []
 # Seconds between looks for queued jobs. Apply with runshed restart.
 poll_seconds = 15
@@ -115,6 +117,8 @@ osx_arm64_sha256 = "663c02b9a236af59c56083952e19e0e8a92db6118f6dd6bb57f65bb40085
 # network is sbx's policy: what sbx's global rules allow (GitHub, package registries), nothing else; never the host,
 # the home network or the tailnet. The job runs as a user with sudo, as on GitHub's runners: the policy holds outside
 # the VM, so root inside can't lift it.
+# These settings hold for linux-arm64 jobs on a Mac too, as a computer serves one kind of Linux: the repo variables
+# below are then RUNSHED_LINUX_ARM64_... instead of RUNSHED_LINUX_...
 [linux]
 # Sandboxes at once. Apply with runshed restart.
 max = 2

@@ -175,10 +175,11 @@ def check_shared_settings(report: Report, github: GitHub, settings: Settings, re
     for system in settings.serve:
         limit = settings.overflow_after(system)   # None with the fallback off, whatever the setting
         wants: list[tuple[str, str | None, str]] = [
-            (settings.names.fallback(system), None if settings.fallback(system) else "false", f"[{system}] fallback"),
+            (settings.names.fallback(system), None if settings.fallback(system) else "false",
+             f"[{system.table}] fallback"),
             (settings.names.stale(system), stale, "[service] heartbeat_seconds"),
             (settings.names.overflow_after(system), None if limit is None else str(limit),
-             f"[{system}] overflow_after")]
+             f"[{system.table}] overflow_after")]
         for name, want, setting in wants:
             have = github.variable(repo, name)
             if have != want:
@@ -228,8 +229,9 @@ def _check_workflows(report: Report, repo: str, clone: Path, jobs: list[_workflo
             case _workflows.Runs.PICKED:
                 report.good(f"{where} runs where the pick job says")
             case _workflows.Runs.RUNSHED if job.system is not None and fallback[job.system]:
-                report.say(f"{where} always waits for runshed's runners ({job.runs_on}), though [{job.system}] "
-                           "fallback is on: the pick job would send it to GitHub's runners while they're off")
+                report.say(f"{where} always waits for runshed's runners ({job.runs_on}), though "
+                           f"[{System(job.system).table}] fallback is on: the pick job would send it to GitHub's "
+                           "runners while they're off")
             case _workflows.Runs.RUNSHED:
                 report.good(f"{where} runs on runshed's runners ({job.runs_on})")
             case _workflows.Runs.OTHER:
