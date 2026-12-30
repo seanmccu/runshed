@@ -165,6 +165,7 @@ class Fleet:
         self._settings_written: set[str] = set()   # repos whose variables say this computer's fallback and stale limit
         self._waiting: dict[System, int] = {}   # each system's jobs the last _hand_out had no free VM for
         self.last_tick = 0.0
+        self._latest = clock()   # the time at the start of the last pass, or of the service (_set_back)
         self.stopping = False
         self.repos: tuple[str, ...] = ()       # the repos served now
         self._repos_next = 0.0                 # when to list them again
@@ -173,6 +174,8 @@ class Fleet:
         self.paused_until: dict[System, float] = {}   # no new VM for the system before then (_pause)
         self._paused_after: dict[System, str] = {}     # and after what, in words
         self.sleeping = False
+        self._cut = False   # the computer fell asleep since the pass began: the pass ends, also when it's awake again
+        self._beating = threading.Lock()   # held for each write of a heartbeat (_heartbeat)
         self.canceller = Canceller(settings, github, self._backends, once=self._once,
                                    why_waiting=self._why_waiting, now=clock())
         self._offline_since: dict[tuple[str, int], float] = {}   # (repo, runner): another computer's, seen offline
@@ -190,7 +193,11 @@ class Fleet:
     def tick(self) -> None:
         now = self._clock()
         self.last_tick = now
+        if now < self._latest:
+            self._set_back(self._latest - now)
+        self._latest = now
         with self._lock:
+            self._cut = self.sleeping
             self.slots = [s for s in self.slots if s.phase != "done"]
         self.ready = {system: why_not_ready(backend) for system, backend in self._backends.items()}
         self._check_runner(now)
@@ -199,7 +206,7 @@ class Fleet:
         for system, why in self.ready.items():
             if why:
                 self._once(f"ready-{system}-{why}", logging.WARNING, f"{system} jobs can't run here: {why}")
-        if self.stopping or self.sleeping:   # asleep: a dark wake, which ends again within seconds (asleep)
+        if self.stopping or self._cut:   # asleep: a dark wake, which ends again within seconds (asleep)
             return
         self._delete_left(now)
         self._list_repos(now)
@@ -218,6 +225,8 @@ class Fleet:
                 self.canceller.move_stranded(repo, jobs.queued, now)
             except Exception as e:  # noqa: BLE001 (the other repos' jobs still get their VMs)
                 _log_error(repo, e)
+        if self._cut:
+            return
         self._hand_out(wants, now)
         self.canceller.rerun_cancelled(now)
         self.canceller.forget_dropped(now)
@@ -225,12 +234,31 @@ class Fleet:
         self._keep_warm(now)
 
     def _each(self) -> Iterator[str]:
-        """The served repos, for a pass that calls GitHub for each: the pass ends early when progress says the
-        service is stopping. Not once stop has begun: its heartbeat must reach every repo."""
+        """The served repos, for a pass that calls GitHub for each: the pass ends early when the computer falls asleep,
+        or when progress says the service is stopping."""
         for repo in self.repos:
-            if not self.stopping and not self._progress():
+            if self._cut or not self._progress():
                 return
             yield repo
+
+    def _set_back(self, by: float) -> None:
+        """The clock was set back, as on a computer that starts hours ahead until it has the network's time. Every
+        stored time goes back with it: what waits for one would otherwise wait for hours more. The heartbeat is due at
+        once, since the one on GitHub lies ahead too. A step back shorter than the time between two passes isn't
+        seen, and makes a wait only that much longer."""
+        log.info(f"the clock was set back about {by:.0f} s")
+        self.last_heartbeat = 0.0
+        self._repos_next -= by
+        self._runner_next_check -= by
+        with self._lock:   # the VMs' threads write these
+            self.paused_until = {system: until - by for system, until in self.paused_until.items()}
+            self._left = {key: at - by for key, at in self._left.items()}
+        self._offline_since = {key: since - by for key, since in self._offline_since.items()}
+        for slot in list(self.slots):
+            slot.created -= by
+            slot.assigned_at = None if slot.assigned_at is None else slot.assigned_at - by
+            slot.busy_since = None if slot.busy_since is None else slot.busy_since - by
+        self.canceller.set_back(by)
 
     def _check_runner(self, now: float) -> None:
         """GitHub stops sending jobs to a runner 63 days after a newer release; a job queued for one would wait. So
@@ -359,20 +387,27 @@ class Fleet:
         """Tells the pick workflow in each repo which systems run here now (value "0": none of them). For a system
         with an overflow limit, also how many of its jobs the last pass had no free VM for, across the repos: the same
         number to every repo, written before the heartbeat, so a fresh heartbeat never stands beside a count from
-        before a stop. A heartbeat of "0" writes no count: the pick job doesn't read one beside it."""
-        if value is None and self.sleeping:
-            return
+        before a stop. A heartbeat of "0" writes no count: the pick job doesn't read one beside it. It goes to every
+        repo, while a pass's ends when the computer falls asleep or the service stops.
+
+        asleep runs in another thread than the pass. The lock is held from the check to the end of a write, so none
+        of the pass's lands after asleep's "0". asleep waits for one write at most, not for a round of them."""
         systems = list(self._backends) if value == "0" else self._systems_up()
-        for repo in self._each():
+        for repo in self.repos if value == "0" else self._each():
             for system in systems:
-                try:
-                    if value is None and self._settings.overflow_after(system) is not None:
-                        self._github.set_variable(repo, self._names.waiting(system),
-                                                  str(self._waiting.get(system, 0)))
-                    self._github.set_variable(repo, self._names.seen(system), value or str(int(now)))
-                except Exception as e:  # noqa: BLE001 (neither the pass nor stop may end here)
-                    _log_error(f"{repo}: heartbeat", e)
-        self.last_heartbeat = now
+                with self._beating:
+                    if value is None and self._cut:
+                        return
+                    try:
+                        if value is None and self._settings.overflow_after(system) is not None:
+                            self._github.set_variable(repo, self._names.waiting(system),
+                                                      str(self._waiting.get(system, 0)))
+                        self._github.set_variable(repo, self._names.seen(system), value or str(int(now)))
+                    except Exception as e:  # noqa: BLE001 (neither the pass nor stop may end here)
+                        _log_error(f"{repo}: heartbeat", e)
+        with self._beating:
+            if value == "0" or not self._cut:   # cut short, it isn't sent: woke makes the next one due
+                self.last_heartbeat = now
 
     def _fill(self, repo: str, jobs: ActiveJobs, now: float) -> list[Want]:
         """The repo's queued jobs for a system served here that no runner covers yet, for _hand_out. What
@@ -421,6 +456,8 @@ class Fleet:
         failed: set[str] = set()
         waiting: dict[System, int] = {}
         for want in sorted(wants, key=lambda w: w.queued_at):
+            if self._cut:
+                return
             if want.repo in failed:
                 continue
             if not self._room(want.system):
@@ -462,11 +499,13 @@ class Fleet:
 
     def asleep(self) -> None:
         """The computer is about to sleep: its heartbeat goes to 0, so with the fallback on, the pick workflow sends
-        new jobs to GitHub's runners until it wakes. Until woke, a tick starts no VM and cancels no run: a sleeping
+        new jobs to GitHub's runners until it wakes. A pass under way ends before its next repo, heartbeat, runner or
+        VM (_cut). Until woke, a tick starts no VM and cancels no run: a sleeping
         Mac wakes for some seconds now and then (a dark wake) and doesn't say so, and this service runs then. It
         would count the time asleep as a job's wait (Canceller.cancel_expired), or start a job's VM just before the
         Mac sleeps again."""
-        self.sleeping = True
+        with self._lock:
+            self.sleeping = self._cut = True
         log.info("going to sleep: heartbeat off")
         self._heartbeat(self._clock(), "0")
 
@@ -514,6 +553,9 @@ class Fleet:
         name = warm.name if warm else self._slot_name(system)
         # A JIT runner gets only the labels it's given: without self-hosted, runs-on: [self-hosted, ...] never matches
         jit = self._github.jit_runner(repo, name, ["self-hosted", self._names.label(system)])
+        if self._cut:   # the computer fell asleep meanwhile
+            self._github.delete_runner(repo, jit.runner_id)
+            return
         slot = warm or self._new_slot(system, now, start=False, name=name)
         slot.repo, slot.runner_id, slot.assigned_at = repo, jit.runner_id, now
         slot.jit.put(jit.config)
@@ -539,7 +581,7 @@ class Fleet:
         for system in self._systems_up():
             warm = sum(1 for s in self.slots if s.system is system and s.repo is None and s.phase != "done")
             for _ in range(max(0, self._settings.warm(system) - warm)):
-                if not self._room(system, for_warm=True):
+                if self._cut or not self._room(system, for_warm=True):
                     break
                 self._new_slot(system, now, start=True)
 
