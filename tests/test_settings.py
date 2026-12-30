@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -157,6 +158,9 @@ def test_wrong_values_are_reported(values: dict[str, str], problem: str) -> None
     assert problem in str(e.value)
 
 
+XCODE = "ghcr.io/cirruslabs/macos-tahoe-xcode@sha256:" + "a" * 64
+
+
 def config(tmp_path: Path, text: str) -> Path:
     path = tmp_path / "config.toml"
     path.write_text(text, encoding="utf-8")
@@ -195,6 +199,10 @@ def test_an_environment_variable_wins_and_splits_a_list(tmp_path: Path) -> None:
     ('[runner]\nversion = "1.0.0"\n', {}, "pins stay"),
     (f'[runner]\nlinux_arm64_sha256 = "{"0" * 64}"\n', {}, "pins stay"),
     (f'[linux.shellcheck]\narm64_sha256 = "{"0" * 64}"\n', {}, "pins stay"),
+    (f'[linux]\nimage = "docker.io/sbx/shell-docker-image@sha256:{"0" * 64}"\n', {}, "sets linux.image: pins stay"),
+    ('[macos.tart]\nversion = "2.0.0"\n', {}, "sets macos.tart.version: pins stay"),
+    ('[macos]\nimage = "ghcr.io/cirruslabs/macos-tahoe-xcode:27.2"\n', {}, "macos.image: .* is not a Tart image"),
+    ("", {"RUNSHED_MACOS_IMAGE": XCODE}, "RUNSHED_MACOS_IMAGE would change macos.image, a pin"),
     ("", {"RUNSHED_LINUX_RUSTUP_ARM64_SHA256": "0" * 64}, "would change linux.rustup.arm64_sha256, a pin"),
     ("", {"RUNSHED_RUNNER_VERSION": "1.0.0"}, "RUNSHED_RUNNER_VERSION would change runner.version, a pin"),
     ('[github]\nrepo = ["me/x"]\n', {}, "sets github.repo, which isn't one of these settings"),
@@ -204,6 +212,14 @@ def test_an_environment_variable_wins_and_splits_a_list(tmp_path: Path) -> None:
 def test_the_owners_file_is_checked(tmp_path: Path, text: str, environ: dict[str, str], problem: str) -> None:
     with pytest.raises(SettingsError, match=problem):
         load_settings(config(tmp_path, text), tmp_path, platform="win32", environ=environ)
+
+
+def test_the_macos_image_is_the_one_pin_a_users_file_may_set(tmp_path: Path) -> None:
+    default = load_settings(None, tmp_path, platform="darwin", environ={})
+    assert not default.macos.own_image
+    s = load_settings(config(tmp_path, f'[macos]\nimage = "{XCODE}"\n'), tmp_path, platform="darwin", environ={})
+    assert s.macos == replace(default.macos, base_image=XCODE, own_image=True)   # and every other pin stays
+    assert tables(s)["macos"]["image"] == XCODE
 
 
 def test_every_setting_has_a_comment_above_it_or_its_table() -> None:

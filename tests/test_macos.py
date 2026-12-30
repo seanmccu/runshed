@@ -262,6 +262,30 @@ def test_a_failed_build_deletes_its_vm_and_says_why(tmp_path: Path, monkeypatch:
     assert vms.local == [] and vms.calls("rename") == []
 
 
+def test_an_image_whose_guest_agent_isnt_admin_with_sudo_is_refused(tmp_path: Path,
+                                                                    monkeypatch: pytest.MonkeyPatch) -> None:
+    installed(tmp_path, monkeypatch=monkeypatch)
+    build = BUILD_PREFIX + BASE.removeprefix(BASE_PREFIX)
+    vms = Vms(tmp_path).on("exec", done("", 1), build, "sh", "-c", _macos.USER_CHECK)
+    with pytest.raises(RunshedError, match=f"{MACOS.base_image} can't run jobs: .* user admin, with passwordless sudo"):
+        TartMacos(vms.runner, tmp_path, MACOS, spawn=vms.spawn, sleep=lambda _: None).build(Report())
+    assert vms.local == [] and vms.calls("rename") == []
+    assert not [c for c in vms.calls("exec") if "bash" in c]   # build.sh never ran
+
+
+@pytest.mark.parametrize("own", [True, False])
+def test_a_users_image_without_the_guest_agent_is_named(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                                        own: bool) -> None:
+    installed(tmp_path, monkeypatch=monkeypatch)
+    vms = Vms(tmp_path).on("exec", done("", 1))
+    clock = iter(range(0, 10_000, 100))
+    with pytest.raises(RunshedError, match="didn't answer within 300 s") as e:
+        TartMacos(vms.runner, tmp_path, replace(MACOS, own_image=own), spawn=vms.spawn, sleep=lambda _: None,
+                  clock=lambda: float(next(clock))).build(Report())
+    assert (f"is Tart's guest agent in {MACOS.base_image}?" in str(e.value)) is own
+    assert vms.local == []
+
+
 def test_an_old_vm_that_cant_be_removed_is_a_warning(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     installed(tmp_path, monkeypatch=monkeypatch)
     vms = Vms(tmp_path, [BASE, BASE_PREFIX + "old"]).on("delete", done("", 1, "in use"))

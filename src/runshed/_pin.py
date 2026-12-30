@@ -19,7 +19,7 @@ from ._config import Key, dotted
 from ._errors import GitHubError, SettingsError
 from ._http import Http
 from ._report import Report
-from ._settings import Settings
+from ._settings import MACOS_IMAGE_KEY, Settings
 from ._tools import git_asset_version
 
 MIN_AGE = timedelta(days=14)
@@ -29,7 +29,6 @@ API = "https://api.github.com"
 HUB = "https://hub.docker.com/v2"
 NODE_DIST = "https://nodejs.org/dist"
 BASE_IMAGE_KEY: Key = ("linux", "image")
-MACOS_IMAGE_KEY: Key = ("macos", "image")
 OCI_MANIFEST = "application/vnd.oci.image.manifest.v1+json"
 UPLOADED = "org.cirruslabs.tart.upload-time"   # when Cirrus Labs pushed a Tart image
 _DAILY = re.compile(r"\d{8}-[0-9a-f]{40}")   # sbx's daily builds: <yyyymmdd>-<commit>
@@ -416,7 +415,8 @@ def pin(http: Http, settings: Settings, config: Path, *, dry_run: bool, report: 
         report.say(f"{dotted(p.tool.version_key)} = {p.version} ({p.published:%Y-%m-%d})")
     image = newest_image(http, settings.linux.base_image, now())
     report.say(f"{dotted(BASE_IMAGE_KEY)} = {image.image} ({image.tag}, {image.published:%Y-%m-%d})")
-    macos = newest_tart_image(http, settings.macos.base_image, now())
+    # The defaults' own image, never settings': a user's config.toml may set another, which must not end up here
+    macos = newest_tart_image(http, str(read(config).get(MACOS_IMAGE_KEY, "")), now())
     if macos is None:
         report.say(f"{dotted(MACOS_IMAGE_KEY)}: kept; its latest build is under {MIN_AGE.days} "
                    "days old")

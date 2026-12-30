@@ -558,6 +558,20 @@ def test_setup_checks_the_space_for_the_macos_image(tmp_path: Path, monkeypatch:
         app.setup(Report())
 
 
+def test_setup_warns_of_the_space_for_a_users_macos_image_and_goes_on(tmp_path: Path,
+                                                                      monkeypatch: pytest.MonkeyPatch) -> None:
+    image = "ghcr.io/cirruslabs/macos-tahoe-xcode@sha256:" + "a" * 64
+    vms = Vms(tmp_path).on("pull", CommandFailed(["tart"], 1, "no space left on device"))
+    app = macos_app(tmp_path, monkeypatch, vms, free_gb=40)
+    app.settings = replace(app.settings, macos=replace(app.settings.macos, base_image=image, own_image=True))
+    report = Report()
+    with pytest.raises(CommandFailed, match="no space left"):
+        app.setup(report)
+    assert vms.calls("pull") == [("pull", image, "--concurrency", "4")]
+    warned = texts(report, Level.WARN)
+    assert len(warned) == 1 and image in warned[0] and "doesn't know its size" in warned[0] and "40 GB" in warned[0]
+
+
 def test_start_needs_the_macos_base_vm(tmp_path: Path, pem: str, monkeypatch: pytest.MonkeyPatch) -> None:
     _github.store(tmp_path, 5, pem)
     app = macos_app(tmp_path, monkeypatch, Vms(tmp_path))
@@ -1320,12 +1334,15 @@ def test_pin_writes_the_newest_pins(tmp_path: Path) -> None:
     config = tmp_path / "config.toml"
     config.write_text(DEFAULTS.read_text(encoding="utf-8"), encoding="utf-8")
     report = Report()
-    make(tmp_path, http=http).pin(config, dry_run=True, report=report)
+    settings = make_settings()   # a user's own macOS image isn't looked up, and never gets into the defaults
+    settings = replace(settings, macos=replace(settings.macos, own_image=True, base_image=(
+        "ghcr.io/cirruslabs/macos-tahoe-xcode@sha256:" + "a" * 64)))
+    make(tmp_path, http=http, settings=settings).pin(config, dry_run=True, report=report)
     assert "windows.uv.version = 0.14.0 (2026-01-01)" in texts(report)
     assert config.read_text(encoding="utf-8") == DEFAULTS.read_text(encoding="utf-8")  # a dry run writes nothing
     report = Report()
     http.requests.clear()
-    make(tmp_path, http=http).pin(config, dry_run=False, report=report, github_token="tok")
+    make(tmp_path, http=http, settings=settings).pin(config, dry_run=False, report=report, github_token="tok")
     assert "changed runner.version = 2.400.0" in texts(report)  # what the pin workflow's commit lists
     github_calls = [c for c in http.requests if "api.github.com" in c[1]]
     assert github_calls and all(c[3]["Authorization"] == "Bearer tok" for c in github_calls)

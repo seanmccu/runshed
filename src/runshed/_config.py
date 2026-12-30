@@ -1,6 +1,7 @@
 """Reading the settings, in layers from lowest to highest:
 
-1. the package's defaults, defaults/config.toml: what works for anyone, and the pins (the only layer that sets them);
+1. the package's defaults, defaults/config.toml: what works for anyone, and the pins (the only layer that sets them,
+   but for the ones a tool lets the user's file set: load's allowed);
 2. the user's config.toml: the file --config or <TOOL>_CONFIG names, else config.toml in the tool's home folder
    (~/.<tool>, or the folder <TOOL>_HOME names) when there is one;
 3. environment variables, one per setting: <TOOL>_<SECTION>_<KEY>, like RUNSHED_LINUX_MAX for [linux] max. A
@@ -134,11 +135,11 @@ class Loaded:
     personal: frozenset[Key]         # the settings the user's file sets
 
 
-def load(defaults: Path, config: Path | None) -> Loaded:
-    """The defaults with the user's config.toml on top. A pin there is refused."""
+def load(defaults: Path, config: Path | None, allowed: frozenset[Key] = frozenset()) -> Loaded:
+    """The defaults with the user's config.toml on top. A pin there is refused, unless it's one of allowed."""
     values = read(defaults)
     personal = read(config) if config else {}
-    pins = sorted(k for k in personal if is_pin(k))
+    pins = sorted(k for k in personal if is_pin(k) and k not in allowed)
     if pins:
         raise SettingsError([f"{config} sets {dotted(k)}: pins stay in {defaults}" for k in pins])
     return Loaded(defaults, config, {**values, **personal}, frozenset(personal))
