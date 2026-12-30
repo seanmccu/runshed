@@ -129,6 +129,17 @@ checks the free space only for the default image. For another, it says how much 
   digest and do step 3 again. To go back to the default, take the line out and do the same.
 - **Set the same image on every Mac that serves the same repos.** They share the label `runshed-macos`, so a job may
   land on any of them.
+- **Wait a minute before tests in a simulator.** macOS is busy with its own startup for about the first minute after a
+  VM starts, and a simulator test begun then often fails. Builds aren't affected. Put a step before the test:
+
+  ```yaml
+  - run: xcodebuild build ...
+  - run: sleep 60   # macOS is still busy after the VM's start
+  - run: xcodebuild test ...
+  ```
+
+  Keep `[macos] memory_mb` at its default of 8192 if the Mac has room: with 4096, a small test took four minutes
+  instead of 45 seconds.
 
 ### Arm64 Linux jobs on a Mac
 

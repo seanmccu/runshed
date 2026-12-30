@@ -260,6 +260,10 @@ computer's internet connection.
 **A Python job on Windows fails in `setup-python`.** Its installer needs an administrator, and jobs run as a standard
 user: use uv instead ([languages.md](languages.md#what-works-where)).
 
+**"Process spawn via launchd failed"** or **"Test crashed with signal term before establishing connection"** in a
+simulator's test. The test began while macOS was still busy with its own startup. Wait a minute before it
+([setup.md](setup.md#a-macos-image-with-xcode)).
+
 **"exec format error" in an arm64 Linux job.** The program or image is for x64, which sbx doesn't run on a Mac. Use its
 arm64 build, or run the job on `runshed-linux` ([workflows.md](workflows.md#arm64-linux-jobs)).
 
