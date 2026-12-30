@@ -39,11 +39,12 @@ from ._report import Report
 from ._runner import Check, Completed, Runner, checks
 from ._settings import MacosSettings, System, Tool
 
-MACOS_FREE_GB = 80     # setup: the base image is about 27 GB to download and 50 GB on disk
+MACOS_FREE_GB = 80     # setup, for the default image: about 27 GB to download, and up to 50 GB on disk
 BASE_PREFIX = "runshed-macos-base-"
 BUILD_PREFIX = "runshed-macos-build-"
 USER = "admin"   # the image's user: passwordless sudo, as on GitHub's macOS runners
 RUNNER = f"/Users/{USER}/actions-runner/run.sh"
+USER_CHECK = f'[ "$(id -un)" = {USER} ] && sudo -n true'   # in the VM: its guest agent runs commands as USER
 LOGIN_SHELL = ("/bin/zsh", "-l", "-c", 'exec "$@"', "zsh")
 # What a VM can't reach: every address that isn't on the internet. softnet blocks most of these already, but not the
 # Mac (the VM's gateway, on a private subnet): listed, the gateway is blocked too.
@@ -270,9 +271,16 @@ class TartMacos:
     def _build(self, name: str) -> None:
         build = BUILD_PREFIX + name.removeprefix(BASE_PREFIX)
         self.destroy(build)  # one a failed build left
-        self._tart("clone", self._macos.base_image, build, timeout=PULL_SECONDS)
+        image = self._macos.base_image
+        self._tart("clone", image, build, timeout=PULL_SECONDS)
         try:
-            self._start(build, ())   # runs only the pinned build script, no job: setup needs no lookup
+            # Runs only the pinned build script, no job: setup needs no lookup
+            self._start(build, (), "" if not self._macos.own_image else
+                        f": is Tart's guest agent in {image}? runshed reaches a VM only through it")
+            # Jobs run as this user, with sudo, as on GitHub's runners: a user's own image may have another
+            if not self._tart("exec", build, "sh", "-c", USER_CHECK, check=False).ok:
+                raise RunshedError(f"{image} can't run jobs: its guest agent must run as the user {USER}, with "
+                                   "passwordless sudo")
             m, r = self._macos, self._macos.runner
             done = self._tart("exec", "-i", build, "sudo", "bash", "-s", "--", r.version, r.sha256, ",".join(m.dns),
                               input=build_script(), check=False, timeout=BUILD_SECONDS)
@@ -288,9 +296,10 @@ class TartMacos:
 
     # ---- each job ----
 
-    def _start(self, name: str, public: tuple[str, ...]) -> None:
+    def _start(self, name: str, public: tuple[str, ...], hint: str = "") -> None:
         """Starts the VM (tart run, kept running in a thread) and waits until its guest agent answers. softnet's
-        list is set here, for the VM's life: the private addresses and the Mac's public ones."""
+        list is set here, for the VM's life: the private addresses and the Mac's public ones. hint: what to add when
+        the guest agent never answers."""
         vm = _Vm(threading.Event(), public)
         self._vms[name] = vm
         blocked = (*BLOCKED, *(f"{address}/32" for address in public))
@@ -312,7 +321,7 @@ class TartMacos:
             if self._answers(name, 30):   # tart exec waits for the guest agent, and a slow boot outlasts one try
                 return
             if self._clock() > deadline:
-                raise RunshedError(f"VM {name} didn't answer within {BOOT_SECONDS} s")
+                raise RunshedError(f"VM {name} didn't answer within {BOOT_SECONDS} s{hint}")
             self._sleep(2)
 
     def _answers(self, name: str, timeout: float) -> bool:
@@ -419,11 +428,16 @@ def setup(runner: Runner, http: Http, data_dir: Path, macos: TartMacos, report: 
         home = tart_home(data_dir)
         home.mkdir(parents=True, exist_ok=True)
         free = shutil.disk_usage(home).free // 10**9
-        if free < MACOS_FREE_GB and macos.settings.base_image not in macos.vms("oci"):
-            raise RunshedError(f"building the macOS base VM needs about {MACOS_FREE_GB} GB free; "
-                                 f"{home} has {free} GB")
-        if macos.settings.base_image not in macos.vms("oci"):
-            report.say("downloading the macOS image (about 27 GB) for the base VM")
+        image = macos.settings.base_image
+        if image not in macos.vms("oci"):
+            if macos.settings.own_image:
+                report.warn(f"downloading {image} for the base VM: runshed doesn't know its size, and {home} has "
+                            f"{free} GB free")
+            elif free < MACOS_FREE_GB:
+                raise RunshedError(f"building the macOS base VM needs about {MACOS_FREE_GB} GB free; "
+                                     f"{home} has {free} GB")
+            else:
+                report.say("downloading the macOS image (about 27 GB) for the base VM")
     macos.build(report)
     return False
 

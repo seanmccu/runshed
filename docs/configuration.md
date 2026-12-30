@@ -28,7 +28,7 @@ max = 3
 - A key nothing reads, a string where the defaults have a list, or an unknown `RUNSHED_*` variable is an error, so a
   typing mistake can't go unnoticed. `runshed config` shows the settings it ends up with, and which files it read.
 - **Pins can't be changed there:** each `version`, `image` and `sha256` stays in the defaults. They change with a new
-  version of runshed.
+  version of runshed. The one exception is `[macos] image`, which your `config.toml` can set, but no variable.
 
 **The defaults** are [config.toml](../src/runshed/defaults/config.toml) in the package, with a comment for each
 setting that says what it does and what to run after a change.
@@ -62,6 +62,7 @@ setting that says what it does and what to run after a change.
 | `[macos] warm` | 0 | macOS VMs kept started before a job comes (about 30 s faster; holds their memory) |
 | `[macos] memory_mb`, `cpus` | 8192, 4 | memory and CPUs per macOS VM |
 | `[macos] dns` | 1.1.1.1, 8.8.8.8 | the DNS servers jobs use |
+| `[macos] image` | Cirrus Labs' macOS 26, without Xcode | the Tart image macOS jobs' VMs are built from, by digest: another one for jobs that need Xcode ([setup.md](setup.md#a-macos-image-with-xcode)). Apply with `runshed setup`, then `runshed restart` |
 
 ## arm64 Linux jobs on a Mac
 

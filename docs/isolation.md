@@ -56,7 +56,11 @@ The same on every computer that serves them, arm64 Linux jobs on a Mac included.
 - get nothing from the host: no shared folder, clipboard, audio or screen. The base VM has SSH and screen sharing
   off, and each VM gets a random MAC address and serial number;
 - runshed reaches into the VM through Tart's guest agent, to start the runner; nothing in the VM can use it to reach
-  the Mac.
+  the Mac;
+- run in an image somebody else made: Cirrus Labs, or whoever publishes the one your `[macos] image` names
+  ([setup.md](setup.md#a-macos-image-with-xcode)). What keeps a job in is outside the VM, so another image loosens none
+  of the above. But the job's code and its `GITHUB_TOKEN` are used inside it, so trust its publisher. It's named by
+  digest, so it can't change unnoticed.
 
 ## Your public address
 

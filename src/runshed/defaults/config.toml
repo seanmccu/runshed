@@ -1,9 +1,9 @@
 # runshed's settings: the defaults, which work for anyone, and the pins.
 # Put your own values (the repos to serve, sizes) in ~/.runshed/config.toml, or the file --config or
-# RUNSHED_CONFIG names, which is read on top of this file, a key at a time. Pins (a name that is version, image or
-# ends in sha256) stay here: neither your file nor an environment variable can change them; runshed pin upgrades
-# them. An environment variable wins over both files: RUNSHED_<TABLE>_<KEY>, like RUNSHED_LINUX_MAX for
-# [linux] max, with a list's items separated by spaces.
+# RUNSHED_CONFIG names, which is read on top of this file, a key at a time. Pins (a name that is version, image
+# or ends in sha256) stay here: neither your file nor an environment variable can change them, except that your
+# file may set [macos] image; runshed pin upgrades them. An environment variable wins over both files:
+# RUNSHED_<TABLE>_<KEY>, like RUNSHED_LINUX_MAX for [linux] max, with a list's items separated by spaces.
 # Format: TOML. "" leaves an optional setting empty.
 # A '# renovate: ...' comment marks a pin Renovate updates by pull request (renovate.json; docs/design.md, "Keeping the
 # pins current"). Keep it directly above its line, and the image's tag comment directly above the image. Renovate
@@ -212,7 +212,9 @@ dns = ["1.1.1.1", "8.8.8.8"]
 # The Tart image the base VM is cloned from, by digest: Cirrus Labs' macOS 26 (Tahoe) image with Homebrew, git and the
 # Tart guest agent, without Xcode (about 27 GB to download, 50 GB on disk). Cirrus Labs tags only its latest build:
 # Renovate offers its digest once a month (a digest has no release date to wait 14 days for), and runshed pin takes
-# it once it is at least 14 days old. Apply with runshed setup, then runshed restart.
+# it once it is at least 14 days old. The one pin your config.toml may set, for jobs that need Xcode: another image, by
+# digest too, which you then update yourself (docs/setup.md, "A macOS image with Xcode"). Apply with runshed setup, then
+# runshed restart.
 # renovate: datasource=docker tag=latest
 image = "ghcr.io/cirruslabs/macos-tahoe-base@sha256:65c3133a633fda8753cf1f71f2d55727792d534a2125b0032466563dcc8e58fd"
 

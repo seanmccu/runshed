@@ -191,6 +191,15 @@ enforced outside it, as agent sandboxes in sbx have, and doesn't touch WSL.
   as on GitHub's macOS runners, so jobs that install with `sudo` or Homebrew work as they do there. It gives nothing
   outside the VM: what keeps a job in is softnet and Tart, on the Mac.
 - **The way in** is Tart's guest agent (`tart exec`), so the base VM has SSH and screen sharing off.
+- **The image is the user's to change** (decided 2026-12-29, #215): the default has no Xcode, and installing it in each
+  job isn't practical, so without this a Mac couldn't build for iPhone. The default stays without it: it is 27 GB to
+  download, against 71 GB with Xcode. The isolation doesn't depend on the image, as what keeps a job in is outside the
+  VM.
+  - **`setup` checks the space only for the default image,** and says how much is free for another. The registry gives
+    an image's size as a whole disk, 140 GB for one that takes about 85, and other publishers may not give it. A check
+    on that number would refuse Macs with room enough.
+  - **Several Macs need the same image,** since they share a label. A label for each image would be a system of its own,
+    with its own repo variables, for a case the docs can cover.
 - **A LaunchAgent** runs the service, in the sign-in session that Tart's VMs need.
 - **Licenses** (checked 2026-12-12): Tart and softnet are under the Functional Source License (FSL-1.1-ALv2), which
   allows any use but a competing product; running your own CI is allowed. Each release becomes Apache 2.0 two
@@ -513,6 +522,8 @@ so a new runner leaves 49 days to update. Nothing updated the pins but someone r
   follows the tag by hand, which `tests/check_repo.py` checks, and its uv image comes in the same PR as CI's uv.
   ghcr.io gives no release date, so Renovate offers the newest image without the wait: when that is ahead of CI's uv,
   it's set to CI's version by hand, which the same script checks.
+- **One pin a user may set:** `[macos] image` (#215), in `config.toml` only and by digest. runshed doesn't update a
+  user's own image, and `runshed pin` reads the image in the defaults, so a maintainer's own never ends up there.
 - **Not a scheduled workflow running `pin`,** the first version of this change: a pull request opened with
   `GITHUB_TOKEN` starts no CI, it needed a repo setting that lets Actions open PRs, and it was a second way to do what
   Renovate does.
@@ -592,10 +603,10 @@ and the core (its 0.1.0), Linux (0.2.0) and macOS (0.3.0).
 
 **Settings and files** (ci-runners 0.4.0): TOML in layers. The package's `defaults/config.toml` has every setting
 and is the only layer with pins; the user's `config.toml` goes on top a key at a time, then `RUNSHED_<TABLE>_<KEY>`
-variables. A key nothing reads, a pin outside the defaults or an unknown variable is an error, so a typo can't pass
-unnoticed. Everything a machine keeps is in one home folder, `~/.runshed`: the user's `config.toml`, the App's key
-as a file only the user can read (no OS keychain, the same on Windows and a Mac), the tools, the VMs, the service's
-state, and the logs.
+variables. A key nothing reads, a pin outside the defaults (but `[macos] image`) or an unknown variable is an error, so
+a typo can't pass unnoticed. Everything a machine keeps is in one home folder, `~/.runshed`: the user's `config.toml`,
+the App's key as a file only the user can read (no OS keychain, the same on Windows and a Mac), the tools, the VMs, the
+service's state, and the logs.
 
 **Logs** (#152): every command writes one at debug level, since a failed run often doesn't fail the same way twice.
 

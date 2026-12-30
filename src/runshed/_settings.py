@@ -28,6 +28,8 @@ _VERSION = r"\d+(\.\d+)*[0-9A-Za-z.+-]*"
 _SHA256 = r"[0-9a-f]{64}"
 _IMAGE = r"docker\.io/[a-z0-9._-]+/[a-z0-9._-]+@sha256:[0-9a-f]{64}"
 _OCI_IMAGE = r"[a-z0-9.-]+\.[a-z]{2,}(/[a-z0-9._-]+)+@sha256:[0-9a-f]{64}"
+# The one pin a user's config.toml may set: the macOS image, for jobs that need one with Xcode. Still by digest
+MACOS_IMAGE_KEY: Key = ("macos", "image")
 _LANGUAGE = r"[a-z0-9][a-z0-9_-]*"
 # A site a Linux job's sandbox may reach: a public host name with a dot, or *.<name> for its subdomains. No address,
 # port or "**": the sandbox's deny rule keeps private addresses out anyway, and these keep a typo from opening more
@@ -202,6 +204,7 @@ class MacosSettings:
     softnet: Tool
     runner: Tool
     overflow_after: int | None = None
+    own_image: bool = False   # base_image is the user's config.toml's, not the default
 
 
 @dataclass(frozen=True)
@@ -433,6 +436,7 @@ def settings_from_values(values: Mapping[Key, object], defaults: Path = DEFAULTS
         tart=_tool(v, "tart", "macos.tart"),
         softnet=_tool(v, "softnet", "macos.softnet"),
         runner=_tool(v, "runner", "runner", "osx_arm64_sha256"),
+        own_image=MACOS_IMAGE_KEY in personal,
     )
     for name, sizes in (("linux", linux), ("macos", macos)):
         if sizes.warm > sizes.max:
@@ -468,5 +472,5 @@ def load_settings(config: Path | None, home: Path, platform: str = sys.platform,
     """Reads and checks the settings. config: the user's config.toml (default: the file RUNSHED_CONFIG names,
     else home's config.toml, else none). Raises SettingsError."""
     found = _config.find_config(config, CONFIG_ENV_VAR, home, environ)
-    loaded = _config.load(DEFAULTS, found)
+    loaded = _config.load(DEFAULTS, found, frozenset({MACOS_IMAGE_KEY}))
     return settings_from_values(loaded.values, loaded.defaults, loaded.config, loaded.personal, platform, environ)

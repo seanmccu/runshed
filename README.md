@@ -93,7 +93,8 @@ An x64 computer with virtualization on (KVM), on Ubuntu 24.04 or later, serves L
 
 ### On a Mac
 
-A Mac with Apple silicon, on macOS 26 or newer, with about 80 GB free, serves macOS jobs.
+A Mac with Apple silicon, on macOS 26 or newer, with about 80 GB free, serves macOS jobs. Jobs that need Xcode need
+another image, and about 120 GB: [setup.md](https://github.com/seanmccu/runshed/blob/main/docs/setup.md#a-macos-image-with-xcode).
 
 1. **Install [uv](https://docs.astral.sh/uv/getting-started/installation/), then runshed:** `uv tool install runshed`, then
    `uv tool update-shell`, and open a new terminal.
