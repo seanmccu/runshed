@@ -437,7 +437,8 @@ def main(argv: Sequence[str] | None = None, factory: Factory = _factory,
     screen, trace = out or sys.stdout, err or sys.stderr   # None under pythonw, which has neither
     out, err = cast(TextIO, Printed(screen)), cast(TextIO, Printed(trace))
     args = build_parser().parse_args(argv)
-    home = args.home or home_dir(APP_NAME, HOME_ENV_VAR)
+    # A full path: the service, which start hands it to, runs in another folder. ~ too, where no shell replaced it
+    home = Path(os.path.expanduser(args.home or home_dir(APP_NAME, HOME_ENV_VAR))).absolute()
     verbose = args.verbose or debug_wanted(DEBUG_ENV_VAR)
     run_log = RunLog(home, args.command, debug=verbose, trace=trace if verbose else None)
     log.info(f"{PROG} {_version()}, Python {platform.python_version()}, {platform.platform()}: "

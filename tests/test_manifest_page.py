@@ -7,6 +7,7 @@ import io
 import json
 import re
 import socket
+import threading
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -69,6 +70,88 @@ def test_a_failed_takeover_is_raised_in_the_command() -> None:
 def test_no_answer_times_out() -> None:
     with page(lambda code: "x") as p, pytest.raises(RunshedError, match="No App was created .* run runshed app again"):
         p.wait(timeout=0.1)
+
+
+def test_a_connection_that_sends_nothing_doesnt_block_the_page() -> None:
+    """A browser opens spare connections ahead of need, and an SSH tunnel or a port check may too."""
+    p = page(lambda code: "x")
+    p.__enter__()
+    idle = socket.create_connection(("127.0.0.1", p.port))
+    try:
+        with urllib.request.urlopen(p.url, timeout=3) as answer:
+            assert answer.status == 200
+    finally:
+        idle.close()   # before the page: without a thread for each connection, closing it would wait for this one
+        p.__exit__(None, None, None)
+
+
+def test_the_wait_for_the_app_ends_though_a_connection_sends_nothing() -> None:
+    p = page(lambda code: "x")
+    ended = threading.Event()
+
+    def command() -> None:
+        with pytest.raises(RunshedError, match="No App was created"), p:
+            p.wait(timeout=1)
+        ended.set()
+    threading.Thread(target=command, daemon=True).start()
+    with socket.create_connection(("127.0.0.1", p.port)):
+        assert ended.wait(5)
+
+
+def state_of(p: ManifestPage) -> str:
+    return html.unescape(re.search(r"state=([^\"&]+)", get(p.url)[2])[1])  # type: ignore[index]
+
+
+def test_two_answers_at_once_are_taken_once() -> None:
+    codes: list[str] = []
+    second = threading.Event()
+
+    def on_code(code: str) -> str:
+        codes.append(code)
+        if len(codes) == 2:
+            second.set()
+        second.wait(0.5)   # time for the other request to get here too
+        return "https://next"
+    statuses: list[int] = []
+    with page(on_code) as p:
+        url = f"{p.url}created?code=abc&state={state_of(p)}"
+        both = [threading.Thread(target=lambda: statuses.append(get(url)[0])) for _ in range(2)]
+        for t in both:
+            t.start()
+        for t in both:
+            t.join(10)
+    assert codes == ["abc"] and sorted(statuses) == [303, 400]
+
+
+def test_closing_the_page_finishes_taking_an_app_over() -> None:
+    """Ctrl+C while the key is on its way: GitHub gives it only once."""
+    started, finish = threading.Event(), threading.Event()
+    stored: list[str] = []
+
+    def on_code(code: str) -> str:
+        started.set()
+        finish.wait(5)
+        stored.append(code)
+        return "https://next"
+    with pytest.raises(KeyboardInterrupt), page(on_code) as p:
+        url = f"{p.url}created?code=abc&state={state_of(p)}"
+        threading.Thread(target=get, args=(url,), daemon=True).start()
+        assert started.wait(5)
+        threading.Timer(0.3, finish.set).start()
+        raise KeyboardInterrupt
+    assert stored == ["abc"]
+
+
+def test_a_request_after_the_page_closed_takes_nothing() -> None:
+    codes: list[str] = []
+    with page(lambda code: codes.append(code) or "x") as p:
+        state = state_of(p)
+        late = socket.create_connection(("127.0.0.1", p.port), timeout=5)
+        assert get(p.url)[0] == 200   # answered after the late connection was accepted
+    with late:
+        late.sendall(f"GET /created?code=abc&state={state} HTTP/1.0\r\n\r\n".encode())
+        assert b" 400 " in late.makefile("rb").readline()
+    assert codes == []
 
 
 def test_the_page_opens_on_the_port_given() -> None:
