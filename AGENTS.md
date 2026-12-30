@@ -25,7 +25,7 @@ least as isolated as an agent's sandbox, or it undoes it:
 - **No secrets** in a VM beyond the job's own `GITHUB_TOKEN` and its single-use runner config. The App's key stays in
   the home folder (`~/.runshed`).
 - **Never a public repo.** Anyone can open a pull request there. The service skips public repos, and `test` fails on
-  one that `[github] repos` names, and warns about any other the App reaches.
+  one that `[github] repos` names, and while that is empty warns about each one the App reaches.
 
 Loosening any of these needs the maintainer's OK, said in the commit and in `docs/isolation.md`.
 
@@ -104,11 +104,11 @@ Then search them and the commands' `--help` for the old name or value before cal
 CI (`.github/workflows/ci.yml`) runs on GitHub's hosted runners, never on runshed's own: ruff, mypy and pytest on
 Linux, Windows and macOS with Python 3.12, and on Linux with the newest Python too (coverage floor on Linux, 3.12),
 the package installed from its wheel, `tests/check_repo.py`, each pinned tool's sha256 in the defaults checked
-against its version (Linux), the Windows payload parsed in Windows PowerShell 5.1, shellcheck on the payload and
-actionlint on the workflows, the Linux template's `build.sh` run in a container of the pinned base image with the
-pinned runner, shellcheck and rustup (on x64 and on arm64), the example container built, the pick workflow's own test
-and a secret scan. Its last job, `runshed: all checks`, passes only when every other job passed or was skipped; it's
-the one check main's ruleset requires, so a new job goes in its `needs`.
+against its version (Linux; not the NuGet provider's), the Windows payload parsed in Windows PowerShell 5.1,
+shellcheck on the payload and actionlint on the workflows, the Linux template's `build.sh` run in a container of the
+pinned base image with the pinned runner, shellcheck and rustup (on x64 and on arm64), the example container built, the
+pick workflow's own test and a secret scan. Its last job, `runshed: all checks`, passes only when every
+other job passed or was skipped; it's the one check main's ruleset requires, so a new job goes in its `needs`.
 Run before pushing, from the top folder:
 
 ```

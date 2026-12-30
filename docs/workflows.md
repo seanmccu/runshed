@@ -110,7 +110,7 @@ concurrency:
 `fallback = true` under a system's table in your `config.toml` sends its jobs to GitHub's runners while this machine
 is off (paid minutes), instead of waiting. A job can't move once it's queued, so where it runs is decided before
 that, by the pick job. The service writes the setting to each repo it serves as `RUNSHED_<SYSTEM>_FALLBACK`, deleted
-while it's on and `false` while it's off (an organization can set that variable for all its repos instead).
+while it's on and `false` while it's off.
 
 ### The pick job
 
@@ -152,8 +152,9 @@ request, it keeps one comment saying which systems ran on GitHub's runners or wa
 they're back. On a push, it writes the same to the run's summary. A system no machine has served in that repo gets
 neither. Leave out the pick job's `pull-requests: write` for no comment.
 
-A job left waiting 5 minutes for a machine that went quiet (off, asleep, crashed) is moved by another machine's
-service: it cancels the run and runs all of it again, and the pick job sends the job to GitHub's runner.
+A job left waiting 5 minutes for a machine that went quiet (off, asleep, crashed) is moved by any service that runs and
+serves the repo, the same computer's too: it cancels the run and runs all of it again, and the pick job sends the job to
+GitHub's runner.
 
 A repo that calls the pick job keeps working with the fallback off: the pick job then sends the jobs to runshed's
 runners too, and says on the pull request when they wait for a machine that's off. Only a system that no machine has

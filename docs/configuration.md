@@ -14,8 +14,10 @@ started without ([cli.md](cli.md#logs)).
 
 ## config.toml
 
-Your settings go in `config.toml` in the home folder, read on top of the defaults a key at a time, so it needs only
-what you change. Keep it where you like (a settings repo, say) and copy it in; run `runshed restart` after a change.
+Your settings go in `config.toml` in the home folder, read on top of the defaults a key at a time, so it needs only what
+you change. Keep it where you like (a settings repo, say) and copy it in. Run `runshed restart` after a change;
+`[service] systems`, `[macos] dns` and `[macos] image` need `runshed setup` first. In a container, run
+`docker compose restart` instead ([setup.md](setup.md#in-a-container)).
 
 ```toml
 [linux]
@@ -40,7 +42,7 @@ setting that says what it does and what to run after a change.
 | `[github] repos` | empty: all | narrows the private repos the App is installed on to these, for a computer that should serve only some |
 | `[github] probe_repo` | empty | where the probe workflow and the languages workflow are, for `test --workflow` |
 | `[github] app_name` | runshed | the name `app` offers for a new App |
-| `[service] systems` | empty: all it can, except `linux-arm64` | the systems this computer serves (`windows`, `linux` on Windows; `macos`, `linux-arm64` on a Mac; `linux` on Linux); [arm64 Linux jobs](#arm64-linux-jobs-on-a-mac) run only where it's named |
+| `[service] systems` | empty: all it can, except `linux-arm64` | the systems this computer serves (`windows`, `linux` on Windows; `macos`, `linux-arm64` on a Mac; `linux` on Linux); [arm64 Linux jobs](#arm64-linux-jobs-on-a-mac) run only where it's named. Apply with `runshed setup`, then `runshed restart` |
 | `[service] poll_seconds` | 15 | how often it looks for queued jobs |
 | `[service] heartbeat_seconds` | 60 | how often it writes the heartbeat ([below](#the-heartbeats-pace)) |
 | `[service] job_timeout_minutes` | 120 | a longer job's VM is deleted |
@@ -61,8 +63,26 @@ setting that says what it does and what to run after a change.
 | `[macos] max` | 1 | macOS VMs at once (Apple allows 2) |
 | `[macos] warm` | 0 | macOS VMs kept started before a job comes (about 30 s faster; holds their memory) |
 | `[macos] memory_mb`, `cpus` | 8192, 4 | memory and CPUs per macOS VM |
-| `[macos] dns` | 1.1.1.1, 8.8.8.8 | the DNS servers jobs use |
+| `[macos] dns` | 1.1.1.1, 8.8.8.8 | the DNS servers jobs use. Apply with `runshed setup`, then `runshed restart` |
 | `[macos] image` | Cirrus Labs' macOS 26, without Xcode | the Tart image macOS jobs' VMs are built from, by digest: another one for jobs that need Xcode ([setup.md](setup.md#a-macos-image-with-xcode)). Apply with `runshed setup`, then `runshed restart` |
+
+### Limits
+
+A value outside these is an error. Numbers are whole numbers.
+
+| Setting | Takes |
+|---|---|
+| `[service] poll_seconds` | 5 to 300 |
+| `[service] heartbeat_seconds` | 30 to 600 |
+| `[service] job_timeout_minutes` | 5 to 360 (6 hours) |
+| `[service] queue_timeout_minutes` | 1 to 1440 (24 hours) |
+| `[service] idle_minutes` | 2 to 120 |
+| `[windows]`, `[linux]`, `[macos] overflow_after` | 1 or more |
+| `[linux] max`, `[macos] max` | 1 to 16, 1 or 2 |
+| `[windows]`, `[linux]`, `[macos] warm` | 0 or 1, 0 to 16, 0 to 2; not more than the system's `max` |
+| `[windows]`, `[linux]`, `[macos] memory_mb` | at least 2048, 1024, 4096 |
+| `[linux] cpus`, `[macos] cpus` | 1 to 64, 2 to 64 |
+| `[windows] dns`, `[macos] dns` | one or more public IP addresses |
 
 ## arm64 Linux jobs on a Mac
 
@@ -81,12 +101,13 @@ Linux. How to install sbx there, and the sizes that fit a Mac's memory: [setup.m
 ## The heartbeat's pace
 
 Each heartbeat is a call per repo and system, and the App's limit of 5,000 calls an hour (each App's, for an
-organization's repos) is shared by all your machines: at 60 seconds, 4 repos and 2 systems take about 480 an hour;
-20 repos, 2,400. A system with `overflow_after` set and its fallback on takes one more call per repo each heartbeat,
-for its count of waiting jobs. The pick job reads it: a heartbeat 3 times as old counts as off, so after a crash or a lost
+organization's repos) is shared by all your machines: at 60 seconds, 4 repos and 2 systems take about 480 an hour; 20
+repos, 2,400. A system with `overflow_after` set and its fallback on takes one more call per repo each heartbeat, for
+its count of waiting jobs. The pick job reads it: a heartbeat 3 times as old counts as off, so after a crash or a lost
 network, the jobs of a system whose fallback is on go to GitHub's runners within 3 heartbeats. A slower heartbeat makes
-fewer calls and notices a crash later: at 120 seconds, the limit fits about 50 repos.
+fewer calls and notices a crash later: at 60 seconds, the limit fits about 40 repos with two systems, or 25 with three;
+at 120, twice as many.
 
-Your workflows don't change: the service writes the stale limit to each repo as `RUNSHED_<SYSTEM>_STALE_SECONDS`
-(`<SYSTEM>` is `WINDOWS`, `LINUX`, `LINUX_ARM64` or `MACOS`).
+Your workflows don't change: when `heartbeat_seconds` isn't 60, the service writes the stale limit to each repo as
+`RUNSHED_<SYSTEM>_STALE_SECONDS` (`<SYSTEM>` is `WINDOWS`, `LINUX`, `LINUX_ARM64` or `MACOS`).
 `runshed test` says how many calls the heartbeat takes, and warns past half the limit.

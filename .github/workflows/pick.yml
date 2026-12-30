@@ -4,9 +4,9 @@
 # runshed-<system>], else to GitHub's runner. The stale limit is RUNSHED_<SYSTEM>_STALE_SECONDS, which runshed writes
 # to the repo when the machine's heartbeat isn't every minute, else 180 s (3 heartbeats).
 # Unless the fallback is off: when the repo variable RUNSHED_<SYSTEM>_FALLBACK is false (runshed writes it from the
-# machine's [<system>] fallback setting; an organization variable works too), a stale heartbeat still sends the jobs
-# to [self-hosted, runshed-<system>], where they wait for the machine. Only for a system the repo has a heartbeat for:
-# one no machine has served goes to GitHub's runner, as its jobs would otherwise wait forever.
+# machine's [<system>] fallback setting), a stale heartbeat still sends the jobs to [self-hosted, runshed-<system>],
+# where they wait for the machine. Only for a system the repo has a heartbeat for: one no machine has served goes to
+# GitHub's runner, as its jobs would otherwise wait forever.
 # Overflow: a machine that is on can be too far behind. For a system whose fallback is on and whose [<system>]
 # overflow_after is set, runshed writes that limit to the repo as RUNSHED_<SYSTEM>_OVERFLOW_AFTER, and beside each
 # heartbeat RUNSHED_<SYSTEM>_WAITING: how many of the system's jobs the machine has no free VM for. With a fresh

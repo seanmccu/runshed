@@ -35,6 +35,13 @@ job per language that sets it up as in the table below and builds something with
 `runshed test --workflow` runs it on each system served, with your languages, and says how long each one's setup
 took. Started by hand with `runner: github`, it runs the same jobs on GitHub's hosted runners, to compare.
 
+**On a Mac, it fails with the default languages:** Rust is one of them, and the macOS VM has no rustup
+([below](#what-works-where)). To check the others, leave it out for that run:
+
+```sh
+RUNSHED_SERVICE_LANGUAGES="python node go java dotnet" runshed test --workflow
+```
+
 ## What works where
 
 With the usual setup steps, from that workflow's runs in December 2026 (the timings are in
