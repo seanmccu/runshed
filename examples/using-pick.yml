@@ -24,7 +24,17 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
       - run: echo "runs on ${{ runner.name }}"
 
-  # A matrix over systems: name each entry's system, and look its runner up
+  # Arm64 Linux, on a Mac with Apple silicon: a system of its own, linux-arm64. x64 programs and container images
+  # don't run there: linux is for those. Only a pick.yml that has this output knows it: an older commit gives an
+  # empty answer, and the job fails. While the Mac is off, the job runs on GitHub's ubuntu-26.04-arm; for another of
+  # its arm64 runners, give the pick job linux-arm64-hosted under with:
+  linux-arm64:
+    needs: pick
+    runs-on: ${{ fromJSON(needs.pick.outputs.linux-arm64) }}
+    steps:
+      - run: echo "$(uname -m) on ${{ runner.name }}"
+
+  # A matrix over systems: name each entry's system (linux-arm64 too), and look its runner up
   test:
     needs: pick
     strategy:

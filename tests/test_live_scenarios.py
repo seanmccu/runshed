@@ -45,6 +45,9 @@ def test_the_pick_workflow_reads_the_tests_variables_and_answers_with_its_labels
     pick = pick_workflow()
     wanted = {name(system) for system in System
               for name in (live.seen, live.fallback, live.stale, live.waiting, live.overflow_after)}
+    # pick.yml has arm64 Linux whether or not System does yet (#216)
+    wanted |= {f"RUNSHED_LIVE_LINUX_ARM64_{what}"
+               for what in ("SEEN", "FALLBACK", "STALE_SECONDS", "WAITING", "OVERFLOW_AFTER")}
     # Every variable it reads is one a test machine writes: a new one in pick.yml has to get the test's name too
     assert set(re.findall(r"fromJSON\(inputs\.vars\)\.(\w+)", pick)) == wanted
     assert not re.search(r"RUNSHED_(LINUX|WINDOWS|MACOS)_", pick)   # none of the installed service's
@@ -57,9 +60,9 @@ def test_the_calling_workflow_calls_the_repos_own_pick_workflow_and_falls_back_t
     assert "vars: ${{ toJSON(vars) }}" in PICK_CALLER_TEXT
     assert "runs-on: ${{ fromJSON(needs.pick.outputs[inputs.system]) }}" in PICK_CALLER_TEXT
     pick = pick_workflow()
-    for system in System:   # each is an input and an output the pick workflow has
-        assert f"      {system.value}-hosted: ubuntu-slim\n" in PICK_CALLER_TEXT
-        assert f"      {system.value}-hosted:\n" in pick and f"      {system.value}:\n" in pick
+    for system in {*System, "linux-arm64"}:   # each is an input and an output the pick workflow has
+        assert f"      {system}-hosted: ubuntu-slim\n" in PICK_CALLER_TEXT
+        assert f"      {system}-hosted:\n" in pick and f"      {system}:\n" in pick
 
 
 def test_the_picked_job_is_githubs_when_its_runner_has_no_self_hosted_label() -> None:

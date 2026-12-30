@@ -19,6 +19,8 @@ jobs:
     runs-on: [self-hosted, "runshed-${{ matrix.system }}"]
 ```
 
+The systems are `windows`, `linux` (x64), `macos` and `linux-arm64` ([below](#arm64-linux-jobs)).
+
 It uses no Actions minutes. In a clone of the repo, run `runshed repo add <owner/name>`: it checks the repo and prints
 the changes to paste into each workflow; it edits nothing. A job for a system the computer you run it on doesn't serve
 is left for one that does: run `repo add` there.
@@ -31,6 +33,24 @@ also checks the repo can call the pick workflow (its Actions policy too). An org
 
 **Check it's working:** the next run of a workflow you changed shows a `runshed-<computer>-...` runner in its jobs'
 logs.
+
+### Arm64 Linux jobs
+
+A Mac with Apple silicon can run arm64 Linux jobs. They are a system of their own, `linux-arm64`, with the label
+`runshed-linux-arm64`:
+
+```yaml
+jobs:
+  test:
+    runs-on: [self-hosted, runshed-linux-arm64]
+```
+
+With the fallback on, the job takes its `runs-on` from [the pick job](#the-pick-job) instead:
+`${{ fromJSON(needs.pick.outputs.linux-arm64) }}`.
+
+**x64 programs and container images don't run there.** A job that downloads an x64 program, or uses an image with no
+arm64 build, fails with "exec format error". Leave such a job on `runshed-linux`, which only x64 computers serve. A
+job for one of the two never goes to a computer that serves the other, on or off.
 
 ## When your machine is off
 
@@ -112,12 +132,20 @@ jobs:
     runs-on: ${{ fromJSON(needs.pick.outputs.windows) }}
 ```
 
-`examples/using-pick.yml` has a matrix over systems too.
+`examples/using-pick.yml` has an arm64 Linux job and a matrix over systems too.
 
 | | |
 |---|---|
-| **Outputs** | `linux`, `windows` and `macos`: the `runs-on` of each system's jobs, as JSON. `[self-hosted, runshed-<system>]` while your machine serves it, else GitHub's runner |
-| **Inputs** | `vars`: the repo's variables, `toJSON(vars)`, which hold runshed's heartbeat, fallback and stale limit, and for [overflow](#when-your-machine-is-too-far-behind) its limit and the count of waiting jobs. `linux-hosted`, `windows-hosted` and `macos-hosted`: GitHub's runner to fall back to (default `ubuntu-latest`, `windows-latest`, `macos-latest`) |
+| **Outputs** | `linux`, `linux-arm64`, `windows` and `macos`: the `runs-on` of each system's jobs, as JSON. `[self-hosted, runshed-<system>]` while your machine serves it, else GitHub's runner |
+| **Inputs** | `vars`: the repo's variables, `toJSON(vars)`, which hold runshed's heartbeat, fallback and stale limit, and for [overflow](#when-your-machine-is-too-far-behind) its limit and the count of waiting jobs. `linux-hosted`, `linux-arm64-hosted`, `windows-hosted` and `macos-hosted`: GitHub's runner to fall back to (default `ubuntu-latest`, `ubuntu-26.04-arm`, `windows-latest`, `macos-latest`) |
+
+GitHub has no `-latest` label for arm64 Linux, so that default names a version: the one `ubuntu-latest` has. In the
+names of the repo's variables, `linux-arm64` is `LINUX_ARM64`, such as `RUNSHED_LINUX_ARM64_FALLBACK`.
+
+**For `linux-arm64`, move the pin first.** A workflow pins the pick workflow to a commit, and one from before arm64
+Linux has no such output or input: a job that asks for the output gets an empty answer and fails. In each workflow
+that wants it, change the commit in `uses: seanmccu/runshed/.github/workflows/pick.yml@<commit>` to one whose
+`pick.yml` has the output. For a workflow that doesn't use it, the output changes nothing.
 
 While a system's heartbeat is older than 3 heartbeats, the pick job sends its jobs to GitHub's runners. On a pull
 request, it keeps one comment saying which systems ran on GitHub's runners or waited, and why, and edits it when
