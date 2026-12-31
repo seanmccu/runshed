@@ -1,11 +1,12 @@
 # Changelog
 
-## Unreleased
+## 0.7.0 - 2026-12-30
 
 - Features
   - A Mac with Apple silicon can run arm64 Linux jobs too, once `[service] systems` names `linux-arm64` ([#225](https://github.com/seanmccu/runshed/pull/225))
   - `[macos] image` in your `config.toml` sets the image macOS jobs run in, such as one with Xcode ([#226](https://github.com/seanmccu/runshed/pull/226))
 - Bugfixes
+  - An sbx that fails or hangs stops only Linux jobs, not `start` and `test` for every system ([#225](https://github.com/seanmccu/runshed/pull/225))
   - A broken answer from GitHub no longer stops other repos' jobs, or takes a VM's place until a restart ([#233](https://github.com/seanmccu/runshed/pull/233))
   - A VM that couldn't be deleted is tried again every 10 minutes and at the next start ([#236](https://github.com/seanmccu/runshed/pull/236))
   - A Linux or macOS VM that was starting when the service died is deleted at the next start ([#236](https://github.com/seanmccu/runshed/pull/236))
