@@ -351,6 +351,9 @@ def test_a_language_without_sites_is_refused_and_the_known_ones_named(tmp_path: 
     ("router.lan", "leads to a local network"),
     ("my-pc.tailnet-1234.ts.net", "leads to a local network"),
     ("*.svc.internal", "leads to a local network"),
+    ("ts.net", "leads to a local network"),
+    ("*.ts.net", "leads to a local network"),
+    ("*.home.arpa", "leads to a local network"),
 ])
 def test_a_site_is_a_public_host_name(tmp_path: Path, site: str, problem: str) -> None:
     path = config(tmp_path, f'[languages.python]\nsites = ["{site}"]\n')
@@ -358,5 +361,27 @@ def test_a_site_is_a_public_host_name(tmp_path: Path, site: str, problem: str) -
         load_settings(path, tmp_path, platform="win32", environ={})
 
 
+def test_a_public_name_that_only_ends_like_a_local_one_is_a_site(tmp_path: Path) -> None:
+    path = config(tmp_path, '[languages.python]\nsites = ["bolts.net", "*.bolts.net", "local.example.com"]\n')
+    assert load_settings(path, tmp_path, platform="win32", environ={}).known["python"] == (
+        "bolts.net", "*.bolts.net", "local.example.com")
+
+
 def test_the_variables_that_are_no_setting_are_known() -> None:
     make_settings(RUNSHED_CONFIG="x", RUNSHED_HOME="x", RUNSHED_DEBUG="1")
+
+
+@pytest.mark.parametrize("encoding", ["utf-8", "utf-8-sig", "utf-16"])
+def test_a_config_file_with_a_byte_order_mark_is_read(tmp_path: Path, encoding: str) -> None:
+    path = tmp_path / "config.toml"
+    path.write_bytes("# la cl\u00e9\r\n[linux]\r\nmax = 3\r\n".encode(encoding))   # utf-16 writes its mark too
+    assert load_settings(path, tmp_path, platform="linux", environ={}).linux.max == 3
+
+
+@pytest.mark.parametrize("data", ["# la cl\u00e9\n[linux]\nmax = 3\n".encode("latin-1"), b"\xff\xfe[\x00g"],
+                         ids=["latin-1", "utf-16-cut-off"])
+def test_a_config_file_in_another_encoding_is_a_settings_problem(tmp_path: Path, data: bytes) -> None:
+    path = tmp_path / "config.toml"
+    path.write_bytes(data)
+    with pytest.raises(SettingsError, match=re.escape(f"{path} is not UTF-8 text: save it as UTF-8")):
+        load_settings(path, tmp_path, platform="linux", environ={})

@@ -31,7 +31,8 @@ systems = []
 # Seconds between looks for queued jobs. Apply with runshed restart.
 poll_seconds = 15
 # Seconds between heartbeats: each is a write to every served repo, for each system, which the App's limit of 5,000
-# calls an hour counts (about 25 repos at 60); a system with overflow_after set and its fallback on takes one more.
+# calls an hour counts (at 60, about 40 repos with two systems, or 25 with three); a system with overflow_after set and
+# its fallback on takes one more.
 # The pick job reads it: a heartbeat 3 times this old counts as off, so after a crash a system's jobs go to GitHub's
 # runners within 3 heartbeats when its fallback is on; runshed stop and a Mac going to sleep say so at once whatever
 # this is.
@@ -43,7 +44,8 @@ job_timeout_minutes = 120
 # cancels one after 1440 (24 hours) whatever this says, so 1440 changes nothing: lower it for CI that fails sooner,
 # above your longest normal wait (one slow Windows job can hold the next for job_timeout_minutes). Only for this
 # computer's systems whose fallback is off, and only while it runs: a job's wait counts from when the service started
-# serving, so jobs left from while it was off run when it comes back. Apply with runshed restart.
+# serving or the Mac last woke, so jobs left from while it was off or asleep run when it comes back. Apply with
+# runshed restart.
 queue_timeout_minutes = 1440
 # A runner that hasn't been given a job after this many minutes (the job was cancelled, or taken by another
 # runner) has its VM deleted. Apply with runshed restart.
@@ -116,9 +118,9 @@ osx_arm64_sha256 = "663c02b9a236af59c56083952e19e0e8a92db6118f6dd6bb57f65bb40085
 
 # ---- Linux jobs, in sbx (Docker Sandboxes) -----------------------------------------------------------
 # Each job gets a new sandbox (a microVM) from a template runshed setup builds, deleted when the job ends. Its
-# network is sbx's policy: what sbx's global rules allow (GitHub, package registries), nothing else; never the host,
-# the home network or the tailnet. The job runs as a user with sudo, as on GitHub's runners: the policy holds outside
-# the VM, so root inside can't lift it.
+# network is sbx's policy: what sbx's global rules allow (GitHub, package registries) and the sites of the languages in
+# [service] languages, nothing else; never the host, the home network or the tailnet. The job runs as a
+# user with sudo, as on GitHub's runners: the policy holds outside the VM, so root inside can't lift it.
 # These settings hold for linux-arm64 jobs on a Mac too, as a computer serves one kind of Linux: the repo variables
 # below are then RUNSHED_LINUX_ARM64_... instead of RUNSHED_LINUX_...
 [linux]

@@ -20,14 +20,14 @@ runshed app                     # create runshed's GitHub App in your browser, s
   `linux-arm64`, after macOS); Tart and the macOS base
   VM. What it does on each system: [setup.md](setup.md#what-setup-does).
 - **`app`** creates runshed's GitHub App in your browser. One App serves one account: yours, or an organization's
-  ([setup.md](setup.md#repos-in-an-organization)). `--app-id ID --key PEM`: store an App you have, with this
-  computer's key. `--name NAME`: the new App's name (default `[github] app_name`). `--org ORGANIZATION`: create the
-  organization's App, for its repos. `--port PORT`: as for `init`. The App's permissions: Administration, Actions and
-  Variables (Read and write), Metadata and Pull requests (Read-only). What its key can do with them:
-  [isolation.md](isolation.md#the-github-app).
-  `--remove ID`: delete a stored App's key from this computer, and say what is left to do on GitHub. Stop the service
-  first: it refuses while runshed runs. An ID that isn't stored lists the Apps that are. With the last App, the service
-  is removed too; `runshed app`, then `runshed start`, sets both up again.
+  ([setup.md](setup.md#repos-in-an-organization)). `--app-id ID --key PEM`: store an App you have, with this computer's
+  key. `--name NAME`: the new App's name (default `[github] app_name`, with `-<organization>` after it for `--org`).
+  `--org ORGANIZATION`: create the organization's App, for its repos. `--port PORT`: as for `init`. The App's
+  permissions: Administration, Actions and Variables (Read and write), Metadata and Pull requests (Read-only). What its
+  key can do with them: [isolation.md](isolation.md#the-github-app). `--remove ID`: delete a stored App's key from this
+  computer, and say what is left to do on GitHub. Stop the service first: it refuses while runshed runs. An ID that
+  isn't stored lists the Apps that are. With the last App, the service is removed too; `runshed app`, then
+  `runshed start`, sets both up again.
 
 ## The service
 
@@ -61,6 +61,7 @@ runshed config                  # the settings it reads, checked, as config.toml
   An App without a permission fails it, except Pull requests, which only gets a warning
   ([setup.md](setup.md#a-permission-a-newer-runshed-asks-for)).
   `--workflow` also runs the probe workflow and the languages workflow in `[github] probe_repo`, in a real job.
+  On a Mac it fails with the default languages, as the macOS VM has no Rust ([languages.md](languages.md#checking-them)).
 - **`repo check`** checks the repo is private and served here, that its organization lets it have its own runners,
   and that its jobs run here: for a system whose `fallback` is off, a plain `runs-on: [self-hosted, runshed-<system>]`;
   for one whose `fallback` is on, the pick job's answer. Where the pick job is used or needed, it also checks the repo
@@ -69,7 +70,8 @@ runshed config                  # the settings it reads, checked, as config.toml
   (`ubuntu-24.04-arm`) counts as `linux-arm64`, whose `fallback` is `[linux]`'s.
 - **`repo add`** prints those `runs-on` lines, and the pick job only for a system whose `fallback` is on. A job for a
   system this computer doesn't serve, with its `fallback` off, is left for the computer that serves it: run
-  `repo add` there. It takes `--path` too. More: [workflows.md](workflows.md).
+  `repo add` there. A job that needs another CPU than runshed's VMs have (`windows-11-arm`, `macos-15-intel`) is left on
+  GitHub's runners. It takes `--path` too. More: [workflows.md](workflows.md).
 - **`config`** has `--json`: the same, with `files` (the defaults and your `config.toml`). A setting with no default
   (`overflow_after`) is listed only when it's set.
 
@@ -106,15 +108,27 @@ those in a script, not the text, which may change.
 | `phase` | while running: `starting` until its first pass over the repos ends, then `serving`; else `null` |
 | `task`, `service` | the state of the scheduled task, LaunchAgent or systemd service, and which of the three; both `null` where there is none, as in a container |
 | `updated_seconds_ago` | how long ago the service last wrote its state, which the rest is read from; `null` when it never did |
-| `heartbeat_seconds_ago` | how old its heartbeat is; `null` when it hasn't sent one since it started or last woke |
+| `heartbeat_seconds_ago` | how long ago it last sent heartbeats; `null` when it hasn't since it started or last woke. A system that couldn't run jobs then got none: see `ready` |
 | `stale_seconds` | older than this, the heartbeat counts as off |
 | `systems` | the systems it serves: `windows`, `linux`, `linux-arm64`, `macos` |
 | `repos` | the repos it serves now |
 | `repos_filter` | `[github] repos`; empty: all |
 | `fallback` | each system's setting |
 | `ready` | each system: `null`, or why it isn't |
-| `slots` | each VM: `name`, `system`, `phase`, `repo` (`null` while it waits for a job), `created` (Unix time, in seconds), and `error` (`null`, or what went wrong) |
+| `slots` | each VM: `name`, `system`, `phase` ([below](#a-vms-phase)), `repo` (`null` while no job needs it), `created` (Unix time, in seconds), and `error` (`null`, or what went wrong) |
 | `log` | where its log is |
+
+### A VM's phase
+
+| `phase` | The VM |
+|---|---|
+| `booting` | is starting |
+| `warm` | is started, and no job needs it yet (`warm` in the system's table) |
+| `waiting` | has its runner, which hasn't started a job yet |
+| `busy` | runs a job |
+| `done` | is finished with: its job ended, none came, or it failed (`error`). It's gone from the list at the next look for jobs |
+
+`slots` and `ready` are what the service last wrote. When `running` is `false`, they are from before it stopped.
 
 ## Logs
 
@@ -133,6 +147,7 @@ folder.
 Mac, what Python itself prints when it can't start goes to `launchd.log` there; on Linux, to systemd's journal
 (`journalctl --user -u runshed`).
 
-**No secret is in a log:** not what a program gets on standard input or in its environment, a program's output, a
-request's query, headers or body, the App's key or a runner's single-use config (`***` stands in its place). A log does
-name your computer, your repos and your public address.
+**No secret of runshed's is in a log:** not what a program gets on standard input or in its environment, a request's
+query, headers or body, the App's key or a runner's single-use config (`***` stands in its place). A program's output
+isn't either, except when it fails: its error has the last 10 lines it printed. A log does name your computer, your
+repos and your public address. Read one before you post it.

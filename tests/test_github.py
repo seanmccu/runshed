@@ -3,7 +3,9 @@ from __future__ import annotations
 import base64
 import hashlib
 import re
+from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 from urllib.parse import parse_qsl, urlsplit
 
 import pytest
@@ -13,6 +15,7 @@ from fakes import FakeHttp, github_http, reply
 from runshed import _github
 from runshed._errors import GitHubError, NoPermission, SettingsError
 from runshed._github import GitHub
+from runshed._http import Response
 
 
 def gh(http: FakeHttp, app: _github.StoredApp, now: list[float] | None = None) -> GitHub:
@@ -77,6 +80,59 @@ def test_the_token_is_reused_until_near_its_end(app: _github.StoredApp) -> None:
     now[0] += 3400
     client.repo("me/one")
     assert len(http.calls("POST", "access_tokens")) == 2
+
+
+def reinstalled(http: FakeHttp) -> None:
+    """The App was uninstalled and installed again: GitHub takes only the new installation's token."""
+    http.on("GET", r"/app/installations$", reply(200, [{"id": 8, "account": {"login": "me"}}]))
+    http.on("POST", r"/app/installations/8/access_tokens$", reply(201, {"token": "new"}))
+
+
+def takes(http: FakeHttp, good: list[str], answer: Response) -> Callable[[str, str, object], Response]:
+    """An answer only for a request with the token in good, else the 401 GitHub gives for one it doesn't know."""
+    return lambda *_: (answer if http.requests[-1][3]["Authorization"] == f"Bearer {good[0]}"
+                       else reply(401, {"message": "Bad credentials"}))
+
+
+def test_a_token_github_no_longer_takes_is_replaced(app: _github.StoredApp) -> None:
+    http, good = github_http(), ["tok"]
+    http.on("GET", r"/repos/me/one$", takes(http, good, reply(200, {"private": True})))
+    http.on("PATCH", r"/variables/X$", takes(http, good, reply(204)))
+    client = gh(http, app)
+    assert client.repo("me/one") == {"private": True}
+    good[0] = "new"
+    reinstalled(http)
+    client.set_variable("me/one", "X", "1")   # sent again at once: GitHub did nothing for the first
+    assert [r[2] for r in http.calls("PATCH", "/variables/X$")] == [{"name": "X", "value": "1"}] * 2
+    assert client.repo("me/one") == {"private": True}
+    assert len(http.calls("GET", "/repos/me/one$")) == 2   # the new token is kept
+    assert len(http.calls("POST", "access_tokens")) == 2
+
+
+def test_a_call_github_never_signs_in_is_sent_twice_at_most(app: _github.StoredApp) -> None:
+    http = github_http().on("GET", r"/repos/me/one$", reply(401, {"message": "Bad credentials"}))
+    with pytest.raises(GitHubError, match="HTTP 401"):
+        gh(http, app).repo("me/one")
+    assert len(http.calls("GET", "/repos/me/one$")) == 2
+
+
+def test_a_token_another_thread_renewed_meanwhile_is_kept(app: _github.StoredApp) -> None:
+    http, good = github_http(), ["new"]
+    client = gh(http, app)
+    renewing = [True]
+
+    def answer(method: str, url: str, json: object) -> Response:
+        if renewing[0]:   # while this request is on its way with the old token, another call renews it
+            renewing[0] = False
+            reinstalled(http)
+            client.repo("me/two")
+            return reply(401, {"message": "Bad credentials"})
+        return takes(http, good, reply(200, {"private": True}))(method, url, json)
+
+    http.on("GET", r"/repos/me/two$", takes(http, good, reply(200, {"private": True})))
+    http.on("GET", r"/repos/me/one$", answer)
+    assert client.repo("me/one") == {"private": True}
+    assert len(http.calls("POST", "access_tokens")) == 2   # the first, and the other call's
 
 
 def test_the_app_must_have_one_installation(app: _github.StoredApp) -> None:
@@ -172,6 +228,12 @@ def test_errors_say_what_failed(app: _github.StoredApp) -> None:
         gh(http, app).repo("me/one")
 
 
+def test_an_answer_that_isnt_json_is_a_github_error(app: _github.StoredApp) -> None:
+    http = github_http().on("GET", r"/repos/me/one$", reply(200, b"<html>a proxy's sign-in page</html>"))
+    with pytest.raises(GitHubError, match="HTTP 200 with an answer that isn't JSON"):
+        gh(http, app).repo("me/one")
+
+
 def test_queued_jobs_come_from_queued_and_running_runs(app: _github.StoredApp) -> None:
     http = github_http()
     http.on("GET", r"runs\?status=queued", reply(200, {"workflow_runs": [{"id": 1}]}))
@@ -186,6 +248,45 @@ def test_queued_jobs_come_from_queued_and_running_runs(app: _github.StoredApp) -
     assert [(j.job_id, j.run_id, j.labels) for j in jobs.queued] == [
         (10, 1, ("self-hosted", "runshed-windows")), (21, 2, ("ubuntu-24.04",))]
     assert jobs.running == {"r1"}
+
+
+def queued(n: int) -> dict[str, Any]:
+    return {"id": n, "status": "queued", "labels": ["self-hosted", "runshed-linux"]}
+
+
+@pytest.mark.parametrize(("before", "requests"), [(98, 1), (100, 2), (250, 3)])
+def test_a_queued_job_past_a_runs_first_100_is_seen(app: _github.StoredApp, before: int, requests: int) -> None:
+    listed = [*({"id": n, "status": "completed"} for n in range(before)), queued(1000)]
+
+    def page(_method: str, url: str, _json: object) -> Response:
+        query = dict(parse_qsl(urlsplit(url).query))
+        size, start = int(query["per_page"]), int(query["page"]) - 1
+        return reply(200, {"jobs": listed[start * size:(start + 1) * size]})
+
+    http = github_http()
+    http.on("GET", r"runs\?status=queued", reply(200, {"workflow_runs": []}))
+    http.on("GET", r"runs\?status=in_progress", reply(200, {"workflow_runs": [{"id": 1}]}))
+    http.on("GET", r"runs/1/jobs", page)
+    assert [j.job_id for j in gh(http, app).active_jobs("me/one").queued] == [1000]
+    assert len(http.calls("GET", r"runs/1/jobs")) == requests
+
+
+def test_a_job_that_two_pages_list_counts_once_as_it_was_read_last(app: _github.StoredApp,
+                                                                   monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(_github, "PAGE", 2)
+    pages = {"1": [queued(12), queued(11)], "2": [queued(11), {"id": 12, "status": "completed"}], "3": []}
+    http = github_http().on("GET", r"runs\?status=", reply(200, {"workflow_runs": [{"id": 1}]}))
+    http.on("GET", r"runs/1/jobs", lambda _m, url, _j: reply(200, {"jobs": pages[url.rsplit("page=", 1)[1]]}))
+    assert [j.job_id for j in gh(http, app).active_jobs("me/one").queued] == [11]
+
+
+def test_a_run_that_starts_between_the_two_lists_has_its_queued_job_once(app: _github.StoredApp) -> None:
+    http = github_http().on("GET", r"runs\?status=(queued|in_progress)", reply(200, {"workflow_runs": [{"id": 1}]}))
+    http.on("GET", r"runs/1/jobs", reply(200, {"jobs": [queued(10)]}))
+    jobs = gh(http, app).active_jobs("me/one")
+    assert [j.job_id for j in jobs.queued] == [10] and [run.run_id for run in jobs.runs] == [1]
+    asked = [urlsplit(r[1]).path.rsplit("/", 1)[1] for r in http.requests if "/runs" in r[1]]
+    assert asked == ["runs", "runs", "jobs"]   # its jobs are read after both lists: the later answer
 
 
 def test_runners_jit_and_delete(app: _github.StoredApp) -> None:
@@ -322,7 +423,7 @@ def test_queued_at_is_read_from_the_job() -> None:
 
 
 def test_installed_repos_reads_every_page(app: _github.StoredApp, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(_github, "REPOS_PAGE", 2)   # a full page asks for the next; a short one ends the list
+    monkeypatch.setattr(_github, "PAGE", 2)   # a full page asks for the next; a short one ends the list
     pages = {"1": [{"full_name": "me/a", "private": True}, {"full_name": "me/b", "private": False}],
              "2": [{"full_name": "me/c", "private": True},
                    {"full_name": "me/old", "private": True, "archived": True}], "3": []}

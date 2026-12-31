@@ -17,6 +17,7 @@ from typing import Any
 import pytest
 from conftest import make_settings
 from fakes import FakeHttp, FakeRunner, done, github_http, missing, reply
+from fleet_harness import FakeBackend
 from test_macos import MACOS, Vms, installed, tarred
 from test_macos import pinned as macos_pinned
 from test_tools import pinned, zipped
@@ -524,6 +525,16 @@ def test_a_mac_serves_macos_jobs_when_its_arm64_linux_jobs_cant_run(
     assert state is not None and state["ready"]["macos"] is None and why in state["ready"]["linux-arm64"]
 
 
+def test_start_serves_the_other_system_when_ones_check_raises(tmp_path: Path, pem: str) -> None:
+    _github.store(tmp_path, 5, pem)
+    app = make(tmp_path, settings=make_settings(platform="darwin", RUNSHED_SERVICE_SYSTEMS="macos linux-arm64"),
+               platform="darwin")
+    good, bad = FakeBackend(), FakeBackend()
+    bad.ready_error = PermissionError(13, "Permission denied")
+    app.backends = lambda: {System.MACOS: good, System.LINUX_ARM64: bad}  # type: ignore[method-assign]
+    assert app._can_start() == {System.LINUX_ARM64: "its check failed: [Errno 13] Permission denied"}
+
+
 def test_a_mac_builds_the_arm64_template_and_serves_both(tmp_path: Path, pem: str,
                                                          monkeypatch: pytest.MonkeyPatch) -> None:
     made: list[str] = []
@@ -740,6 +751,19 @@ def test_serve_runs_ticks_writes_state_and_stops_cleanly(tmp_path: Path, pem: st
     assert {c[2]["value"] for c in http.calls("PATCH", "variables/RUNSHED_WINDOWS_SEEN")} == {"0"}  # the stop's
     assert "serving windows jobs" in _log.service_file(tmp_path).read_text(encoding="utf-8")
     assert "serving windows jobs" in out.getvalue()   # standard output too: docker logs
+
+
+def test_a_vm_left_by_a_system_no_longer_served_is_deleted_or_stays_in_the_state(tmp_path: Path, pem: str) -> None:
+    _github.store(tmp_path, 5, pem)
+    left = {"linux": ["runshed-pc-a1b2c3-linux-aabbcc"]}
+    _service.write_state(tmp_path, {"handles": left})
+    runner = FakeRunner().on(["sbx"], missing("sbx"))
+    make(tmp_path, runner).serve(ticks=1)
+    assert (_service.read_state(tmp_path) or {})["handles"] == left
+    runner = FakeRunner()
+    make(tmp_path, runner).serve(ticks=1)
+    assert ("sbx", "rm", "-f", *left["linux"]) in runner.calls
+    assert (_service.read_state(tmp_path) or {})["handles"] == {}
 
 
 def test_start_needs_the_app_and_the_tools(tmp_path: Path, pem: str) -> None:
@@ -1123,6 +1147,28 @@ def test_repo_check_says_a_plain_runs_on_waits_though_the_fallback_is_on(tmp_pat
     assert report.ok and [t for t in texts(report) if t.startswith(
         "ci.yml: test always waits for runshed's runners ([self-hosted, runshed-windows]), though [windows] "
         "fallback is on")]
+
+
+@pytest.mark.parametrize("label", ["runshed-windows", '"runshed-${{ matrix.system }}"'], ids=["plain", "matrix"])
+def test_repo_check_and_add_send_a_plain_label_through_the_pick_job_once_the_fallback_is_on(
+        tmp_path: Path, pem: str, label: str) -> None:
+    _github.store(tmp_path, 5, pem)
+    folder, runner = clone(tmp_path, f"jobs:\n  test:\n    runs-on: [self-hosted, {label}]\n")
+    runner.on(["git", "ls-remote"], done("abc123\trefs/heads/main\n"))
+    can_call = "the pick workflow (seanmccu/runshed) is public: any repo can call it"
+    on = make(tmp_path, runner, settings=make_settings(RUNSHED_WINDOWS_FALLBACK="true"))
+    report = Report()
+    on.repo_check(report, "me/one", folder)
+    assert report.ok and can_call in texts(report, Level.OK)
+    assert [t for t in texts(report, Level.INFO) if "though [windows] fallback is on" in t]
+    printed = on.repo_add(Report(), "me/one", folder)
+    assert "    uses: seanmccu/runshed/.github/workflows/pick.yml@abc123 # main\n" in printed
+    assert "    needs: pick\n    runs-on: ${{ fromJSON(needs.pick.outputs" in printed
+    off = make(tmp_path, runner, settings=make_settings(**FALLBACK_OFF))
+    report = Report()
+    assert off.repo_add(report, "me/one", folder) == ""
+    assert report.ok and can_call not in texts(report)
+    assert f"ci.yml: test runs on runshed's runners ([self-hosted, {label}])" in texts(report, Level.OK)
 
 
 def test_repo_check_and_add_on_a_mac_that_serves_arm64_linux(tmp_path: Path, pem: str) -> None:

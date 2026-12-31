@@ -142,6 +142,7 @@ What `init` does on each system, and how to run runshed in a VM or a container:
 3. **It writes the heartbeat.** Every minute the service sets `RUNSHED_<SYSTEM>_SEEN` in each repo it serves: the
    private repos the App is installed on, listed again every 5 minutes. The pick job below reads it. The heartbeat
    stops when:
+   - **a system can't run jobs,** as while sbx is signed out of Docker: for that system only;
    - **VMs keep failing:** the service waits before the next one (1 minute, doubling up to 10);
    - **the Actions runner is too old:** GitHub stops sending jobs to a runner 63 days after a newer release, so the
      service stops taking them after 61 ([updating](https://github.com/seanmccu/runshed/blob/main/docs/setup.md#updating) gets the newest);
@@ -149,13 +150,13 @@ What `init` does on each system, and how to run runshed in a VM or a container:
      doesn't idle to sleep (closing the lid still sleeps it). A Linux computer is taken to be always on: runshed
      doesn't watch for sleep there.
 4. **The fallback, if you turn it on.** With `fallback = true` for a system, each workflow starts with a pick job on
-   GitHub's `ubuntu-slim` runner (`.github/workflows/pick.yml`, about $0.002 a run). A job can't move once it's
-   queued, so it decides first: while the heartbeat is under 3 minutes old, the system's jobs go to your machine;
-   older, to GitHub's runner. With `overflow_after` set too, they also go there while more than that many jobs wait
-   for a free VM on your machine. A job left waiting 5 minutes for a machine that went quiet is moved by another machine's service:
-   it cancels the run and runs all of it again, and the pick job sends the job to GitHub's runner. On a pull request,
-   the pick job keeps one comment saying which systems ran on GitHub's runners (paid minutes), and edits it when
-   they're back.
+   GitHub's `ubuntu-slim` runner (`.github/workflows/pick.yml`, about $0.002 a run). A job can't move once it's queued,
+   so it decides first: while the heartbeat is under 3 minutes old, the system's jobs go to your machine; older, to
+   GitHub's runner. With `overflow_after` set too, they also go there while more than that many jobs wait for a free VM
+   on your machine. A job left waiting 5 minutes for a machine that went quiet is moved by any service that runs and
+   serves the repo: it cancels the run and runs all of it again, and the pick job sends the job to GitHub's runner. On a
+   pull request, the pick job keeps one comment saying which systems ran on GitHub's runners (paid minutes), and edits
+   it when they're back.
 5. **It cancels queued runs nobody waits for.** A queued run that a newer push to the same pull request or branch
    replaced, or whose pull request has a merge conflict, is cancelled before it takes a VM. Never on the default
    branch: [workflows.md](https://github.com/seanmccu/runshed/blob/main/docs/workflows.md#runs-cancelled-before-they-start) says which runs, and how to turn it off.
@@ -180,7 +181,7 @@ Every command and switch, exit codes, `--json` and the logs: [cli.md](https://gi
 ## Settings
 
 It works without any. Yours go in `config.toml` in the home folder, `~/.runshed`, read on top of the defaults, so it
-needs only what you change. Run `runshed restart` after a change.
+needs only what you change. Run `runshed restart` after a change; a few settings need `runshed setup` first, and say so.
 
 ```toml
 [linux]
@@ -199,8 +200,8 @@ CI runs whatever code a push or pull request brings, some of it written by agent
   address, which a router's NAT loopback would lead home from. Linux jobs reach only the sites sbx's policy and their
   languages allow; Windows and macOS jobs reach the rest of the internet.
 - **Nothing from the host** but read-only tools: no folder of yours, no clipboard, no Docker socket.
-- **Never a public repo.** The service skips one. `test` fails on one that `[github] repos` names, and warns
-  about any other the App reaches.
+- **Never a public repo.** The service skips one. `test` fails on one that `[github] repos` names. While
+  that setting is empty, it warns about each one the App reaches.
 - **No secrets in a job here** but its `GITHUB_TOKEN`. runshed doesn't check this, so it's up to the repos you
   serve: [workflows.md](https://github.com/seanmccu/runshed/blob/main/docs/workflows.md#secrets).
 

@@ -24,6 +24,9 @@ _KEY = re.compile(r"^(\s*)([\w-]+):\s*(.*?)\s*$")
 _RUNSHED = re.compile(rf"\brunshed-(({'|'.join(System)})(?![\w-])|\$\{{\{{)")
 # An arm64 runner's label: GitHub's (ubuntu-24.04-arm), or a self-hosted one's (ARM64)
 _ARM64 = re.compile(r"(?<![a-z0-9])(arm|arm64|aarch64)(?![a-z0-9])")
+# An Intel Mac's label: GitHub's macos-15-intel, macos-15-large and macos-latest-large (-xlarge is arm64), or a
+# self-hosted one's (X64)
+_INTEL_MAC = re.compile(r"(?<![a-z0-9])(intel|x64|macos-(latest|\d+)-large)(?![a-z0-9])")
 
 
 class Runs(Enum):
@@ -58,6 +61,17 @@ class Job:
                 return "linux-arm64" if system == "linux" and _ARM64.search(text) else system
         return None
 
+    @property
+    def other_cpu(self) -> str | None:
+        """The CPU a job's runs-on asks for when runshed's VM of its system has the other one: arm64 for windows,
+        x64 for macos. None when it's the same, and for Linux, whose two CPUs are systems of their own."""
+        text = self.runs_on.lower()
+        if self.system == "windows" and _ARM64.search(text):
+            return "arm64"
+        if self.system == "macos" and _INTEL_MAC.search(text):
+            return "x64"
+        return None
+
 
 def _strip(value: str) -> str:
     """A value without its trailing comment."""
@@ -75,14 +89,15 @@ def _lines(text: str) -> list[tuple[int, str]]:
 
 def _blocks(lines: list[tuple[int, str]], start: int, indent: int) -> list[tuple[str, str, list[tuple[int, str]]]]:
     """The keys at indent from lines[start] on, until a line less indented: each key, its value on the same line,
-    and the lines under it."""
+    and the lines under it. A list's entries may be at the key's own indentation."""
     found: list[tuple[str, str, list[tuple[int, str]]]] = []
     i = start
     while i < len(lines) and lines[i][0] >= indent:
         depth, line = lines[i]
         if depth == indent and (m := _KEY.match(line)):
             j = i + 1
-            while j < len(lines) and lines[j][0] > indent:
+            while j < len(lines) and (lines[j][0] > indent or
+                                      (lines[j][0] == indent and re.match(r"\s*-(\s|$)", lines[j][1]))):
                 j += 1
             found.append((m.group(2), _strip(m.group(3)), lines[i + 1:j]))
             i = j
@@ -101,12 +116,14 @@ def _needs(value: str, under: list[tuple[int, str]]) -> tuple[str, ...]:
 def jobs(workflow: str, text: str) -> list[Job]:
     """The jobs of one workflow file, and where each runs."""
     lines = _lines(text)
-    top = next((i for i, (depth, line) in enumerate(lines) if depth == 0 and re.match(r"^jobs:\s*$", line)), None)
+    top = next((i for i, (depth, line) in enumerate(lines) if depth == 0 and re.match(r"^jobs:(\s+#.*)?$", line)), None)
     if top is None or top + 1 >= len(lines) or lines[top + 1][0] == 0:
         return []
     raw = []
     for name, _value, body in _blocks(lines, top + 1, lines[top + 1][0]):
         keys = {key: (value, under) for key, value, under in _blocks(body, 0, body[0][0])} if body else {}
+        if "uses" in keys:
+            keys["uses"] = (keys["uses"][0].strip("'\""), keys["uses"][1])
         raw.append((name, keys, " ".join(line.strip() for _, line in body)))
     picks = [name for name, keys, _ in raw if PICK_USES.match(keys.get("uses", ("", []))[0])]
     found = []
@@ -160,11 +177,20 @@ PICK_JOB = """\
 
 
 def route(job: Job, fallback: Mapping[str, bool], served: Collection[str]) -> str:
-    """How a job on GitHub's runners would run here: "pick", where the pick job says, for a system whose fallback is
-    on; "plain", always on runshed's runners, for a system served here with the fallback off; "skip" for a system
-    with the fallback off that this computer doesn't serve, whose jobs would wait for a computer that may not be
-    there. A job whose system runs-on doesn't say goes through the pick job when any system served here has the
-    fallback on. fallback: each system's setting; served: the systems this computer serves."""
+    """How a job should run here: "pick", where the pick job says, for a system whose fallback is on; "plain",
+    always on runshed's runners, for a system served here with the fallback off; "skip" for a system with the
+    fallback off that this computer doesn't serve, whose jobs would wait for a computer that may not be there;
+    "cpu" for a job that needs another CPU than runshed's VM of its system has; "keep" for a job that stays as it is:
+    one with runshed's plain label and the fallback off, or one that isn't on GitHub's runners or runshed's. A job
+    whose system runs-on doesn't say goes through the pick job when any system served here has the fallback on.
+    fallback: each system's setting; served: the systems this computer serves."""
+    if job.runs is Runs.RUNSHED:
+        on = [job.system] if job.system is not None else served
+        return "pick" if any(fallback.get(s, False) for s in on) else "keep"
+    if job.runs is not Runs.GITHUB:
+        return "keep"
+    if job.other_cpu:
+        return "cpu"
     if job.system is None:
         return "pick" if any(fallback.get(s, False) for s in served) else "plain"
     if fallback.get(job.system, False):
@@ -173,17 +199,17 @@ def route(job: Job, fallback: Mapping[str, bool], served: Collection[str]) -> st
 
 
 def changes(found: list[Job], uses: str, fallback: Mapping[str, bool], served: Collection[str]) -> str:
-    """What to change, file by file, for each job on GitHub's runners to run here (route): for a system whose
-    fallback is off, a plain runs-on with runshed's label; for one whose fallback is on, where the pick job says,
-    with the pick job to add (uses: the pick workflow at its pinned ref) where a workflow has none. "" when there's
-    nothing to change."""
+    """What to change, file by file, for each job to run here as its system's fallback says (route): for a job on
+    GitHub's runners whose system's fallback is off, a plain runs-on with runshed's label; for one whose fallback is
+    on, and one that has the plain label though it's on, where the pick job says, with the pick job to add (uses:
+    the pick workflow at its pinned ref) where a workflow has none. "" when there's nothing to change."""
     out: list[str] = []
     # What to put for a job whose system runs-on doesn't say: arm64 Linux only where it's served
     unknown = f"<linux, {'linux-arm64, ' if 'linux-arm64' in served else ''}windows or macos>"
     pinned = any(j.runs is Runs.PICK for j in found)   # uses is then the pin the repo has, which may be an old one
     for workflow in dict.fromkeys(j.workflow for j in found):
         here = [j for j in found if j.workflow == workflow]
-        moving = [(j, route(j, fallback, served)) for j in here if j.runs is Runs.GITHUB]
+        moving = [(j, how) for j in here if (how := route(j, fallback, served)) != "keep"]
         if not moving:
             continue
         pick = next((j.name for j in here if j.runs is Runs.PICK), None)
@@ -196,6 +222,10 @@ def changes(found: list[Job], uses: str, fallback: Mapping[str, bool], served: C
         for job, how in moving:
             matrix = "matrix." in job.runs_on
             out += ["", f"  {job.name}:   # now runs-on: {job.runs_on or '(none)'}"]
+            if how == "cpu":
+                out.append(f"    # it needs {job.other_cpu}, and runshed's {job.system} VMs are "
+                           f"{'x64' if job.other_cpu == 'arm64' else 'arm64'}: leave the job on GitHub's runners")
+                continue
             if how == "skip":
                 out.append(f"    # this computer doesn't serve {job.system} jobs, and their fallback is off: run "
                            "runshed repo add on the computer that does, or leave the job on GitHub's runners")

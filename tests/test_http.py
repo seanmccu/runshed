@@ -75,6 +75,24 @@ def test_no_answer_raises_not_running() -> None:
             UrllibHttp().request("GET", f"http://127.0.0.1:{port}/", timeout=5)
 
 
+@pytest.mark.parametrize("answer", [
+    b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nPART",
+    b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 100\r\n\r\nPART",
+    b"PART of something that isn't HTTP\r\n\r\n",
+], ids=["cut off", "an error status, cut off", "not HTTP"])
+def test_a_broken_answer_is_no_answer(answer: bytes, caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.DEBUG, "runshed")
+    with socket.create_server(("127.0.0.1", 0)) as listener:
+        def serve() -> None:
+            with listener.accept()[0] as connection:
+                connection.recv(65536)
+                connection.sendall(answer)
+        threading.Thread(target=serve, daemon=True).start()
+        with pytest.raises(NotRunning, match="did not answer: a broken answer"):
+            UrllibHttp().request("GET", f"http://127.0.0.1:{listener.getsockname()[1]}/", timeout=5)
+    assert "no answer (a broken answer" in caplog.text and "PART" not in caplog.text
+
+
 SECRET = "made-up-5ecret"
 
 

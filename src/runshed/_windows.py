@@ -65,6 +65,7 @@ def config_xml(tools: Path, memory_mb: int) -> str:
 
 class WindowsSandbox:
     system = System.WINDOWS
+    named = False   # wsb start gives the sandbox's ID
 
     def __init__(self, runner: Runner, tools: Callable[[], Path | None], memory_mb: int, dns: tuple[str, ...], *,
                  public: _public.Lookup = _public.missing, sleep: Callable[[float], None] = time.sleep,

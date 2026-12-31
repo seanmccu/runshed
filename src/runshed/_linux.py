@@ -97,6 +97,39 @@ def _json(done: Completed, what: str) -> Any:
         raise RunshedError(f"{what} didn't give JSON: {done.stdout.strip()[:200]}") from None
 
 
+SECRET_LISTS = ("secrets", "custom_secrets")
+SHADOWED = "shadowed_services"   # runshed doesn't know what an entry in it would mean, so it has to be empty
+# How many environment variables of this process sbx could import as secrets. It hasn't, so they aren't in its store
+NOT_IMPORTED = "env_only_count"
+
+
+def _secret_names(answer: str) -> list[str] | None:
+    """The names in sbx secret ls --json's answer, or None when any of it isn't in the shape runshed knows: an object
+    with the list secrets, and maybe custom_secrets, whose entries each have a name or an env, SHADOWED with nothing in
+    it, and NOT_IMPORTED with any number. null is an empty list."""
+    try:
+        data = json.loads(answer)
+    except ValueError:
+        return None
+    known = {*SECRET_LISTS, SHADOWED, NOT_IMPORTED}
+    if not isinstance(data, dict) or "secrets" not in data or not data.keys() <= known:
+        return None
+    if data.get(SHADOWED) or not isinstance(data.get(NOT_IMPORTED, 0), int):
+        return None
+    found: list[str] = []
+    for entries in (data.get(key) for key in SECRET_LISTS):
+        if entries is None:
+            continue
+        if not isinstance(entries, list):
+            return None
+        for entry in entries:
+            name = (entry.get("name") or entry.get("env")) if isinstance(entry, dict) else None
+            if not isinstance(name, str) or not name:
+                return None
+            found.append(name)
+    return found
+
+
 def _can_open(path: Path) -> bool:
     return os.access(path, os.R_OK | os.W_OK)
 
@@ -157,6 +190,8 @@ class MacHost:
 
 
 class SbxLinux:
+    named = True
+
     def __init__(self, runner: Runner, linux: LinuxSettings, host: LinuxHost | MacHost | None = None,
                  public: _public.Lookup = _public.missing,
                  listener: Callable[[], HostListener] = _data_listener,
@@ -192,14 +227,16 @@ class SbxLinux:
                 for t in data if isinstance(t, dict)} if isinstance(data, list) else set()
 
     def global_secrets(self) -> list[str]:
-        """Secrets sbx hands to every sandbox: they would reach CI jobs."""
-        data = _json(self._sbx("secret", "ls", "--global", "--json", timeout=60), "sbx secret ls")
-        found: list[str] = []
-        if isinstance(data, dict):
-            for key in ("secrets", "custom_secrets"):
-                for s in data.get(key) or []:
-                    if isinstance(s, dict):
-                        found.append(str(s.get("name") or s.get("env") or "?"))
+        """Secrets sbx hands to every sandbox: they would reach CI jobs. An answer runshed can't read in full is an
+        error, so Linux counts as not ready. The error never has the answer's text: it's about secrets."""
+        done = self._sbx("secret", "ls", "--global", "--json", check=False, timeout=60)
+        if not done.ok:
+            raise RunshedError(f"sbx secret ls failed (exit {done.returncode}): run sbx secret ls --global to see why")
+        found = _secret_names(done.stdout)
+        if found is None:
+            raise RunshedError("runshed can't read sbx's list of secrets for every sandbox (sbx secret ls --global "
+                               "--json), so it can't tell that there are none. It's tested with sbx "
+                               f"{self._linux.sbx.version}: see which one sbx version says")
         return found
 
     def sbx_problem(self) -> str | None:
@@ -390,12 +427,21 @@ class SbxLinux:
         doesn't always (0.55.0), and run would then wait for the job's timeout, keeping the runner registered and the
         VM's place taken."""
         try:
-            self._sbx("rm", "-f", handle, check=False, timeout=300)
+            done = self._sbx("rm", "-f", handle, check=False, timeout=300)
         finally:
             self._denied.pop(handle, None)
             ended = self._attached.get(handle)
             if ended is not None:
                 ended.set()
+        if not done.ok and handle in self._sandboxes():   # not there: already gone
+            raise CommandFailed(done.args, done.returncode, done.stderr or done.stdout)
+
+    def _sandboxes(self) -> set[str]:
+        """The names of sbx's sandboxes, all of them. Raises RunshedError when sbx doesn't say."""
+        listed = _json(self._sbx("ls", "--json", timeout=60), "sbx ls")
+        if not isinstance(listed, list):
+            raise RunshedError("sbx ls gave no list")
+        return {str(s.get("name")) for s in listed if isinstance(s, dict)}
 
 
 def host_setup(host: LinuxHost, report: Report, *, elevate: bool = False) -> bool:

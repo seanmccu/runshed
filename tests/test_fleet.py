@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import threading
 from dataclasses import replace
 from typing import Any
 
@@ -8,7 +9,7 @@ from conftest import make_settings
 from fleet_harness import WIN, FakeBackend, FakeGitHub, Harness, job, two_computers
 
 from runshed._errors import CommandFailed, GitHubError
-from runshed._fleet import REPOS_RETRY_SECONDS, REPOS_SECONDS, RUNNER_CHECK_SECONDS
+from runshed._fleet import LEFT_SECONDS, REPOS_RETRY_SECONDS, REPOS_SECONDS, RUNNER_CHECK_SECONDS
 from runshed._github import ActiveJobs, RunnerInfo
 from runshed._settings import Names, Settings, System
 
@@ -300,6 +301,85 @@ def test_github_errors_are_logged_per_repo() -> None:
     assert h.said("me/one: down") and h.said("me/two: down")
 
 
+class Unexpected(Exception):
+    """An error runshed doesn't raise on purpose."""
+
+
+def break_call(h: Harness, monkeypatch: pytest.MonkeyPatch, call: str, repo: str = "me/one") -> None:
+    """From now on, this call to GitHub raises Unexpected for the repo."""
+    works = getattr(h.github, call)
+
+    def broken(of: str, *args: Any) -> Any:
+        if of == repo:
+            raise Unexpected("odd")
+        return works(of, *args)
+    monkeypatch.setattr(h.github, call, broken)
+
+
+@pytest.mark.parametrize("call", ["active_jobs", "jit_runner", "set_variable", "delete_variable"])
+def test_one_repos_unexpected_error_leaves_the_other_repos_served(call: str, monkeypatch: pytest.MonkeyPatch,
+                                                                  caplog: pytest.LogCaptureFixture) -> None:
+    h = Harness()   # one Windows VM at a time: me/one's job, the older one, would get it
+    h.github.jobs["me/two"] = [job("me/two", n=2, at=9_000.0)]
+    if call == "jit_runner":
+        h.github.jobs["me/one"] = [job(at=8_000.0)]
+    break_call(h, monkeypatch, call)
+    h.fleet.tick()
+    assert [s.repo for s in h.fleet.slots] == ["me/two"]
+    assert ("me/two", "RUNSHED_WINDOWS_SEEN", "10000") in h.github.variables
+    assert "me/one: " in caplog.text and "odd" in caplog.text
+    if call != "delete_variable":   # said once, without it
+        assert "Traceback" in caplog.text
+
+
+def test_when_the_list_of_repos_fails_unexpectedly_the_last_one_is_served(monkeypatch: pytest.MonkeyPatch) -> None:
+    h = Harness()
+    h.fleet.tick()
+    h.github.jobs["me/one"] = [job()]
+    h.now[0] += REPOS_SECONDS
+
+    def broken() -> dict[str, bool]:
+        raise Unexpected("odd")
+    monkeypatch.setattr(h.github, "installed_repos", broken)
+    h.fleet.tick()
+    assert h.said("can't list the Apps' repos (odd)") and [r for r, _ in h.github.made] == ["me/one"]
+
+
+def test_a_repo_that_goes_public_isnt_served_though_its_heartbeat_fails_unexpectedly(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    h = Harness()
+    h.fleet.tick()
+    h.github.private["me/one"] = False
+    h.now[0] += REPOS_SECONDS
+    break_call(h, monkeypatch, "set_variable")
+    h.fleet.tick()
+    assert h.fleet.repos == ("me/two",)
+
+
+def test_a_vm_whose_runner_cant_be_removed_gives_its_place_back(monkeypatch: pytest.MonkeyPatch) -> None:
+    h = Harness()   # one Windows VM at a time
+    h.github.jobs["me/one"] = [job()]
+    h.fleet.tick()
+    break_call(h, monkeypatch, "delete_runner")
+    h.run_threads()
+    h.github.jobs["me/one"] = [job(n=2)]
+    h.github.runner_list.clear()
+    h.fleet.tick()
+    assert len(h.github.made) == 2
+
+
+def test_a_vm_whose_deletion_fails_unexpectedly_gives_its_place_back(monkeypatch: pytest.MonkeyPatch) -> None:
+    h = Harness()
+    h.github.jobs["me/one"] = [job()]
+    h.fleet.tick()
+
+    def no_fork(handle: str) -> None:
+        raise BlockingIOError(35, "Resource temporarily unavailable")
+    monkeypatch.setattr(h.backend, "destroy", no_fork)
+    h.run_threads()
+    assert h.fleet.slots[0].phase == "done" and h.github.deleted == [("me/one", 101)]
+
+
 def test_neither_kind_of_linux_takes_the_others_jobs() -> None:
     """A Mac that serves arm64 Linux and a computer that serves x64 Linux, each with a job of both kinds queued."""
     queued = [job(label="runshed-linux", n=1), job(label="runshed-linux-arm64", n=2)]
@@ -317,10 +397,98 @@ def test_clean_up_deletes_what_an_earlier_run_left() -> None:
     h.github.runner_list["me/one"] = [RunnerInfo(1, "runshed-pc-windows-aa", False, False),
                                       RunnerInfo(2, "runshed-pc-windows-bb", True, True),
                                       RunnerInfo(3, "someone-else", False, False)]
-    h.fleet.clean_up({WIN: ["old-vm"], System.LINUX: ["not-served"]})
+    h.fleet.clean_up({WIN: ["old-vm"]})
     assert h.fleet.repos == ("me/one", "me/two") and not h.github.deleted
     h.fleet.remove_old_runners()
     assert h.backend.destroyed == ["old-vm"] and h.github.deleted == [("me/one", 1)]
+
+
+STUCK = CommandFailed(["sbx", "rm"], -1, "timed out after 300 s")
+
+
+def test_a_vm_that_cant_be_deleted_stays_in_the_state_and_is_tried_again() -> None:
+    h = Harness()   # one Windows VM at a time
+    h.github.jobs["me/one"] = [job()]
+    h.backend.destroy_error = STUCK
+    h.fleet.tick()
+    h.run_threads()
+    vm = f"vm-{h.backend.booted[0]}"
+    assert h.fleet.handles() == {"windows": [vm]} and h.fleet.slots[0].phase == "done"
+    assert h.said("deleting its VM, which is tried again every 10 minutes") and h.said("done after 0 s")
+    assert not h.said("VM and runner deleted")
+    h.github.jobs["me/one"] = [job(n=2)]
+    h.fleet.tick()
+    assert len(h.github.made) == 2   # it doesn't keep its VM's place
+    h.github.jobs["me/one"] = []
+    h.run_threads()   # the second one can't be deleted either
+    second = f"vm-{h.backend.booted[1]}"
+    h.now[0] += LEFT_SECONDS - 1
+    h.fleet.tick()
+    assert h.pending == []
+    h.now[0] += 1
+    h.fleet.tick()
+    assert len(h.pending) == 2   # threads, which the pass doesn't wait for
+    h.run_threads()
+    assert h.fleet.handles() == {"windows": [vm, second]}
+    assert len([t for _, t in h.logs if f"{vm.removeprefix('vm-')}: deleting" in t or f"{vm}: deleting" in t]) == 1
+    h.backend.destroy_error = None
+    h.now[0] += LEFT_SECONDS
+    h.fleet.tick()
+    h.run_threads()
+    assert h.backend.destroyed == [vm, second] and h.fleet.handles() == {} and h.said(f"{vm}: its VM is deleted now")
+
+
+def test_the_log_doesnt_say_a_runner_is_deleted_that_wasnt(monkeypatch: pytest.MonkeyPatch) -> None:
+    h = Harness()
+    h.github.jobs["me/one"] = [job()]
+    h.fleet.tick()
+    break_call(h, monkeypatch, "delete_runner")
+    h.run_threads()
+    assert h.said("done after 0 s") and not h.said("VM and runner deleted") and h.fleet.handles() == {}
+
+
+def test_a_vm_left_from_an_earlier_run_that_cant_be_deleted_stays_in_the_state() -> None:
+    linux = FakeBackend()
+    h = Harness(linux=linux)   # Linux isn't served any more
+    h.backend.destroy_error = linux.destroy_error = STUCK
+    h.fleet.clean_up({WIN: ["old"], System.LINUX: ["not-served"]})
+    assert h.fleet.handles() == {"windows": ["old"], "linux": ["not-served"]}
+    for vm in ("old", "not-served"):
+        assert h.said(f"{vm}, left from an earlier run: deleting its VM")
+    h.backend.destroy_error = linux.destroy_error = None
+    h.now[0] += LEFT_SECONDS
+    h.fleet.tick()
+    h.run_threads()
+    assert (h.backend.destroyed, linux.destroyed) == (["old"], ["not-served"]) and h.fleet.handles() == {}
+
+
+@pytest.mark.parametrize("named", [True, False])
+def test_a_vm_is_in_the_state_while_it_boots_where_its_handle_is_known(named: bool, monkeypatch: pytest.MonkeyPatch
+                                                                      ) -> None:
+    h = Harness()
+    h.backend.named = named
+    seen: list[dict[str, list[str]]] = []
+
+    def boot(name: str) -> str:
+        seen.append(h.fleet.handles())
+        raise CommandFailed(["sbx", "create"], -1, "timed out after 300 s")
+    monkeypatch.setattr(h.backend, "boot", boot)
+    h.backend.destroy_error = STUCK
+    h.github.jobs["me/one"] = [job()]
+    h.fleet.tick()
+    h.run_threads()
+    expected = {"windows": [h.fleet.slots[0].name]} if named else {}
+    assert seen == [expected] and h.fleet.handles() == expected   # and after, when what it left can't be deleted
+
+
+def test_stop_says_the_next_start_deletes_a_vm_that_still_boots() -> None:
+    h = Harness()
+    h.backend.named = True
+    h.github.jobs["me/one"] = [job()]
+    h.fleet.tick()
+    h.fleet.stop(wait=0)
+    assert h.said("its runner is removed; the next start deletes its VM")
+    assert h.fleet.handles() == {"windows": [h.fleet.slots[0].name]}
 
 
 def test_a_pass_over_the_repos_reports_progress_and_ends_when_the_service_stops() -> None:
@@ -382,6 +550,27 @@ def test_stop_removes_the_runner_of_a_vm_whose_thread_is_still_busy() -> None:
     assert h.said("still busy after 60 s: its runner is removed; the next start deletes its VM")
 
 
+def test_stop_deletes_every_vm_and_runner_whatever_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    settings = make_settings()
+    h = Harness(replace(settings, windows=replace(settings.windows, max=2)))
+    h.github.jobs = {"me/one": [job()], "me/two": [job("me/two", n=2)]}
+    h.fleet.tick()
+    for slot in h.fleet.slots:
+        slot.handle = f"vm-{slot.repo}"
+    tried: list[str] = []
+
+    def destroy(handle: str) -> None:
+        tried.append(handle)
+        raise Unexpected("odd")
+    monkeypatch.setattr(h.backend, "destroy", destroy)
+    for call in ("set_variable", "delete_runner"):
+        break_call(h, monkeypatch, call)
+    h.fleet.stop(wait=0)
+    assert tried == ["vm-me/one", "vm-me/two"]
+    assert ("me/two", "RUNSHED_WINDOWS_SEEN", "0") in h.github.variables
+    assert [repo for repo, _ in h.github.deleted] == ["me/two"]
+
+
 def test_handles_and_view() -> None:
     h = Harness()
     h.github.jobs["me/one"] = [job()]
@@ -413,6 +602,178 @@ def test_sleep_turns_the_heartbeat_off_until_waking() -> None:
     h.fleet.woke()
     h.fleet.tick()
     assert h.github.variables[-1][2] == str(int(h.now[0]))
+
+
+def test_a_heartbeat_being_written_as_the_mac_falls_asleep_doesnt_stand(monkeypatch: pytest.MonkeyPatch) -> None:
+    h = Harness()
+    write, notices = h.github.set_variable, []
+
+    def slow(repo: str, name: str, value: str) -> None:
+        if name.endswith("_SEEN") and not notices:   # macOS's notice comes in its own thread, while the pass writes
+            notices.append(threading.Thread(target=h.fleet.asleep))
+            notices[0].start()
+            notices[0].join(0.5)
+            assert h.fleet.sleeping
+        write(repo, name, value)
+    monkeypatch.setattr(h.github, "set_variable", slow)
+    h.fleet.tick()
+    notices[0].join(10)
+    assert {repo: value for repo, _, value in h.github.variables} == {"me/one": "0", "me/two": "0"}
+    assert [repo for repo, _, value in h.github.variables if value != "0"] == ["me/one"]   # then the pass ended
+
+
+@pytest.mark.parametrize("goes_on", [True, False])
+def test_a_heartbeat_cut_short_by_a_short_sleep_is_due_again(goes_on: bool, monkeypatch: pytest.MonkeyPatch) -> None:
+    h = Harness()
+
+    def nap() -> bool:   # between two repos
+        if h.github.variables and not naps:
+            naps.append(True)
+            h.fleet.asleep()
+            h.fleet.woke()
+            return goes_on
+        return True
+    naps: list[bool] = []
+    monkeypatch.setattr(h.fleet, "_progress", nap)
+    h.fleet.tick()
+    assert {value for _, _, value in h.github.variables[-2:]} == {"0"} and h.fleet.last_heartbeat == 0
+    h.now[0] += 15
+    h.fleet.tick()
+    assert [(repo, value) for repo, _, value in h.github.variables[-2:]] == [("me/one", "10015"), ("me/two", "10015")]
+
+
+def test_the_heartbeat_goes_off_in_every_repo_when_the_mac_sleeps_as_the_service_stops() -> None:
+    h = Harness()
+    h.fleet.tick()
+    h.fleet._progress = lambda: False
+    h.fleet.asleep()
+    assert [(repo, value) for repo, _, value in h.github.variables[-2:]] == [("me/one", "0"), ("me/two", "0")]
+
+
+@pytest.mark.parametrize("call", ["active_jobs", "runners", "jit_runner"])
+def test_a_pass_under_way_as_the_mac_falls_asleep_starts_no_vm(call: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    settings = make_settings()
+    h = Harness(replace(settings, windows=replace(settings.windows, max=2)))
+    h.github.jobs = {"me/one": [job()], "me/two": [job("me/two", n=2)]}
+    works, asked = getattr(h.github, call), []
+
+    def asleep_meanwhile(repo: str, *args: Any) -> Any:
+        asked.append(repo)
+        h.fleet.asleep()
+        return works(repo, *args)
+    monkeypatch.setattr(h.github, call, asleep_meanwhile)
+    ended: list[float] = []
+    monkeypatch.setattr(h.fleet, "_expire", ended.append)
+    h.fleet.tick()
+    assert (ended == []) is (call != "jit_runner")   # nothing after the repos either, once it's asleep
+    assert set(asked) == {"me/one"} and h.fleet.slots == [] and h.pending == []
+    assert [repo for repo, _ in h.github.deleted] == [repo for repo, _ in h.github.made]   # no runner is left either
+    monkeypatch.setattr(h.github, call, works)
+    h.fleet.woke()
+    h.fleet.tick()
+    assert [s.repo for s in h.fleet.slots] == ["me/one", "me/two"]
+
+
+def test_a_pass_that_a_sleep_interrupts_before_the_first_repo_ends(monkeypatch: pytest.MonkeyPatch) -> None:
+    h = Harness()
+
+    def nap() -> None:   # the check of the system lasts until the Mac is awake again: the pass's time is from before
+        h.fleet.asleep()
+        h.fleet.woke()
+    monkeypatch.setattr(h.backend, "ready", nap)
+    h.fleet.tick()
+    assert h.fleet.repos == ()   # not even listed
+    monkeypatch.undo()
+    h.fleet.tick()
+    assert h.fleet.repos == ("me/one", "me/two")
+
+
+def test_no_warm_vm_starts_once_the_mac_falls_asleep(monkeypatch: pytest.MonkeyPatch) -> None:
+    settings = make_settings()
+    h = Harness(replace(settings, windows=replace(settings.windows, max=2, warm=2)))
+    monkeypatch.setattr(h.fleet, "_spawn", lambda work: (h.pending.append(work), h.fleet.asleep()))
+    h.fleet.tick()
+    assert len(h.pending) == 1
+
+
+def ahead(h: Harness) -> None:
+    """The clock turns out to be two hours ahead, and is set back: 15 seconds later, the next pass."""
+    h.now[0] += 15 - 7200
+    h.fleet.tick()
+
+
+def test_a_clock_set_back_doesnt_stop_the_heartbeat() -> None:
+    h = Harness()
+    h.fleet.tick()
+    ahead(h)
+    assert h.github.variables[-1] == ("me/two", "RUNSHED_WINDOWS_SEEN", "2815") and h.said("the clock was set back")
+    beats = len(h.github.variables)
+    h.now[0] += 15
+    h.fleet.tick()
+    assert len(h.github.variables) == beats   # once, not on every pass
+
+
+def test_a_clock_set_back_doesnt_keep_the_repos_from_being_listed_or_the_runner_from_being_checked() -> None:
+    check = RunnerAnswers(GitHubError("HTTP 503"))
+    h = Harness(runner_check=check)
+    h.github.fail_list = True   # no network yet
+    h.fleet.clean_up({})   # before the first pass
+    h.github.fail_list = False
+    ahead(h)
+    h.now[0] += REPOS_RETRY_SECONDS
+    h.fleet.tick()
+    assert h.fleet.repos == ("me/one", "me/two") and check.asked == 1
+    ahead(h)
+    h.now[0] += RUNNER_CHECK_SECONDS[1]
+    h.fleet.tick()
+    assert check.asked == 2
+
+
+def test_a_clock_set_back_makes_no_pause_or_wait_longer() -> None:
+    h = Harness()
+    h.github.jobs["me/one"] = [job()]
+    h.backend.exit_code = 1
+    h.backend.destroy_error = STUCK
+    h.fleet.tick()
+    h.run_threads()   # a pause of 60 s, and a VM to delete in 10 minutes
+    h.backend.exit_code, h.backend.destroy_error = 0, None
+    ahead(h)
+    assert len(h.github.made) == 1   # the pause isn't shorter either
+    h.now[0] += 60
+    h.fleet.tick()
+    assert len(h.github.made) == 2
+    h.now[0] += LEFT_SECONDS
+    h.fleet.tick()
+    h.run_threads()
+    assert f"vm-{h.backend.booted[0]}" in h.backend.destroyed
+
+
+@pytest.mark.parametrize("phase", ["waiting", "busy"])
+def test_a_vm_over_its_time_is_deleted_after_the_clock_was_set_back(phase: str) -> None:
+    h = Harness()
+    h.github.jobs["me/one"] = [job()]
+    h.fleet.tick()
+    h.github.jobs["me/one"] = []
+    slot = h.fleet.slots[0]
+    slot.handle, slot.phase, slot.busy_since = "vm-x", phase, h.now[0]
+    ahead(h)
+    assert slot.created == h.now[0] and not slot.cancelled.is_set()
+    settings = make_settings()
+    h.now[0] += 60 * (settings.idle_minutes if phase == "waiting" else settings.job_timeout_minutes) + 1
+    h.fleet.tick()
+    assert slot.cancelled.is_set()
+
+
+def test_an_offline_runner_covers_a_job_no_longer_after_the_clock_was_set_back() -> None:
+    h = Harness()
+    h.github.jobs["me/one"] = [job()]
+    h.github.runner_list["me/one"] = [other(1)]
+    h.fleet.tick()
+    ahead(h)
+    assert h.github.made == []
+    h.now[0] += 300
+    h.fleet.tick()
+    assert len(h.github.made) == 1
 
 
 def mac() -> tuple[Harness, FakeBackend]:
@@ -518,8 +879,9 @@ def test_a_runner_github_will_stop_using_takes_jobs_until_the_day_before() -> No
     assert check.asked == 2 and len(h.github.made) == 2
 
 
-def test_a_runner_check_that_fails_is_tried_again_in_10_minutes() -> None:
-    check = RunnerAnswers(GitHubError("HTTP 503"))
+@pytest.mark.parametrize("error", [GitHubError("HTTP 503"), ValueError("HTTP 503")])
+def test_a_runner_check_that_fails_is_tried_again_in_10_minutes(error: Exception) -> None:
+    check = RunnerAnswers(error)
     h = Harness(runner_check=check)
     h.github.jobs["me/one"] = [job()]
     h.fleet.tick()

@@ -14,6 +14,7 @@ included. A setting is named by its path, ("linux", "max") or "linux.max".
 
 from __future__ import annotations
 
+import codecs
 import json
 import os
 import re
@@ -73,12 +74,18 @@ def flatten(table: Mapping[str, Any], parent: Key = ()) -> dict[Key, Any]:
 
 
 def read(path: Path) -> dict[Key, Any]:
+    """A settings file's values: UTF-8, as TOML says, or UTF-16 with a byte order mark, which > writes in Windows
+    PowerShell. A byte order mark isn't part of the text."""
     try:
-        return flatten(tomllib.loads(path.read_text(encoding="utf-8")))
+        with path.open("rb") as f:
+            utf16 = f.read(2) in (codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)
+        return flatten(tomllib.loads(path.read_text(encoding="utf-16" if utf16 else "utf-8-sig")))
     except OSError as e:
         raise SettingsError([f"can't read {path}: {e.strerror or e}"]) from e
     except tomllib.TOMLDecodeError as e:
         raise SettingsError([f"{path} is not TOML: {e}"]) from e
+    except UnicodeError as e:
+        raise SettingsError([f"{path} is not UTF-8 text: save it as UTF-8"]) from e
 
 
 def find_config(explicit: Path | None, env_var: str, home: Path,

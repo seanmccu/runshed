@@ -42,7 +42,8 @@ def templates(*tags: str) -> str:
 
 
 def no_secrets() -> str:
-    return json.dumps({"secrets": [], "custom_secrets": []})
+    """What sbx 0.56.0 really answers when it has none."""
+    return json.dumps({"secrets": [], "custom_secrets": [], "shadowed_services": [], "env_only_count": 0})
 
 
 def runner(*tags: str, secrets: str | None = None) -> FakeRunner:
@@ -98,6 +99,34 @@ def test_a_secret_for_every_sandbox_stops_linux_jobs() -> None:
     assert "github, API_KEY" in why and "--sandbox" in why
     with pytest.raises(RunshedError, match="CI jobs would get"):
         SbxLinux(runner(secrets=secrets), LINUX).build(Report())
+
+
+@pytest.mark.parametrize("answer", [no_secrets(), '{"secrets": [], "custom_secrets": []}', '{"secrets": []}',
+                                    '{"secrets": null, "custom_secrets": null}',
+                                    '{"secrets": [], "env_only_count": 1}'])   # a variable sbx hasn't imported
+def test_an_empty_list_of_secrets_lets_linux_jobs_run(answer: str) -> None:
+    assert SbxLinux(runner(TAG, secrets=answer), LINUX).ready() is None
+
+
+@pytest.mark.parametrize("answer", [
+    '[{"scope": "(global)", "name": "marker"}]', '{"secrets": ["marker"]}', '{"global": [{"name": "marker"}]}',
+    '{"secrets": [], "global": [{"name": "marker"}]}', '{"secrets": {"name": "marker"}}',
+    '{"secrets": [{"id": "marker"}]}', '{"secrets": [{"name": {"value": "marker"}}]}', '{"custom_secrets": []}',
+    '{"secrets": [], "shadowed_services": ["marker"]}', '{"secrets": [], "env_only_count": ["marker"]}',
+    '{}', '[]', 'null', 'SCOPE NAME marker'])
+def test_linux_jobs_dont_run_when_sbxs_list_of_secrets_cant_be_read(answer: str) -> None:
+    linux = SbxLinux(runner(TAG, secrets=answer), LINUX)
+    why = str(linux.ready())
+    assert "can't read sbx's list of secrets" in why and "marker" not in why
+    with pytest.raises(RunshedError, match="can't read sbx's list of secrets") as raised:   # setup stops too
+        linux.build(Report())
+    assert "marker" not in str(raised.value)
+
+
+def test_a_failed_list_of_secrets_is_an_error_without_its_text() -> None:
+    fake = runner(TAG).on(["sbx", "secret", "ls"], done('{"secrets": [{"name": "marker"}]}', 1, "marker"))
+    why = str(SbxLinux(fake, LINUX).ready())
+    assert "sbx secret ls failed (exit 1)" in why and "marker" not in why
 
 
 def test_odd_output_from_sbx_is_an_error() -> None:
@@ -194,7 +223,7 @@ def public() -> tuple[str, ...]:
 def test_each_job_gets_a_sandbox_from_the_template_and_the_runner_runs_attached() -> None:
     fake = FakeRunner().on(["sbx", "exec"], done("", 0))
     linux = SbxLinux(fake, LINUX, public=public)
-    assert linux.boot("runshed-pc-linux-abc") == "runshed-pc-linux-abc"
+    assert linux.boot("runshed-pc-linux-abc") == "runshed-pc-linux-abc" and linux.named
     assert fake.calls[-3] == ("sbx", "create", "--name", "runshed-pc-linux-abc", "--no-progress", "-t",
                               REGISTRY + TAG, "--cpus", "4", "--memory", "8192m", "shell")
     # sbx's proxy connects an allowed name wherever it resolves: the sandbox is denied the private ranges and the
@@ -278,11 +307,11 @@ def test_a_sandbox_the_deny_rule_failed_for_is_deleted() -> None:
 @pytest.mark.parametrize("rm", [done("", 1, "not found"), CommandFailed(["sbx", "rm"], -1, "rm timed out")])
 def test_a_sandbox_whose_create_failed_is_deleted(create: Script, rm: Script,
                                                   caplog: pytest.LogCaptureFixture) -> None:
-    fake = FakeRunner().on(["sbx", "create"], create).on(["sbx", "rm"], rm)
+    fake = FakeRunner().on(["sbx", "create"], create).on(["sbx", "rm"], rm).on(["sbx", "ls"], done("[]"))
     with pytest.raises(CommandFailed, match="no space"):
         SbxLinux(fake, LINUX, public=public).boot("runshed-pc-linux-abc")
-    assert [c[1] for c in fake.calls] == ["create", "rm"]
-    assert fake.calls[-1] == ("sbx", "rm", "-f", "runshed-pc-linux-abc")
+    assert [c[1] for c in fake.calls][:2] == ["create", "rm"]
+    assert fake.calls[1] == ("sbx", "rm", "-f", "runshed-pc-linux-abc")
     assert ("rm timed out" in caplog.text) is isinstance(rm, Exception)   # logged, and the first error stays
 
 
@@ -363,6 +392,17 @@ def test_deleting_a_sandbox_ends_its_runner_when_sbx_doesnt(rm: Script) -> None:
     assert fake.calls[-1] == ("sbx", "rm", "-f", "runshed-pc-linux-abc")
     fake.on(["sbx", "rm"], done())
     linux.destroy("runshed-pc-linux-abc")   # again, with nothing attached: only sbx rm
+
+
+def test_a_sandbox_that_cant_be_deleted_is_an_error_and_one_that_is_gone_isnt() -> None:
+    fake = FakeRunner().on(["sbx", "rm"], done("", 1, "error: in use")).on(["sbx", "ls"], done('[{"name": "x"}]'))
+    linux = SbxLinux(fake, LINUX)
+    with pytest.raises(CommandFailed, match="in use"):
+        linux.destroy("x")
+    linux.destroy("gone")
+    fake.on(["sbx", "ls"], SIGNED_OUT)   # sbx can't say whether it's gone
+    with pytest.raises(CommandFailed, match="not signed in"):
+        linux.destroy("x")
 
 
 def listener() -> HostListener:

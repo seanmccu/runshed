@@ -15,7 +15,7 @@ import socket
 import sys
 import threading
 from collections.abc import Callable
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import TracebackType
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
@@ -25,8 +25,9 @@ from ._errors import RunshedError
 CALLBACK = "/created"
 
 
-class _Server(HTTPServer):
-    """An HTTPServer that never shares its port. On Windows, the address reuse http.server asks for lets two programs
+class _Server(ThreadingHTTPServer):
+    """A thread for each connection, so one that sends nothing (a browser may open a spare) holds up no other, nor
+    the end of the page. It never shares its port. On Windows, the address reuse http.server asks for lets two programs
     listen on one port, and either may get the browser; elsewhere it only allows a port closed a moment ago."""
     allow_reuse_address = sys.platform != "win32"
     allow_reuse_port = False
@@ -47,13 +48,15 @@ class ManifestPage:
         self._on_code = on_code
         self._new_app_url = new_app_url
         self._done = threading.Event()
+        self._answering = threading.Lock()   # one request at a time: GitHub's code is taken once
         self._next: str | None = None
         self._error: BaseException | None = None
         page = self
 
         class Handler(BaseHTTPRequestHandler):
             def do_GET(self) -> None:  # noqa: N802 (http.server's name)
-                page._get(self)
+                with page._answering:
+                    page._get(self)
 
             def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
                 pass  # quiet: the command says what happens
@@ -76,6 +79,8 @@ class ManifestPage:
                  trace: TracebackType | None) -> None:
         self._server.shutdown()
         self._server.server_close()
+        with self._answering:   # an App being taken over is finished first, and nothing is taken after this
+            self._done.set()
 
     def wait(self, timeout: float) -> str:
         """Waits until GitHub has sent the browser back and on_code has run; returns the page the browser went to

@@ -17,6 +17,7 @@ import threading
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
+from functools import partial
 from typing import Any, Protocol
 
 from ._cancel import Canceller
@@ -28,6 +29,7 @@ from ._settings import STALE_BEATS, STALE_DEFAULT, STRANDED_BEATS, Settings, Sys
 REPOS_SECONDS = 300          # how often the App's repos (and whether each is private) are listed again
 REPOS_RETRY_SECONDS = 60     # after the list failed, when to try again
 BACKOFF_SECONDS = (60, 600)   # after a VM fails, no new one for 1 minute, doubling up to 10, until one works
+LEFT_SECONDS = 600   # how often a VM that couldn't be deleted is tried again: longer than one try can take
 RUNNER_CHECK_SECONDS = (6 * 3600, 600)  # how often the runner's age is checked; after a failure, sooner
 
 # After the computer wakes, how long a system gets no new VM. On a Mac, sbx refuses a sandbox all its traffic until it
@@ -41,6 +43,7 @@ class Backend(Protocol):
     """Makes and deletes the VMs for one system."""
 
     system: System
+    named: bool   # a VM's handle is the name boot is given, so it's known before the VM is there
 
     def ready(self) -> str | None:
         """None when it can run jobs now, else why it can't."""
@@ -65,20 +68,20 @@ class Backend(Protocol):
         ...
 
     def destroy(self, handle: str) -> None:
-        """Deletes the VM. Safe to call twice, or for a VM that is already gone."""
+        """Deletes the VM, or raises when it's still there. Safe to call twice, or for a VM that is already gone."""
         ...
 
 
 # When this computer must stop taking jobs because GitHub won't send them to its Actions runner, and why; None: not
 # while the runner is the newest
 RunnerCheck = Callable[[], tuple[float, str] | None]
-Spawn = Callable[[Callable[[], None]], None]
+Spawn = Callable[[Callable[[], object]], None]
 # Called before each repo of a pass over the repos, so a long pass (the first, with many repos) can show it's alive:
 # the service writes its state. False ends the pass: the service is stopping.
 Progress = Callable[[], bool]
 
 
-def thread_spawn(work: Callable[[], None]) -> None:
+def thread_spawn(work: Callable[[], object]) -> None:
     threading.Thread(target=work, daemon=True).start()
 
 
@@ -124,6 +127,21 @@ def runner_prefix(host: str, ident: str) -> str:
     return f"runshed-{host}-{ident}-"
 
 
+def why_not_ready(backend: Backend) -> str | None:
+    """What keeps a system's jobs from running here now, or None. A check that raises counts as a reason too: it
+    mustn't end the pass, or keep the service from starting, which the other systems need."""
+    try:
+        return backend.ready()
+    except Exception as e:  # noqa: BLE001 (whatever it is, it's this system's alone)
+        return f"its check failed: {e}"
+
+
+def _log_error(text: str, e: Exception) -> None:
+    """Logs an error that ends one step, not the pass or the stop. One runshed doesn't raise on purpose gets its
+    traceback too: its text alone may not say what broke."""
+    log.error(f"{text}: {e}", exc_info=None if isinstance(e, RunshedError) else e)
+
+
 class Fleet:
     def __init__(self, settings: Settings, github: GitHub, backends: Mapping[System, Backend], host: str,
                  *, ident: str, clock: Callable[[], float] = time.time, spawn: Spawn = thread_spawn,
@@ -132,6 +150,9 @@ class Fleet:
         self._names = settings.names   # its labels and repo variables
         self._github = github
         self._backends = {s: b for s, b in backends.items() if s in settings.serve}
+        self._all_backends = backends   # with those of systems not served any more, to delete the VMs they left
+        # The VMs that couldn't be deleted, by system and handle, and when to try each again (_delete)
+        self._left: dict[tuple[System, str], float] = {}
         self._host = host
         self._ident = ident   # this computer's ID (_app.computer_id): runner names carry it, so they never clash
         self._clock = clock
@@ -144,6 +165,7 @@ class Fleet:
         self._settings_written: set[str] = set()   # repos whose variables say this computer's fallback and stale limit
         self._waiting: dict[System, int] = {}   # each system's jobs the last _hand_out had no free VM for
         self.last_tick = 0.0
+        self._latest = clock()   # the time at the start of the last pass, or of the service (_set_back)
         self.stopping = False
         self.repos: tuple[str, ...] = ()       # the repos served now
         self._repos_next = 0.0                 # when to list them again
@@ -152,6 +174,8 @@ class Fleet:
         self.paused_until: dict[System, float] = {}   # no new VM for the system before then (_pause)
         self._paused_after: dict[System, str] = {}     # and after what, in words
         self.sleeping = False
+        self._cut = False   # the computer fell asleep since the pass began: the pass ends, also when it's awake again
+        self._beating = threading.Lock()   # held for each write of a heartbeat (_heartbeat)
         self.canceller = Canceller(settings, github, self._backends, once=self._once,
                                    why_waiting=self._why_waiting, now=clock())
         self._offline_since: dict[tuple[str, int], float] = {}   # (repo, runner): another computer's, seen offline
@@ -169,17 +193,22 @@ class Fleet:
     def tick(self) -> None:
         now = self._clock()
         self.last_tick = now
+        if now < self._latest:
+            self._set_back(self._latest - now)
+        self._latest = now
         with self._lock:
+            self._cut = self.sleeping
             self.slots = [s for s in self.slots if s.phase != "done"]
-        self.ready = {system: self._why_not_ready(backend) for system, backend in self._backends.items()}
+        self.ready = {system: why_not_ready(backend) for system, backend in self._backends.items()}
         self._check_runner(now)
         if self.runner_stops is not None and now >= self.runner_stops[0]:
             self.ready = {system: self.runner_stops[1] for system in self.ready}
         for system, why in self.ready.items():
             if why:
                 self._once(f"ready-{system}-{why}", logging.WARNING, f"{system} jobs can't run here: {why}")
-        if self.stopping or self.sleeping:   # asleep: a dark wake, which ends again within seconds (asleep)
+        if self.stopping or self._cut:   # asleep: a dark wake, which ends again within seconds (asleep)
             return
+        self._delete_left(now)
         self._list_repos(now)
         self._write_repo_settings()
         if now - self.last_heartbeat >= self._settings.heartbeat_seconds:
@@ -194,29 +223,42 @@ class Fleet:
                 jobs = self.canceller.kept(repo, jobs)
                 wants += self._fill(repo, jobs, now)
                 self.canceller.move_stranded(repo, jobs.queued, now)
-            except RunshedError as e:
-                log.error(f"{repo}: {e}")
+            except Exception as e:  # noqa: BLE001 (the other repos' jobs still get their VMs)
+                _log_error(repo, e)
+        if self._cut:
+            return
         self._hand_out(wants, now)
         self.canceller.rerun_cancelled(now)
         self.canceller.forget_dropped(now)
         self._expire(now)
         self._keep_warm(now)
 
-    def _why_not_ready(self, backend: Backend) -> str | None:
-        """What keeps a system's jobs from running here now, or None. A check that raises counts as a reason too: it
-        mustn't end the pass, which the other systems need."""
-        try:
-            return backend.ready()
-        except Exception as e:  # noqa: BLE001 (whatever it is, it's this system's alone)
-            return f"its check failed: {e}"
-
     def _each(self) -> Iterator[str]:
-        """The served repos, for a pass that calls GitHub for each: the pass ends early when progress says the
-        service is stopping. Not once stop has begun: its heartbeat must reach every repo."""
+        """The served repos, for a pass that calls GitHub for each: the pass ends early when the computer falls asleep,
+        or when progress says the service is stopping."""
         for repo in self.repos:
-            if not self.stopping and not self._progress():
+            if self._cut or not self._progress():
                 return
             yield repo
+
+    def _set_back(self, by: float) -> None:
+        """The clock was set back, as on a computer that starts hours ahead until it has the network's time. Every
+        stored time goes back with it: what waits for one would otherwise wait for hours more. The heartbeat is due at
+        once, since the one on GitHub lies ahead too. A step back shorter than the time between two passes isn't
+        seen, and makes a wait only that much longer."""
+        log.info(f"the clock was set back about {by:.0f} s")
+        self.last_heartbeat = 0.0
+        self._repos_next -= by
+        self._runner_next_check -= by
+        with self._lock:   # the VMs' threads write these
+            self.paused_until = {system: until - by for system, until in self.paused_until.items()}
+            self._left = {key: at - by for key, at in self._left.items()}
+        self._offline_since = {key: since - by for key, since in self._offline_since.items()}
+        for slot in list(self.slots):
+            slot.created -= by
+            slot.assigned_at = None if slot.assigned_at is None else slot.assigned_at - by
+            slot.busy_since = None if slot.busy_since is None else slot.busy_since - by
+        self.canceller.set_back(by)
 
     def _check_runner(self, now: float) -> None:
         """GitHub stops sending jobs to a runner 63 days after a newer release; a job queued for one would wait. So
@@ -226,7 +268,7 @@ class Fleet:
             return
         try:
             self.runner_stops = self._runner_check()
-        except RunshedError as e:
+        except Exception as e:  # noqa: BLE001 (a failed check mustn't end every pass)
             self._runner_next_check = now + RUNNER_CHECK_SECONDS[1]
             log.warning(f"couldn't check for a newer Actions runner: {e}")
             return
@@ -252,7 +294,7 @@ class Fleet:
             return
         try:
             installed = self._github.installed_repos()
-        except RunshedError as e:
+        except Exception as e:  # noqa: BLE001 (the last list still serves)
             self._repos_next = now + REPOS_RETRY_SECONDS
             log.error(f"can't list the Apps' repos ({e}): serving the last list")
             return
@@ -275,8 +317,8 @@ class Fleet:
                         self._github.delete_variable(repo, self._names.stale(system))
                         self._github.delete_variable(repo, self._names.overflow_after(system))
                         self._github.delete_variable(repo, self._names.waiting(system))
-                    except RunshedError as e:
-                        log.error(f"{repo}: heartbeat: {e}")
+                    except Exception as e:  # noqa: BLE001 (the new list still counts)
+                        _log_error(f"{repo}: heartbeat", e)
             if repo not in chosen.repos:
                 self._settings_written.discard(repo)
         self.repos = chosen.repos
@@ -312,7 +354,7 @@ class Fleet:
                         self._github.delete_variable(repo, self._names.waiting(system))
                     else:
                         self._github.set_variable(repo, self._names.overflow_after(system), str(limit))
-            except RunshedError as e:
+            except Exception as e:  # noqa: BLE001 (the pass goes on)
                 self._once(f"settings-{repo}-{e}", logging.ERROR, f"{repo}: writing this computer's settings: {e}")
                 continue
             self._settings_written.add(repo)
@@ -345,20 +387,27 @@ class Fleet:
         """Tells the pick workflow in each repo which systems run here now (value "0": none of them). For a system
         with an overflow limit, also how many of its jobs the last pass had no free VM for, across the repos: the same
         number to every repo, written before the heartbeat, so a fresh heartbeat never stands beside a count from
-        before a stop. A heartbeat of "0" writes no count: the pick job doesn't read one beside it."""
-        if value is None and self.sleeping:
-            return
+        before a stop. A heartbeat of "0" writes no count: the pick job doesn't read one beside it. It goes to every
+        repo, while a pass's ends when the computer falls asleep or the service stops.
+
+        asleep runs in another thread than the pass. The lock is held from the check to the end of a write, so none
+        of the pass's lands after asleep's "0". asleep waits for one write at most, not for a round of them."""
         systems = list(self._backends) if value == "0" else self._systems_up()
-        for repo in self._each():
+        for repo in self.repos if value == "0" else self._each():
             for system in systems:
-                try:
-                    if value is None and self._settings.overflow_after(system) is not None:
-                        self._github.set_variable(repo, self._names.waiting(system),
-                                                  str(self._waiting.get(system, 0)))
-                    self._github.set_variable(repo, self._names.seen(system), value or str(int(now)))
-                except RunshedError as e:
-                    log.error(f"{repo}: heartbeat: {e}")
-        self.last_heartbeat = now
+                with self._beating:
+                    if value is None and self._cut:
+                        return
+                    try:
+                        if value is None and self._settings.overflow_after(system) is not None:
+                            self._github.set_variable(repo, self._names.waiting(system),
+                                                      str(self._waiting.get(system, 0)))
+                        self._github.set_variable(repo, self._names.seen(system), value or str(int(now)))
+                    except Exception as e:  # noqa: BLE001 (neither the pass nor stop may end here)
+                        _log_error(f"{repo}: heartbeat", e)
+        with self._beating:
+            if value == "0" or not self._cut:   # cut short, it isn't sent: woke makes the next one due
+                self.last_heartbeat = now
 
     def _fill(self, repo: str, jobs: ActiveJobs, now: float) -> list[Want]:
         """The repo's queued jobs for a system served here that no runner covers yet, for _hand_out. What
@@ -407,6 +456,8 @@ class Fleet:
         failed: set[str] = set()
         waiting: dict[System, int] = {}
         for want in sorted(wants, key=lambda w: w.queued_at):
+            if self._cut:
+                return
             if want.repo in failed:
                 continue
             if not self._room(want.system):
@@ -417,9 +468,9 @@ class Fleet:
                 continue
             try:
                 self._assign(want.repo, want.system, now)
-            except RunshedError as e:
+            except Exception as e:  # noqa: BLE001 (the other repos' jobs still get their VMs)
                 failed.add(want.repo)
-                log.error(f"{want.repo}: {e}")
+                _log_error(want.repo, e)
         self._waiting = waiting
 
     def _others(self, repo: str, listed: Sequence[RunnerInfo], now: float) -> list[RunnerInfo]:
@@ -448,11 +499,13 @@ class Fleet:
 
     def asleep(self) -> None:
         """The computer is about to sleep: its heartbeat goes to 0, so with the fallback on, the pick workflow sends
-        new jobs to GitHub's runners until it wakes. Until woke, a tick starts no VM and cancels no run: a sleeping
+        new jobs to GitHub's runners until it wakes. A pass under way ends before its next repo, heartbeat, runner or
+        VM (_cut). Until woke, a tick starts no VM and cancels no run: a sleeping
         Mac wakes for some seconds now and then (a dark wake) and doesn't say so, and this service runs then. It
         would count the time asleep as a job's wait (Canceller.cancel_expired), or start a job's VM just before the
         Mac sleeps again."""
-        self.sleeping = True
+        with self._lock:
+            self.sleeping = self._cut = True
         log.info("going to sleep: heartbeat off")
         self._heartbeat(self._clock(), "0")
 
@@ -500,6 +553,9 @@ class Fleet:
         name = warm.name if warm else self._slot_name(system)
         # A JIT runner gets only the labels it's given: without self-hosted, runs-on: [self-hosted, ...] never matches
         jit = self._github.jit_runner(repo, name, ["self-hosted", self._names.label(system)])
+        if self._cut:   # the computer fell asleep meanwhile
+            self._github.delete_runner(repo, jit.runner_id)
+            return
         slot = warm or self._new_slot(system, now, start=False, name=name)
         slot.repo, slot.runner_id, slot.assigned_at = repo, jit.runner_id, now
         slot.jit.put(jit.config)
@@ -525,7 +581,7 @@ class Fleet:
         for system in self._systems_up():
             warm = sum(1 for s in self.slots if s.system is system and s.repo is None and s.phase != "done")
             for _ in range(max(0, self._settings.warm(system) - warm)):
-                if not self._room(system, for_warm=True):
+                if self._cut or not self._room(system, for_warm=True):
                     break
                 self._new_slot(system, now, start=True)
 
@@ -544,15 +600,43 @@ class Fleet:
     def cancel(self, slot: Slot) -> None:
         slot.cancelled.set()
         if slot.handle is not None:
-            self._destroy(slot)
+            self._delete(slot.system, slot.handle, slot.name)
 
-    def _destroy(self, slot: Slot) -> None:
-        if slot.handle is None:
-            return
+    def _handle(self, slot: Slot) -> str | None:
+        """What the slot's VM is deleted by, already while it boots where that is known: a boot can take minutes, and
+        one that fails can leave a VM."""
+        return slot.handle or (slot.name if self._backends[slot.system].named else None)
+
+    def _delete(self, system: System, handle: str, what: str) -> bool:
+        """Deletes a VM and says whether that worked. One that can't be deleted is kept in _left, and so in the state
+        file: _delete_left tries it again, and so does the next start. It doesn't keep its VM's place: one that never
+        goes would stop its system for good. what: the VM, in words, for the log, which says only the first failure."""
+        key = (system, handle)
         try:
-            self._backends[slot.system].destroy(slot.handle)
-        except RunshedError as e:
-            log.error(f"{slot.name}: deleting its VM: {e}")
+            self._all_backends[system].destroy(handle)
+        except Exception as e:  # noqa: BLE001 (the VM's place, or the other VMs, wait on it)
+            with self._lock:
+                again = key in self._left
+                self._left[key] = self._clock() + LEFT_SECONDS
+            if not again:
+                _log_error(f"{what}: deleting its VM, which is tried again every {LEFT_SECONDS // 60} minutes and at "
+                           "the next start", e)
+            return False
+        with self._lock:
+            again = self._left.pop(key, None) is not None
+        if again:
+            log.info(f"{what}: its VM is deleted now")
+        return True
+
+    def _delete_left(self, now: float) -> None:
+        """Tries again to delete the VMs that couldn't be, each in a thread of its own: one try can take minutes, which
+        the pass doesn't wait for."""
+        with self._lock:
+            due = [key for key, at in self._left.items() if at <= now]
+            for key in due:
+                self._left[key] = now + LEFT_SECONDS
+        for system, handle in due:
+            self._spawn(partial(self._delete, system, handle, handle))
 
     # ---- one VM's life, in its own thread ----
 
@@ -579,15 +663,17 @@ class Fleet:
             if not slot.cancelled.is_set():
                 self._outcome(slot, True)
         finally:
-            self._destroy(slot)
+            handle = self._handle(slot)
+            deleted = handle is None or self._delete(slot.system, handle, slot.name)
             if slot.repo is not None and slot.runner_id is not None:
                 try:
                     self._github.delete_runner(slot.repo, slot.runner_id)
-                except RunshedError as e:
-                    log.error(f"{slot.name}: removing its runner: {e}")
+                except Exception as e:  # noqa: BLE001 (the VM's place is freed all the same)
+                    deleted = False
+                    _log_error(f"{slot.name}: removing its runner", e)
             if slot.repo is not None:
                 took = int(self._clock() - slot.created)
-                log.info(f"{slot.name}: done after {took} s; VM and runner deleted")
+                log.info(f"{slot.name}: done after {took} s" + ("; VM and runner deleted" if deleted else ""))
             slot.phase = "done"
 
     def _wait_for_jit(self, slot: Slot) -> str | None:
@@ -601,17 +687,11 @@ class Fleet:
     # ---- starting and stopping ----
 
     def clean_up(self, old_handles: Mapping[System, list[str]]) -> None:
-        """Deletes VMs a previous run left (a crash, a reboot) and lists the repos to serve. Then
-        remove_old_runners, which takes a GitHub call per repo."""
+        """Deletes VMs a previous run left (a crash, a reboot, a delete that failed), also of a system that isn't
+        served any more, and lists the repos to serve. Then remove_old_runners, which takes a GitHub call per repo."""
         for system, handles in old_handles.items():
-            backend = self._backends.get(system)
-            if backend is None:
-                continue
             for handle in handles:
-                try:
-                    backend.destroy(handle)
-                except RunshedError as e:
-                    log.warning(f"left from an earlier run: {handle}: {e}")
+                self._delete(system, handle, f"{handle}, left from an earlier run")
         self._list_repos(self._clock())
 
     def remove_old_runners(self) -> None:
@@ -641,22 +721,26 @@ class Fleet:
         while any(s.phase != "done" for s in self.slots) and self._clock() < deadline:
             sleep(0.5)
         for slot in [s for s in self.slots if s.phase != "done"]:
-            left = "; the next start deletes its VM" if slot.handle is not None else ""
+            left = "; the next start deletes its VM" if self._handle(slot) is not None else ""
             if slot.repo is not None and slot.runner_id is not None:
                 try:
                     self._github.delete_runner(slot.repo, slot.runner_id)
                     log.warning(f"{slot.name}: still busy after {wait:g} s: its runner is removed{left}")
-                except RunshedError as e:
-                    log.error(f"{slot.name}: still busy after {wait:g} s; removing its runner: {e}")
+                except Exception as e:  # noqa: BLE001 (the other runners still go)
+                    _log_error(f"{slot.name}: still busy after {wait:g} s; removing its runner", e)
             elif left:
                 log.warning(f"{slot.name}: still busy after {wait:g} s{left}")
 
     def handles(self) -> dict[str, list[str]]:
-        """Each system's live VMs, for the state file: what to clean up after a crash."""
+        """Each system's VMs, for the state file: what to clean up after a crash. The live ones, those that boot where
+        their handle is known, and those that couldn't be deleted."""
+        found = [(s.system, self._handle(s)) for s in list(self.slots) if s.phase != "done"]
+        with self._lock:   # after the slots: a VM that can't be deleted is in _left before its slot is done
+            found += self._left
         out: dict[str, list[str]] = {}
-        for slot in self.slots:
-            if slot.handle is not None and slot.phase != "done":
-                out.setdefault(slot.system.value, []).append(slot.handle)
+        for system, handle in dict.fromkeys(found):
+            if handle is not None:
+                out.setdefault(system.value, []).append(handle)
         return out
 
     def view(self) -> dict[str, Any]:
