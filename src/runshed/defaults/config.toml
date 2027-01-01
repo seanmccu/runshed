@@ -218,7 +218,7 @@ dns = ["1.1.1.1", "8.8.8.8"]
 # digest too, which you then update yourself (docs/setup.md, "A macOS image with Xcode"). Apply with runshed setup, then
 # runshed restart.
 # renovate: datasource=docker tag=latest
-image = "ghcr.io/cirruslabs/macos-tahoe-base@sha256:65c3133a633fda8753cf1f71f2d55727792d534a2125b0032466563dcc8e58fd"
+image = "ghcr.io/cirruslabs/macos-tahoe-base@sha256:f747a1980f560701c3f91ea5559371df4d12d2ff78a4b0bf34ba2d48135bb51a"
 
 # Tart (it runs the VMs) and softnet (its network filter), from their GitHub releases (openai/tart, openai/softnet),
 # kept in the home folder. softnet must be owned by root with the setuid bit: runshed setup says how. Apply with
